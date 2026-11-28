@@ -514,9 +514,10 @@ public sealed class PlaylistModelCheckTests(ITestOutputHelper output)
     );
 
     private sealed record QueueKey(
-        int PlaylistCount,
-        int NextCount,
-        int QueuedCount,
+        // The playlist, next and queued items in order, as indices into the scenario's items.
+        string Playlist,
+        string Next,
+        string Queued,
         PlaylistItem? PendingJump,
         int Cursor,
         PlaylistItem? Current,
@@ -559,9 +560,9 @@ public sealed class PlaylistModelCheckTests(ITestOutputHelper output)
             world.Clock,
             session,
             new(
-                q.Playlist.Count,
-                q.Next.Count,
-                q.Queued.Count,
+                Indices(q.Playlist),
+                Indices(q.Next),
+                Indices(q.Queued),
                 q.PendingJump,
                 q.Cursor,
                 q.Current,
@@ -579,6 +580,9 @@ public sealed class PlaylistModelCheckTests(ITestOutputHelper output)
             world.Opened,
             world.EverPlayed
         );
+
+        string Indices(IEnumerable<PlaylistItem> list) =>
+            string.Join(",", list.Select(i => Array.IndexOf(items, i)));
     }
 
     private static void CheckWorld(World world, string trail)
