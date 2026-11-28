@@ -7,9 +7,9 @@ using Xunit.Abstractions;
 namespace FrameFlow.Playback.Tests;
 
 /// <summary>
-/// A bounded model check of <see cref="PlaybackProtocol"/>: every sequence of commands and session
-/// reports, breadth-first to <see cref="Depth"/> from <see cref="InternalPlaybackState.Idle"/>, with
-/// the rules below checked on every state reached.
+/// A model check of <see cref="PlaybackProtocol"/>: every sequence of commands and session reports,
+/// breadth-first from <see cref="InternalPlaybackState.Idle"/> until no new state appears, with the
+/// rules below checked on every state reached.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -35,7 +35,8 @@ namespace FrameFlow.Playback.Tests;
 /// </remarks>
 public sealed class PlaybackModelCheckTests(ITestOutputHelper output)
 {
-    private const int Depth = 9;
+    // A guard, not a bound: the walk stops when no new state appears, and fails if it passes this.
+    private const int MaxStates = 10_000;
 
     private enum Clock
     {
@@ -45,6 +46,29 @@ public sealed class PlaybackModelCheckTests(ITestOutputHelper output)
         Paused,
         Frozen,
     }
+
+    // How an end of stream in flight stands against the session's current generation and run.
+    private enum Origin
+    {
+        Current,
+        StaleRun,
+        StaleSession,
+    }
+
+    // The visited set's key. The generation and the run grow without bound, but the core only
+    // compares an end of stream's origin with the current one, and both only move to new values, so
+    // a stale origin stays stale. The key keeps, for each end of stream in flight, which of the three
+    // it is, as counts because delivery may pick any of them. It gives up no behaviour: two worlds
+    // with the same key answer every command the same way. The walk does cap the ends of stream in
+    // flight at two, so it does not cover three or more pending at once.
+    private sealed record Key(
+        InternalPlaybackState State,
+        bool HasSession,
+        Clock Clock,
+        int Current,
+        int StaleRun,
+        int StaleSession
+    );
 
     private enum Opens
     {
@@ -65,8 +89,26 @@ public sealed class PlaybackModelCheckTests(ITestOutputHelper output)
         public static World Initial { get; } =
             new(InternalPlaybackState.Idle, false, Clock.None, 0, 0, []);
 
-        public string Key =>
-            $"{State}|{HasSession}|{Clock}|{Generation}|{Run}|{string.Join(",", InFlight)}";
+        public Key Key
+        {
+            get
+            {
+                var origins = InFlight.Select(Classify).ToList();
+                return new(
+                    State,
+                    HasSession,
+                    Clock,
+                    origins.Count(o => o == Origin.Current),
+                    origins.Count(o => o == Origin.StaleRun),
+                    origins.Count(o => o == Origin.StaleSession)
+                );
+            }
+        }
+
+        private Origin Classify(TriggerOrigin origin) =>
+            origin.Generation != Generation ? Origin.StaleSession
+            : origin.Run != Run ? Origin.StaleRun
+            : Origin.Current;
     }
 
     private abstract record Command
@@ -97,11 +139,12 @@ public sealed class PlaybackModelCheckTests(ITestOutputHelper output)
     public void EveryCommandSequence_KeepsThePlaybackRules()
     {
         var seen = new HashSet<InternalPlaybackState>();
-        var visited = new Dictionary<string, string> { [World.Initial.Key] = "" };
+        var visited = new HashSet<Key> { World.Initial.Key };
         var frontier = new List<(World World, string Path)> { (World.Initial, "") };
         var deliveredCurrent = false;
+        var depth = 0;
 
-        for (var depth = 0; depth < Depth && frontier.Count > 0; depth++)
+        for (; frontier.Count > 0; depth++)
         {
             var next = new List<(World, string)>();
             foreach (var (world, path) in frontier)
@@ -133,14 +176,15 @@ public sealed class PlaybackModelCheckTests(ITestOutputHelper output)
                         );
 
                     CheckState(after, trail);
-                    if (visited.TryAdd(after.Key, trail))
+                    if (visited.Add(after.Key))
                         next.Add((after, trail));
                 }
             }
+            Check(visited.Count <= MaxStates, $"The walk stays under {MaxStates} states", "(guard)");
             frontier = next;
         }
 
-        output.WriteLine($"{visited.Count} states to depth {Depth}.");
+        output.WriteLine($"{visited.Count} states, no new state after depth {depth}.");
         Check(deliveredCurrent, "A current end of stream ends playback", "(coverage)");
         Assert.Equal(
             Enum.GetValues<InternalPlaybackState>().Order(),
@@ -310,10 +354,10 @@ public sealed class PlaybackModelCheckTests(ITestOutputHelper output)
 }
 
 /// <summary>
-/// A bounded model check of <see cref="PlaylistSessionProtocol"/> and <see cref="PlaylistQueue"/>
-/// driven through <see cref="PlaybackProtocol"/>: every sequence of player commands and runtime
-/// reports, breadth-first to <see cref="Depth"/>, for playlists whose items play, cannot be opened,
-/// or fault once they play.
+/// A model check of <see cref="PlaylistSessionProtocol"/> and <see cref="PlaylistQueue"/> driven
+/// through <see cref="PlaybackProtocol"/>: every sequence of player commands and runtime reports,
+/// breadth-first until no new state appears, for playlists whose items play, cannot be opened, or
+/// fault once they play.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -342,7 +386,8 @@ public sealed class PlaybackModelCheckTests(ITestOutputHelper output)
 /// </remarks>
 public sealed class PlaylistModelCheckTests(ITestOutputHelper output)
 {
-    private const int Depth = 9;
+    // A guard, not a bound: the walk stops when no new state appears, and fails if it passes this.
+    private const int MaxStates = 100_000;
     private const int StepFuel = 400;
     private const int FaultFuel = 40;
 
@@ -414,9 +459,12 @@ public sealed class PlaylistModelCheckTests(ITestOutputHelper output)
             false
         );
 
-        var visited = new HashSet<World> { initial };
+        var visited = new HashSet<Key> { Abstract(initial, items) };
         var frontier = new List<(World World, string Path)> { (initial, "") };
-        for (var depth = 0; depth < Depth && frontier.Count > 0; depth++)
+        var everPlayed = false;
+        var reachedError = false;
+        var depth = 0;
+        for (; frontier.Count > 0; depth++)
         {
             var next = new List<(World, string)>();
             foreach (var (world, path) in frontier)
@@ -428,20 +476,109 @@ public sealed class PlaylistModelCheckTests(ITestOutputHelper output)
                     if (after is null)
                         continue;
                     CheckWorld(after, trail);
-                    if (visited.Add(after))
+                    everPlayed |= after.EverPlayed;
+                    reachedError |= after.State == InternalPlaybackState.Error;
+                    if (visited.Add(Abstract(after, items)))
                         next.Add((after, trail));
                 }
             }
+            Check(visited.Count <= MaxStates, $"The walk stays under {MaxStates} states", "(guard)");
             frontier = next;
         }
 
-        output.WriteLine($"{name}, {repeat}: {visited.Count} states to depth {Depth}.");
+        output.WriteLine($"{name}, {repeat}: {visited.Count} states, no new state after depth {depth}.");
         // The walk reaches what it is there to check. A first item that cannot open fails the load,
         // as a single source's does.
-        if (behaviours[0] == Behaviour.CannotOpen)
-            Assert.Contains(visited, w => w.State == InternalPlaybackState.Error);
-        else
-            Assert.Contains(visited, w => w.EverPlayed);
+        Assert.True(behaviours[0] == Behaviour.CannotOpen ? reachedError : everPlayed);
+    }
+
+    // The visited set's key. Several counters grow without bound. The key keeps of each only what
+    // the cores decide on, so two worlds with the same key answer every command the same way:
+    // - the session's generation is compared only for equality with an input's, its last faulted
+    //   generation's and its item's, and it only rises, so the key keeps those equalities;
+    // - the item's run is compared only for equality with an end of stream's, and the walk raises
+    //   ends of stream from the current run or the one before it, so the key keeps whether it is 0;
+    // - the loop count and the queue's revision are only reported, so the key drops them;
+    // - the queue's start count is read only as whether any item has started, so the key keeps that;
+    // - the session id only tells posts from a replaced session apart, and the model handles every
+    //   post within the command that raised it, so the key drops it.
+    // The key gives up the numbers the cores report: the loop count, the revision and the start
+    // index. No rule here reads them.
+    private sealed record Key(
+        InternalPlaybackState State,
+        Clock Clock,
+        PlaylistSessionState? Session,
+        QueueKey Queue,
+        int Opened,
+        bool EverPlayed
+    );
+
+    private sealed record QueueKey(
+        int PlaylistCount,
+        int NextCount,
+        int QueuedCount,
+        PlaylistItem? PendingJump,
+        int Cursor,
+        PlaylistItem? Current,
+        bool CurrentStarted,
+        bool CurrentRemoved,
+        PlaylistItem? ReservedStart,
+        PlaylistItem? Reported,
+        MediaInfo? ReportedInfo,
+        RepeatMode Repeat,
+        int ConsecutiveFailures,
+        int FailedSinceStart,
+        PlaylistAdvance? LatchedAdvance,
+        bool AnyStarted
+    );
+
+    private static Key Abstract(World world, PlaylistItem[] items)
+    {
+        var session = world.Session is not { } s
+            ? null
+            : s with
+            {
+                Generation = 0,
+                LastFaultedGeneration = s.LastFaultedGeneration == s.Generation ? 0 : -1,
+                LoopCount = 0,
+                Item = s.Item is not { } item
+                    ? null
+                    : item with
+                    {
+                        Generation = item.Generation == s.Generation ? 0 : -1,
+                        KnownRun = Math.Min(item.KnownRun, 1),
+                    },
+            };
+        var q = world.Queue;
+        var failed = 0;
+        for (var i = 0; i < items.Length; i++)
+            if (q.FailedSinceStart.Contains(items[i]))
+                failed |= 1 << i;
+        return new(
+            world.State,
+            world.Clock,
+            session,
+            new(
+                q.Playlist.Count,
+                q.Next.Count,
+                q.Queued.Count,
+                q.PendingJump,
+                q.Cursor,
+                q.Current,
+                q.CurrentStarted,
+                q.CurrentRemoved,
+                q.ReservedStart,
+                q.Reported,
+                q.ReportedInfo,
+                q.Repeat,
+                q.ConsecutiveFailures,
+                failed,
+                q.LatchedAdvance,
+                q.AnyStarted
+            ),
+            world.Opened,
+            world.EverPlayed
+        );
     }
 
     private static void CheckWorld(World world, string trail)
