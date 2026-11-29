@@ -45,15 +45,17 @@ jobs:
           stop_runs() {
             local runs id state
             runs="$(gh api --paginate "repos/$REPO/actions/runs?head_sha=$HEAD_SHA&event=pull_request" \
-              --jq '.workflow_runs[] | "\(.id) \(.status)/\(.conclusion)"')" || return 0
+              --jq '.workflow_runs[] | "\(.id) \(.status)/\(.conclusion)"')" || { echo "::error::Could not list this commit's runs; check them by hand."; return 0; }
             while read -r id state; do
               [[ -n "$id" ]] || continue
               case "$state" in
                 completed/action_required)
-                  gh api -X DELETE "repos/$REPO/actions/runs/$id" && echo "Deleted run $id, which was waiting for approval." ;;
+                  if gh api -X DELETE "repos/$REPO/actions/runs/$id"; then echo "Deleted run $id, which was waiting for approval."
+                  else echo "::error::Could not delete run $id, which is waiting for approval. Do not approve it."; fi ;;
                 completed/*) ;;
                 *)
-                  gh api -X POST "repos/$REPO/actions/runs/$id/cancel" && echo "::warning::Cancelled run $id, which was approved." ;;
+                  if gh api -X POST "repos/$REPO/actions/runs/$id/cancel"; then echo "::warning::Cancelled run $id, which was approved."
+                  else echo "::error::Could not cancel run $id, which was approved. Cancel it by hand."; fi ;;
               esac
             done <<<"$runs"
           }
@@ -83,6 +85,10 @@ jobs:
           listed="$(grep -c . <<<"$files" || true)"
           if (( listed < expected )); then
             refuse "Listed $listed of $expected changed files, so CI changes cannot be ruled out."
+          fi
+          # The files endpoint describes the PR's head now. If that moved while it was read, the list is not this commit's.
+          if [[ "$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha)" != "$HEAD_SHA" ]]; then
+            refuse "The PR's head moved while its files were read; its runs for this commit are not offered for approval."
           fi
           # A rename counts for both its old and its new path.
           hits="$(tr '\t' '\n' <<<"$files" | grep -E '^\.github/|(^|/)action\.ya?ml$' || true)"
