@@ -1,0 +1,44 @@
+name: Fork guard
+
+# Fails a pull request from a fork that changes CI: anything under .github/, or an action.yml.
+#
+# A fork PR runs the fork's copy of each workflow, so it can point a job at this repository's
+# self-hosted runners. The only thing between that and the runner is a maintainer approving the
+# run. This check is red before that approval: do not approve workflow runs while it fails.
+#
+# pull_request_target runs this file as it is on the base branch, so a fork cannot edit or skip
+# it. It never checks out or runs the PR's code: it reads the list of changed files and nothing else.
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review]
+
+permissions:
+  pull-requests: read
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check changed paths
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          if [[ "$HEAD_REPO" == "$REPO" ]]; then
+            echo "Same-repository branch: not a fork."
+            exit 0
+          fi
+          # A rename counts for both its old and its new path.
+          changed="$(gh api --paginate "repos/$REPO/pulls/$PR/files" \
+            --jq '.[] | .filename, (.previous_filename // empty)')"
+          hits="$(grep -E '^\.github/|(^|/)action\.ya?ml$' <<<"$changed" || true)"
+          if [[ -n "$hits" ]]; then
+            echo "::error::This fork PR changes CI files. Do not approve its workflow runs."
+            echo "$hits"
+            exit 1
+          fi
+          echo "No CI files changed."
