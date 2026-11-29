@@ -1,0 +1,106 @@
+name: Fork guard
+
+# Fails a pull request from a fork that changes CI: anything under .github/, or an action.yml.
+#
+# A fork PR runs the fork's copy of each workflow, so it can point a job at this repository's
+# self-hosted runners. The repository requires a maintainer to approve each of those runs. When
+# this check fails, it deletes the PR's runs that wait for approval and cancels any already
+# approved, over the first two minutes. That narrows the window; it does not close it. Approve a
+# fork PR's workflow runs only after this check has passed.
+#
+# pull_request_target runs this file as it is on the base branch, so a fork cannot edit or skip
+# it. It never checks out or runs the PR's code: it reads the list of changed files and the
+# repository's workflow runs, and nothing else.
+on:
+  pull_request_target:
+    # edited covers a change of base branch, which changes the diff without a new commit.
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+
+permissions:
+  pull-requests: read
+  actions: write # to delete or cancel the fork's runs
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check changed paths
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          if [[ "$HEAD_REPO" == "$REPO" ]]; then
+            echo "Same-repository branch: not a fork."
+            exit 0
+          fi
+
+          # Runs are matched by commit, fork and branch: GitHub leaves a fork PR's runs with no PR attached, so
+          # another PR is touched only if it is the same fork branch.
+          # A run waiting for approval reports the conclusion action_required; an approved one is queued
+          # or in progress.
+          stop_runs() {
+            local runs id state
+            runs="$(gh api --paginate "repos/$REPO/actions/runs?head_sha=$HEAD_SHA&event=pull_request" \
+              --jq '.workflow_runs[] | select(.head_repository.full_name == env.HEAD_REPO and .head_branch == env.HEAD_REF)
+                | "\(.id) \(.status)/\(.conclusion)"')" || { incomplete=1; echo "::error::Could not list this commit's runs."; return 0; }
+            while read -r id state; do
+              [[ -n "$id" ]] || continue
+              case "$state" in
+                completed/action_required)
+                  if gh api -X DELETE "repos/$REPO/actions/runs/$id"; then echo "Deleted run $id, which was waiting for approval."
+                  else incomplete=1; echo "::error::Could not delete run $id, which is waiting for approval. Do not approve it."; fi ;;
+                completed/*) ;;
+                *)
+                  if gh api -X POST "repos/$REPO/actions/runs/$id/cancel"; then echo "::warning::Cancelled run $id, which was approved."
+                  else incomplete=1; echo "::error::Could not cancel run $id, which was approved. Cancel it by hand."; fi ;;
+              esac
+            done <<<"$runs"
+          }
+          # The fork's runs come from the same event as this one and can be listed late.
+          refuse() {
+            trap - ERR
+            echo "::error::$1"
+            incomplete=0
+            for _ in 1 2 3 4 5 6 7 8; do
+              stop_runs
+              sleep 15
+            done
+            if (( incomplete )); then
+              echo "::error::Cleanup was incomplete. Check this PR's workflow runs by hand before approving any."
+            fi
+            exit 1
+          }
+          # An API failure below is a refusal too, so it cannot leave the runs approvable.
+          trap 'refuse "The guard could not finish its check."' ERR
+
+          pr="$(gh api "repos/$REPO/pulls/$PR" --jq '"\(.head.sha) \(.changed_files)"')"
+          read -r current expected <<<"$pr"
+          if [[ "$current" != "$HEAD_SHA" ]]; then
+            # A newer push has its own guard run. This commit's runs are for a superseded head.
+            refuse "This commit is no longer the PR's head; its runs are not offered for approval."
+          fi
+
+          files="$(gh api --paginate "repos/$REPO/pulls/$PR/files" \
+            --jq '.[] | [.filename, (.previous_filename // "")] | @tsv')"
+          # The files endpoint stops at 3,000 entries. A PR it cannot list in full fails closed.
+          listed="$(grep -c . <<<"$files" || true)"
+          if (( listed < expected )); then
+            refuse "Listed $listed of $expected changed files, so CI changes cannot be ruled out."
+          fi
+          # The files endpoint describes the PR's head now. If that moved while it was read, the list is not this commit's.
+          if [[ "$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha)" != "$HEAD_SHA" ]]; then
+            refuse "The PR's head moved while its files were read; its runs for this commit are not offered for approval."
+          fi
+          # A rename counts for both its old and its new path.
+          hits="$(tr '\t' '\n' <<<"$files" | grep -E '^\.github/|(^|/)action\.ya?ml$' || true)"
+          if [[ -n "$hits" ]]; then
+            echo "$hits"
+            refuse "This fork PR changes CI files, so its workflow runs are not offered for approval."
+          fi
+          echo "No CI files changed."
