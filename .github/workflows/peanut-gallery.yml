@@ -7,8 +7,11 @@ name: Peanut Gallery Review
 on:
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
+  # 'created' only, as upstream's recommended workflow has it since v0.1.5. A new comment
+  # defeats the unchanged-skip, so an EDIT to an existing reply bought a whole extra panel
+  # turn against a diff that did not move.
   issue_comment:
-    types: [created, edited]
+    types: [created]
 
 permissions:
   contents: read
@@ -24,9 +27,28 @@ permissions:
 # never a duplicate. A genuinely stale run (head moved on) clean-exits inside the
 # action (Supersession), which a workflow-level head-SHA `if:` could not do correctly —
 # an issue_comment run has github.sha=main and carries no head SHA.
+#
+# queue: max - the default queue holds one PENDING run per group and a newer one cancels
+# it, so push, comment, push could drop the middle run. With max, up to 100 runs wait and
+# every event gets its run. Order does not matter: each run reads the live head and a
+# superseded one exits green. GitHub rejects max with cancel-in-progress: true.
+#
+# Only a comment the action will act on joins the PR's group. Workflow-level concurrency
+# applies before the job `if:` is read, so a bot or drive-by comment would otherwise wait
+# behind real reviews (or, under the single-slot queue, cancel a push's pending review and
+# leave the new head with no status). The predicate is the action's own comment gate (a
+# User, OWNER/MEMBER/COLLABORATOR, on a PR). Anything else gets a group of its own; the
+# job `if:` below or the action refuses it and writes nothing, so it needs no ordering.
 concurrency:
-  group: peanut-gallery-${{ github.event.pull_request.number || github.event.issue.number }}
+  group: >-
+    ${{ (github.event_name != 'issue_comment' ||
+    (github.event.issue.pull_request &&
+    github.event.comment.user.type == 'User' &&
+    contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)))
+    && format('peanut-gallery-{0}', github.event.pull_request.number || github.event.issue.number)
+    || format('peanut-gallery-ignored-{0}', github.run_id) }}
   cancel-in-progress: false
+  queue: max
 
 jobs:
   review:
@@ -40,7 +62,7 @@ jobs:
     #
     # Fork gate (pull_request only). A pull_request event runs this workflow from the
     # PR's merge ref and checks the fork's tree out onto the self-hosted runner. The action
-    # itself comes from charles8051/peanut-gallery@main rather than the checkout, so
+    # itself comes from a pinned charles8051/peanut-gallery commit, not the checkout, so
     # no fork-authored action code runs - but the fork's files land on the runner,
     # and the fork's copy of THIS FILE is what executes, so an edited job here runs
     # whatever it likes. Keep fork PRs off the self-hosted runner.
@@ -114,10 +136,10 @@ jobs:
       # lines explaining why :main is unacceptable for a job with a read-only
       # token. This job's blast radius is strictly wider.
       #
-      # Pinned at v0.1.4; v0.1.2 was the first release with the commit-status gate. To move
+      # Pinned at v0.2.0; v0.1.2 was the first release with the commit-status gate. To move
       # it: pick a tag, resolve it with
       # `gh api repos/charles8051/peanut-gallery/tags`, and paste both here.
-      - uses: charles8051/peanut-gallery@814eee779a86ee942b0d8f3ff1555076c5d062ec # v0.1.4
+      - uses: charles8051/peanut-gallery@ab8fdd7f43292fcfe50ead5c4d28394924f9cad5 # v0.2.0
         with:
           config: .github/peanut-gallery.json   # seed: bug-hunter + general; orchestrator adds diff-specific reviewers
           pr-number: ${{ github.event.pull_request.number || github.event.issue.number }}
