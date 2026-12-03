@@ -1,3 +1,8 @@
+---
+id: adr-0045
+type: adr
+---
+
 # ADR-0045: Unified Pipeline Termination via RunAsync
 
 ## Status

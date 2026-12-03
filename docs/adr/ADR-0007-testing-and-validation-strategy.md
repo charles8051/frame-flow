@@ -1,3 +1,8 @@
+---
+id: adr-0007
+type: adr
+---
+
 # ADR-0007: Testing and Validation Strategy
 
 ## Status

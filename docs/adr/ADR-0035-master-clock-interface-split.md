@@ -1,3 +1,8 @@
+---
+id: adr-0035
+type: adr
+---
+
 # ADR-0035: Split `IMasterClock` out of `IAudioSink`
 
 ## Status

@@ -1,3 +1,8 @@
+---
+id: adr-0008
+type: adr
+---
+
 # ADR-0008: Result Types and Exception Boundaries
 
 ## Status

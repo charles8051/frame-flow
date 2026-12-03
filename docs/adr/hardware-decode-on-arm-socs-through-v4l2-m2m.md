@@ -1,3 +1,8 @@
+---
+id: hardware-decode-on-arm-socs-through-v4l2-m2m
+type: adr
+---
+
 # ADR-XXXX: Hardware decode on ARM SoCs reaches the V4L2 M2M decoders through a probed node
 
 ## Status

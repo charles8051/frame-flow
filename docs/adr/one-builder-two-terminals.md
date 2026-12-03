@@ -1,3 +1,8 @@
+---
+id: one-builder-two-terminals
+type: adr
+---
+
 # One Builder, Two Terminals
 
 ## Status

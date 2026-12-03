@@ -1,3 +1,8 @@
+---
+id: adr-0050
+type: adr
+---
+
 # ADR-0050: Model-Shape- and Precision-Aware YOLO Detection
 
 **Status:** Accepted — §1 (descriptor), §2 (auto-inference), §4 (class

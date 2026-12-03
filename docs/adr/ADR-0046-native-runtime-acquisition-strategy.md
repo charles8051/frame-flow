@@ -1,3 +1,8 @@
+---
+id: adr-0046
+type: adr
+---
+
 # ADR-0046: Native Runtime Acquisition Strategy
 
 **Status:** Accepted. Its FFmpeg premises (version 7.1, a Homebrew-based macOS path) are superseded in part by [FFmpeg 9, shipped as one runtime package for every RID](ffmpeg-9-and-one-native-runtime-package.md); the decision framework stands.

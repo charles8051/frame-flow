@@ -1,3 +1,8 @@
+---
+id: adr-0024
+type: adr
+---
+
 # ADR-0024: PlaybackController as Public API Surface
 
 **Status:** Accepted (2026-04-07), implemented. Marked *Proposed* until 2026-09-20; see

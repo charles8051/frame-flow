@@ -246,6 +246,31 @@ Write a new ADR when you change a boundary, a threading or ownership rule, or a
 dependency policy. Do not renumber or rewrite an existing record; supersede it and
 say what replaced it. Ordinary bug fixes and features need no ADR.
 
+### Decision ids and citations
+
+[docket](https://github.com/charles8051/docket) checks the decision records. Each
+ADR and feature-spec record starts with frontmatter naming its `id` (`adr-0068`,
+`media-clips-adr`) and `type`, and a `## Decision <N>` or `### Decision <N>`
+heading in it declares the decision `<id>/D<N>`. A new record gets the same
+frontmatter: `type: adr` with the slug as its `id` while it is a draft, and the id
+stays when the file is numbered.
+
+Where code carries out a decision a reader might reverse, cite it on that line,
+as `// [[adr-0068/D2]]` (or in an XML comment). Cite the decision, not the
+document, and leave code that has no decision behind it uncited. Before changing
+cited code, run `dotnet docket why <file>`; if the decision it cites is
+superseded, change the code to the new decision before re-citing it.
+
+```
+dotnet tool restore
+dotnet docket check                       # links, ids, citations, against the baseline
+dotnet docket check --since origin/main   # also: no decision deleted or renumbered
+```
+
+The `docs` workflow runs the same check on every pull request. It fails only on
+errors that `main` and `.docket-baseline.txt` do not already have. Settings are in
+`.docket.json`.
+
 Many ADRs cite **Crossbar**, a first-party predecessor substrate that is not
 published. Those references cannot be followed;
 [docs/adr/README.md](docs/adr/README.md#a-note-on-the-crossbar-citations) explains

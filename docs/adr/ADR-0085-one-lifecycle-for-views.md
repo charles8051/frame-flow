@@ -1,3 +1,8 @@
+---
+id: adr-0085
+type: adr
+---
+
 # ADR-0085: One lifecycle for views: the sink follows the view, presenting follows the attachment
 
 ## Status

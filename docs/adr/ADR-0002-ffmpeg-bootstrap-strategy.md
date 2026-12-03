@@ -1,3 +1,8 @@
+---
+id: adr-0002
+type: adr
+---
+
 # ADR-0002: FFmpeg Bootstrap Strategy
 
 ## Status

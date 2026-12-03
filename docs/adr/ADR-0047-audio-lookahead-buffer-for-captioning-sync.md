@@ -1,3 +1,8 @@
+---
+id: adr-0047
+type: adr
+---
+
 # ADR-0047: Audio Lookahead Buffer for Captioning Sync
 
 **Status:** Proposed

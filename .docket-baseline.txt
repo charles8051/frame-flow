@@ -1,0 +1,16 @@
+# docket baseline: known errors, one identity per line (Code::Path::Subject).
+# Regenerate with `docket baseline`. A check fails on an error that is not listed.
+# Every entry predates the adoption of docket here.
+
+DK020::docs/adr/ADR-0035-master-clock-interface-split.md::../../
+DK020::docs/adr/ADR-0073-sync-window-join.md::../../examples/FrameFlow.Examples.LiveCaptioning/MainWindow.axaml.cs:338
+DK020::docs/adr/ADR-0073-sync-window-join.md::../DEFERRED_WORK.md:21
+DK020::docs/adr/ADR-0073-sync-window-join.md::../DEFERRED_WORK.md:24
+DK020::docs/archive/LIVE_CAPTIONING_DEMO.md::OBS_REPLICATION.md
+DK020::docs/archive/LIVE_CAPTIONING_DEMO.md::adr/ADR-0053-h264-mp4-encoder-terminal.md
+DK021::docs/OBS_REPLICATION.md::#roadmap
+DK030::docs/adr/ADR-0064-zero-copy-converter-device-ownership.md::D1
+DK030::docs/adr/ADR-0064-zero-copy-converter-device-ownership.md::D1
+DK030::docs/adr/ADR-0064-zero-copy-converter-device-ownership.md::D2
+DK030::docs/adr/ADR-0064-zero-copy-converter-device-ownership.md::D2
+DK030::docs/adr/ADR-0064-zero-copy-converter-device-ownership.md::D3

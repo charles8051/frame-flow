@@ -1,3 +1,8 @@
+---
+id: adr-0070
+type: adr
+---
+
 # ADR-0070: The FFmpeg resolver installs itself on first native use
 
 ## Status

@@ -1,3 +1,8 @@
+---
+id: adr-0036
+type: adr
+---
+
 # ADR-0036: Decouple the Decoded Media Stream from the Playback Controller
 
 **Status:** Accepted. **Phase 1 + Phase 2 landed.**

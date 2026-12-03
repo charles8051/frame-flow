@@ -1,3 +1,8 @@
+---
+id: adr-0025
+type: adr
+---
+
 # ADR-0025: Video Sink and Frame Pool Architecture
 
 **Status:** Accepted; type identities superseded by [ADR-0030](ADR-0030-unify-frame-contracts-with-crossbar.md); the sink-owned pool withdrawn by [ADR-0080](ADR-0080-one-ownership-contract-for-graph-items.md)

@@ -1,0 +1,31 @@
+name: docs
+
+# The docs gate (charles8051/docket): every markdown link and [[ref]] resolves, every decision cited in code exists,
+# and no decision id on the base revision is deleted, renumbered or moved to another doc. It compares with the
+# revision the change lands on and fails only on errors that revision does not have and .docket-baseline.txt does
+# not list. Settings are in .docket.json. Keep the pin equal to the version in dotnet-tools.json.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  attestations: read # the action verifies the release build's provenance before running it
+
+jobs:
+  docket:
+    # GitHub-hosted, so a fork PR never reaches a self-hosted runner. The check needs no secrets.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      # Pinned to the commit, not the tag, so a moved tag cannot change what runs here.
+      - uses: charles8051/docket@afab9e95f89cd9d0920756e18a786f446cf7ecc6 # v0.9.0

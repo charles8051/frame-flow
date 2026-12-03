@@ -1,3 +1,8 @@
+---
+id: adr-0088
+type: adr
+---
+
 # ADR-0088: A hardware decode device the decoders borrow
 
 **Status:** Accepted. Numbered ADR-0088 on 2026-10-18.

@@ -1,3 +1,8 @@
+---
+id: adr-0032
+type: adr
+---
+
 # ADR-0032: Pull-Shape Playback Controller — Pipeline Accessors on `IPlaybackController`
 
 **Status:** Accepted (implementing now). Refined by ADR-0036, which

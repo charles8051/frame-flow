@@ -1,3 +1,8 @@
+---
+id: adr-0020
+type: adr
+---
+
 # ADR-0020: Lifecycle Decoupled from Processing Logic
 
 ## Status

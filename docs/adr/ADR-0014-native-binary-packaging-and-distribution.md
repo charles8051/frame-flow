@@ -1,3 +1,8 @@
+---
+id: adr-0014
+type: adr
+---
+
 # ADR-0014: Native Binary Packaging and Distribution
 
 ## Status

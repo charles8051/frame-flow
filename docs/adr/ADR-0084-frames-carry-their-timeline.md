@@ -1,3 +1,8 @@
+---
+id: adr-0084
+type: adr
+---
+
 # ADR-0084: Frames carry the timeline they belong to
 
 ## Status

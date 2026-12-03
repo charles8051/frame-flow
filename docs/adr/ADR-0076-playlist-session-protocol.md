@@ -1,3 +1,8 @@
+---
+id: adr-0076
+type: adr
+---
+
 # ADR-0076: The playlist session as a pure protocol, with its queue as a value
 
 ## Status

@@ -1,3 +1,8 @@
+---
+id: adr-0017
+type: adr
+---
+
 # ADR-0017: Struct Field Access via Generated Bindings (Amendment to ADR-0011)
 
 ## Status

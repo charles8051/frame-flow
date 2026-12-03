@@ -1,3 +1,8 @@
+---
+id: adr-0086
+type: adr
+---
+
 # ADR-0086: Work in flight is held until it ends: one owner, one disposal
 
 > **Amended 2026-10-17: a playlist switch waits for the old item to let go of what it shares

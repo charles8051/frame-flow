@@ -1,3 +1,8 @@
+---
+id: adr-0013
+type: adr
+---
+
 # ADR-0013: CancellationToken Propagation Policy
 
 ## Status

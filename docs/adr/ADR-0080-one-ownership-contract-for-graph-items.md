@@ -1,3 +1,8 @@
+---
+id: adr-0080
+type: adr
+---
+
 # ADR-0080: One ownership contract for graph items
 
 **Status:** Accepted (2026-09-24), ahead of its implementation, which #372 tracks. Proposed and

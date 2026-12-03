@@ -1,3 +1,8 @@
+---
+id: adr-0029
+type: adr
+---
+
 # ADR-0029: Channel-Buffered Video Sink for Pull-Style Consumers
 
 **Status:** Superseded by ADR-0032 (pull-shape playback controller) and

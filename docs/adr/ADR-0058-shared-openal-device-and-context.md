@@ -1,3 +1,8 @@
+---
+id: adr-0058
+type: adr
+---
+
 # ADR-0058: One shared OpenAL device and context per process
 
 ## Status

@@ -1,3 +1,8 @@
+---
+id: adr-0039
+type: adr
+---
+
 # ADR-0039: Whisper Transcription as a Crossbar Pipeline Operator (Tier 3, part 1)
 
 **Status:** Accepted (implementing now).

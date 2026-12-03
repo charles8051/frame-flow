@@ -1,3 +1,8 @@
+---
+id: adr-0027
+type: adr
+---
+
 # ADR-0027: Public API Surface Cleanup
 
 **Status:** Proposed

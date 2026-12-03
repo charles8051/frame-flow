@@ -1,3 +1,8 @@
+---
+id: adr-0055
+type: adr
+---
+
 # ADR-0055: The codec send/receive loop as a pure Mealy core
 
 **Status:** Accepted (both decoders wired — see "Spike" below)

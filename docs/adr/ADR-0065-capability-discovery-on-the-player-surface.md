@@ -1,3 +1,8 @@
+---
+id: adr-0065
+type: adr
+---
+
 # ADR-0065: Capability discovery on the player surface
 
 > Drafted on branch `claude/sink-volume-control`; assigned ADR-0065 on merge to

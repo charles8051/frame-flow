@@ -1,3 +1,8 @@
+---
+id: frame-pool-ownership
+type: adr
+---
+
 # Frame-pool ownership for buffered decoded video
 
 **Status:** Not planned (#231, #227). Never numbered or implemented. Decision 2's copy-out pool

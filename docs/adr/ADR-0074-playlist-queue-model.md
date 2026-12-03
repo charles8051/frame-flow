@@ -1,3 +1,8 @@
+---
+id: adr-0074
+type: adr
+---
+
 # ADR-0074: The playlist player's queue: a playlist with a cursor, and items that play once
 
 ## Status

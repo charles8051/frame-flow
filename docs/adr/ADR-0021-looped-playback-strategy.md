@@ -1,3 +1,8 @@
+---
+id: adr-0021
+type: adr
+---
+
 # ADR-0021: Looped Playback Strategy
 
 **Status:** Proposed

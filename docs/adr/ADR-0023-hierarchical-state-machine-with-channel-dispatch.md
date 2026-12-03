@@ -1,3 +1,8 @@
+---
+id: adr-0023
+type: adr
+---
+
 # ADR-0023: Hierarchical State Machine with Channel-Serialized Dispatch
 
 **Status:** Proposed

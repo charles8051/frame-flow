@@ -1,3 +1,8 @@
+---
+id: adr-0009
+type: adr
+---
+
 # ADR-0009: Threading and Concurrency Model
 
 ## Status

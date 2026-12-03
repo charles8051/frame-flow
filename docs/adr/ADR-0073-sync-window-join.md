@@ -1,3 +1,8 @@
+---
+id: adr-0073
+type: adr
+---
+
 # ADR-0073: Sync-window join for media-time correlation
 
 **Status:** Accepted (2026-09-16). Proposed 2026-09-09; numbered and accepted once the

@@ -1,3 +1,8 @@
+---
+id: adr-0079
+type: adr
+---
+
 # ADR-0079: The pass and the player: a clock decides the entry
 
 ## Status

@@ -1,3 +1,8 @@
+---
+id: adr-0075
+type: adr
+---
+
 # ADR-0075: Looping on both players: what the repeat modes mean, who loops, and how a loop is reported
 
 ## Status

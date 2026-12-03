@@ -1,3 +1,8 @@
+---
+id: adr-0063
+type: adr
+---
+
 # ADR-0063: NV12 to BGRA via pixel shader (replacing VideoProcessorBlt)
 
 > **Amended 2026-10-02 by [ADR-0082](ADR-0082-driver-video-super-resolution.md).**

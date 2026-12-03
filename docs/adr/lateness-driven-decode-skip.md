@@ -1,3 +1,8 @@
+---
+id: lateness-driven-decode-skip
+type: adr
+---
+
 # ADR-XXXX: A video-only pipeline that falls behind skips decode work, rather than losing time
 
 ## Status

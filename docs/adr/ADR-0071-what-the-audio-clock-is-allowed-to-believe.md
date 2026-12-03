@@ -1,3 +1,8 @@
+---
+id: adr-0071
+type: adr
+---
+
 # ADR-0071: What the audio clock is allowed to believe
 
 ## Status

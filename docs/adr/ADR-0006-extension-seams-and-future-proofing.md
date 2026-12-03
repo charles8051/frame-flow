@@ -1,3 +1,8 @@
+---
+id: adr-0006
+type: adr
+---
+
 # ADR-0006: Extension Seams and Future-Proofing
 
 ## Status

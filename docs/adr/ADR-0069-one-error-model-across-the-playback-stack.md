@@ -1,3 +1,8 @@
+---
+id: adr-0069
+type: adr
+---
+
 # ADR-0069: One error model across the playback stack
 
 ## Status

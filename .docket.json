@@ -1,0 +1,15 @@
+{
+  "baseline": ".docket-baseline.txt",
+  "typeRules": [
+    {
+      "path": "docs/adr/README.md",
+      "type": "index"
+    }
+  ],
+  "citations": [
+    "src/",
+    "tests/",
+    "tools/",
+    "examples/"
+  ]
+}

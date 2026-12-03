@@ -1,3 +1,8 @@
+---
+id: adr-0054
+type: adr
+---
+
 # ADR-0054 — Fan-out with explicit cloning for one-shot frames
 
 Status: Superseded by [ADR-0080](ADR-0080-one-ownership-contract-for-graph-items.md) (2026-09-24), which shares frames by reference count instead of

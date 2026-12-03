@@ -36,6 +36,7 @@ internal static class OpenVinoProviderOptions
     {
         ArgumentNullException.ThrowIfNull(options);
         var entries = new Dictionary<string, string>(StringComparer.Ordinal);
+        // A partial graph fails at open, so the factory moves that model to the next provider. [[gpu-resident-inference-adr/D6]]
         if (!options.AllowCpuFallback)
             entries[DisableCpuFallback] = "1";
         return entries;

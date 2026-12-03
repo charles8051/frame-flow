@@ -1,3 +1,8 @@
+---
+id: adr-0042
+type: adr
+---
+
 # ADR-0042: Pipeline Error Handling via Fluent Operators
 
 ## Status

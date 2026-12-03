@@ -1,3 +1,8 @@
+---
+id: adr-0034
+type: adr
+---
+
 # ADR-0034: Diagnostics surfaces as the safe cross-thread read pattern
 
 ## Status

@@ -1,3 +1,8 @@
+---
+id: declared-pull-clock
+type: adr
+---
+
 # Declared pull: the master clock as a graph-visible dependency
 
 ## Status

@@ -1,3 +1,8 @@
+---
+id: adr-0057
+type: adr
+---
+
 # ADR-0057: Pull-based master clock (read-on-demand, no publish ticker)
 
 ## Status

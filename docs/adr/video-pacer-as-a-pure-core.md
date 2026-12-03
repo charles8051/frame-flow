@@ -1,3 +1,8 @@
+---
+id: video-pacer-as-a-pure-core
+type: adr
+---
+
 # The video pacer as a pure core: time is an input, and every wait is a deadline
 
 ## Status

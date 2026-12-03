@@ -1,3 +1,8 @@
+---
+id: adr-0048
+type: adr
+---
+
 # ADR-0048: Seek Discipline on the New Substrate
 
 **Status:** Proposed

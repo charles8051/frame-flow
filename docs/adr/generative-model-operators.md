@@ -1,3 +1,8 @@
+---
+id: generative-model-operators
+type: adr
+---
+
 # ADR-XXXX: Generative models on video, through a caller-owned chat client
 
 ## Status

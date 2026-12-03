@@ -1,3 +1,8 @@
+---
+id: adr-0082
+type: adr
+---
+
 # ADR-0082: Opt-in driver video super resolution on the D3D11 presenter
 
 ## Status

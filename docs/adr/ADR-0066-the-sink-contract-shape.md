@@ -1,3 +1,8 @@
+---
+id: adr-0066
+type: adr
+---
+
 # ADR-0066: The sink contract shape — no shared base, and the substrate adapter
 
 > Drafted on branch `claude/sink-contract-adr`; assigned ADR-0066 on merge to

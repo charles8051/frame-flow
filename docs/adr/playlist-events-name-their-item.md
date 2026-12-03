@@ -1,3 +1,8 @@
+---
+id: playlist-events-name-their-item
+type: adr
+---
+
 # ADR-XXXX: Every playlist event names the item it is about
 
 ## Status

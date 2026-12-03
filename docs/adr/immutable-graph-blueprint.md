@@ -1,3 +1,8 @@
+---
+id: immutable-graph-blueprint
+type: adr
+---
+
 # An immutable blueprint for the graph
 
 ## Status

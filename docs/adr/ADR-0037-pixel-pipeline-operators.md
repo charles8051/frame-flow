@@ -1,3 +1,8 @@
+---
+id: adr-0037
+type: adr
+---
+
 # ADR-0037: Pixel-Domain Pipeline Operators (Tier 1 of the Crossbar-Shaping Roadmap)
 
 **Status:** Accepted (implementing now).

@@ -1,3 +1,8 @@
+---
+id: video-lookahead
+type: feature-spec
+---
+
 # Video lookahead
 
 **Status:** Not planned. #231 found that a deeper ring helps no overlay, and no throughput consumer

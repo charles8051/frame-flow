@@ -1,3 +1,8 @@
+---
+id: gpu-resident-inference-adr
+type: feature-adr
+---
+
 # GPU-resident inference: decisions
 
 The decisions behind [the spec](spec.md). Append-only: a decision that changes is superseded by a

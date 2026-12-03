@@ -1,3 +1,8 @@
+---
+id: models-are-examples-not-packages
+type: adr
+---
+
 # ADR-XXXX: Models are examples, not packages
 
 ## Status
