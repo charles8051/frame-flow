@@ -1,3 +1,8 @@
+---
+id: adr-0062
+type: adr
+---
+
 # ADR-0062: Gapless multi-source playlist playback without per-item presenter rebuild
 
 > Drafted on branch `feature/gapless-playlist`; assigned ADR-0062 on merge to

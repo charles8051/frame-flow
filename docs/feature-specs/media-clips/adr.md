@@ -1,3 +1,8 @@
+---
+id: media-clips-adr
+type: feature-adr
+---
+
 # Media clips: decisions
 
 The decisions behind [the spec](spec.md). Append-only: a decision that changes is superseded by a

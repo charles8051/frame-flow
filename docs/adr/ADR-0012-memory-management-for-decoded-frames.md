@@ -1,3 +1,8 @@
+---
+id: adr-0012
+type: adr
+---
+
 # ADR-0012: Memory Management for Decoded Frames
 
 ## Status

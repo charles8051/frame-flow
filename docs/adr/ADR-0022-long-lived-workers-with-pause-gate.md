@@ -1,3 +1,8 @@
+---
+id: adr-0022
+type: adr
+---
+
 # ADR-0022: Long-Lived Workers with Pause Gate
 
 **Status:** Proposed. Partially superseded by ADR-0036 on the decode

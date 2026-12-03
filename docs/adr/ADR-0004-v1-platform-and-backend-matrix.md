@@ -1,3 +1,8 @@
+---
+id: adr-0004
+type: adr
+---
+
 # ADR-0004: V1 Platform and Backend Matrix
 
 ## Status

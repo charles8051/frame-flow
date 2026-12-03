@@ -1,3 +1,8 @@
+---
+id: adr-0056
+type: adr
+---
+
 # ADR-0056: Seek invalidation via ISeekResettable
 
 **Status:** Accepted

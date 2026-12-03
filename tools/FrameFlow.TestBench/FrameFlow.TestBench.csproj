@@ -1,8 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <!-- Console, not WinExe. The interleaved command/reply/log stream is the
-         artifact this tool exists to produce, and WinExe has no console to
-         write it to. -->
+    <!-- Console, not WinExe. [[adr-0068/D2]] The interleaved command/reply/log
+         stream is the artifact this tool exists to produce, and WinExe has no
+         console to write it to. -->
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>

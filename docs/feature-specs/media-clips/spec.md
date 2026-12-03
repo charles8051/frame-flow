@@ -1,3 +1,8 @@
+---
+id: media-clips
+type: feature-spec
+---
+
 # Media clips: playlist items that start and end at a position
 
 **Status:** Phases 1 to 4 built: start positions, reuse across clips of one file, end positions,

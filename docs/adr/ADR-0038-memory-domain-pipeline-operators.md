@@ -1,3 +1,8 @@
+---
+id: adr-0038
+type: adr
+---
+
 # ADR-0038: Memory-Domain Pipeline Operators (Tier 2 of the Crossbar-Shaping Roadmap)
 
 **Status:** Accepted, and partly not in the tree. Read the amendments at the foot of this

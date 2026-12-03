@@ -1,3 +1,8 @@
+---
+id: adr-0016
+type: adr
+---
+
 # ADR-0016: Avalonia Presenter Frame Delivery Strategy
 
 ## Status

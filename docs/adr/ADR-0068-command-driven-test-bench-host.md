@@ -1,3 +1,8 @@
+---
+id: adr-0068
+type: adr
+---
+
 # ADR-0068: A command-driven test-bench host, separate from the examples
 
 ## Status

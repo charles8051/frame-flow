@@ -1,3 +1,8 @@
+---
+id: adr-0015
+type: adr
+---
+
 # ADR-0015: GPU-Resident Frame Pipeline Extensibility
 
 ## Status

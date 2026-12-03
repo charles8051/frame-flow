@@ -1,3 +1,8 @@
+---
+id: adr-0018
+type: adr
+---
+
 # ADR-0018: SDL Presenter and Audio Adapter (FrameFlow.Sdl)
 
 **Status:** Proposed

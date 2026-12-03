@@ -1,3 +1,8 @@
+---
+id: adr-0083
+type: adr
+---
+
 # ADR-0083: Decoder choice is a Decide over decoder and backend
 
 ## Status

@@ -1,3 +1,8 @@
+---
+id: adr-0044
+type: adr
+---
+
 # ADR-0044: Sink Ownership and Disposal
 
 ## Status

@@ -1,3 +1,8 @@
+---
+id: adr-0061
+type: adr
+---
+
 # ADR-0061: DirectComposition Overlay Video Surface
 
 ## Status

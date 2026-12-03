@@ -1,3 +1,8 @@
+---
+id: adr-0040
+type: adr
+---
+
 # ADR-0040: Capture Sources and Encoder Terminals (Tier 5, design only)
 
 **Status:** Proposed (design only) — **partially implemented.** The

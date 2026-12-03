@@ -1,3 +1,8 @@
+---
+id: adr-0031
+type: adr
+---
+
 # ADR-0031: Content-Comparing Capture Sinks for Playback Integration Tests
 
 **Status:** Proposed

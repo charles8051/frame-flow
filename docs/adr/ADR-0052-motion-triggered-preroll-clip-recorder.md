@@ -1,3 +1,8 @@
+---
+id: adr-0052
+type: adr
+---
+
 # ADR-0052: Motion-Triggered Pre-Roll Clip Recorder Example
 
 **Status:** Accepted — the ADR-0040 prerequisite is **delivered**

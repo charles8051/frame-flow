@@ -1,3 +1,8 @@
+---
+id: adr-0033
+type: adr
+---
+
 # ADR-0033: Hardware decode capability probing and selection
 
 ## Status

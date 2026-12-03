@@ -141,6 +141,10 @@ were never in this repository's history in the first place.
 
 Numbers are assigned at merge, not at authoring — see "Drafts pending number assignment" below.
 
+Each record starts with `id` and `type: adr` frontmatter for
+[docket](../../CONTRIBUTING.md#decision-ids-and-citations): `adr-<number>` for a
+numbered record, the slug for a draft. A draft keeps its slug id when it is numbered.
+
 ## Cross-repo references
 
 **Always qualify an ADR reference from another repository with the repo name:

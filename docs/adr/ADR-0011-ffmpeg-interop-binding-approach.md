@@ -1,3 +1,8 @@
+---
+id: adr-0011
+type: adr
+---
+
 # ADR-0011: FFmpeg Interop Binding Approach
 
 ## Status

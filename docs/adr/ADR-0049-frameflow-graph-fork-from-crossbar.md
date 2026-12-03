@@ -1,3 +1,8 @@
+---
+id: adr-0049
+type: adr
+---
+
 # ADR-0049: FrameFlow.Graph — Fork of the Crossbar Substrate
 
 **Status:** Accepted

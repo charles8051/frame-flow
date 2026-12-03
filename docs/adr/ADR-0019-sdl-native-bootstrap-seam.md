@@ -1,3 +1,8 @@
+---
+id: adr-0019
+type: adr
+---
+
 # ADR-0019: SDL Native Bootstrap Seam
 
 **Status:** Proposed

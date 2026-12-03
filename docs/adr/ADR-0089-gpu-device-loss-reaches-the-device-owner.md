@@ -1,3 +1,8 @@
+---
+id: adr-0089
+type: adr
+---
+
 # ADR-0089: GPU device loss reaches the device's owner, once, and each player's failure names it
 
 **Status:** Accepted. Numbered ADR-0089 on 2026-10-18.

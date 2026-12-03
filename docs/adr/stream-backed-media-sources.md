@@ -1,3 +1,8 @@
+---
+id: stream-backed-media-sources
+type: adr
+---
+
 # ADR-XXXX: Stream-backed media sources, via a custom AVIO context
 
 ## Status

@@ -1,3 +1,8 @@
+---
+id: adr-0072
+type: adr
+---
+
 # ADR-0072: Tests do not depend on elapsed time
 
 ## Status

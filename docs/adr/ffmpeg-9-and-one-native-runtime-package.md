@@ -1,3 +1,8 @@
+---
+id: ffmpeg-9-and-one-native-runtime-package
+type: adr
+---
+
 # ADR (draft): FFmpeg 9, shipped as one runtime package for every RID
 
 **Status:** Proposed. Records decisions already in the tree; numbered at merge.

@@ -1,3 +1,8 @@
+---
+id: gpu-resident-inference
+type: feature-spec
+---
+
 # GPU-resident inference
 
 **Status:** Complete. Requirements 1 to 3 and 5 to 10 are met, and 4 is decided and built. Tracked by #288; every

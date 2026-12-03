@@ -1,3 +1,8 @@
+---
+id: playlist-end-of-queue-replay-and-faults
+type: adr
+---
+
 # ADR-XXXX: End of queue, replay and faults on the playlist player
 
 ## Status

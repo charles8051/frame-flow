@@ -1,3 +1,8 @@
+---
+id: adr-0053
+type: adr
+---
+
 # ADR-0053: H.264 → MP4 Encoder Terminal (first slice of ADR-0040)
 
 **Status:** Accepted — implemented. Delivers the H.264 video encoder + MP4

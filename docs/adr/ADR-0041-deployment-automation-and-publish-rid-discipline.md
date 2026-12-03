@@ -1,3 +1,8 @@
+---
+id: adr-0041
+type: adr
+---
+
 # ADR-0041: Deployment Automation and Publish RID Discipline
 
 ## Status

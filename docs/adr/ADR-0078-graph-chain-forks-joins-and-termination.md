@@ -1,3 +1,8 @@
+---
+id: adr-0078
+type: adr
+---
+
 # ADR-0078: The chain declares its forks and joins, and the builder always terminates it
 
 ## Status

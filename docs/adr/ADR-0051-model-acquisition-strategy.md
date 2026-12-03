@@ -1,3 +1,8 @@
+---
+id: adr-0051
+type: adr
+---
+
 # ADR-0051: Model Acquisition Strategy
 
 **Status:** Accepted — establishes the framework and ships the producer

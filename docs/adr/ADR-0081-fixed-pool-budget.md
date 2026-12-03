@@ -1,3 +1,8 @@
+---
+id: adr-0081
+type: adr
+---
+
 # ADR-0081: Fixed-pool frames are budgeted when the graph is built
 
 **Status:** Accepted (2026-09-24) and implemented (2026-09-25, #373). Proposed and revised the

@@ -1,3 +1,8 @@
+---
+id: adr-0067
+type: adr
+---
+
 # ADR-0067: Pacing clocks sleep on high-resolution timers, not the platform timer queue
 
 ## Status

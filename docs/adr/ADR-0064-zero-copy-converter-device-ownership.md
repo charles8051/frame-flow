@@ -1,3 +1,8 @@
+---
+id: adr-0064
+type: adr
+---
+
 # ADR-0064: Zero-copy presenter converter — decode-device identity and ownership
 
 > Drafted on branch `fix/warm-swap-presenter-device`; assigned ADR-0064 on merge

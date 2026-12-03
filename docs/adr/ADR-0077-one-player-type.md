@@ -1,3 +1,8 @@
+---
+id: adr-0077
+type: adr
+---
+
 # ADR-0077: One player type: every player is a queue
 
 ## Status

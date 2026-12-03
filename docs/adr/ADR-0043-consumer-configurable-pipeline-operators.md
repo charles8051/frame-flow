@@ -1,3 +1,8 @@
+---
+id: adr-0043
+type: adr
+---
+
 # ADR-0043: Consumer-Configurable Pipeline Operators
 
 ## Status

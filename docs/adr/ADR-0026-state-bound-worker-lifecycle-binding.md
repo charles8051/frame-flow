@@ -1,3 +1,8 @@
+---
+id: adr-0026
+type: adr
+---
+
 # ADR-0026: State-Bound Worker Lifecycle Binding
 
 **Status:** Accepted. Partially superseded by ADR-0036 on the decode

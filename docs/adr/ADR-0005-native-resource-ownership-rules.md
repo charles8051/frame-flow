@@ -1,3 +1,8 @@
+---
+id: adr-0005
+type: adr
+---
+
 # ADR-0005: Native Resource Ownership Rules
 
 ## Status

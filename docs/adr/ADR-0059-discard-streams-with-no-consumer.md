@@ -1,3 +1,8 @@
+---
+id: adr-0059
+type: adr
+---
+
 # ADR-0059: Discard decodable streams that have no consumer
 
 ## Status

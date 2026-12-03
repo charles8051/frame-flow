@@ -1,3 +1,8 @@
+---
+id: adr-0030
+type: adr
+---
+
 # ADR-0030: Unify Frame Contracts with Crossbar Primitives
 
 **Status:** Accepted; type identities partially superseded 2026-05-15

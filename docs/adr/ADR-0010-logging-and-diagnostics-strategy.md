@@ -1,3 +1,8 @@
+---
+id: adr-0010
+type: adr
+---
+
 # ADR-0010: Logging and Diagnostics Strategy
 
 ## Status

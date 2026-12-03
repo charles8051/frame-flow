@@ -1,3 +1,8 @@
+---
+id: adr-0028
+type: adr
+---
+
 # ADR-0028: Internal Layering and Ownership Cleanup
 
 **Status:** Proposed. Refined by ADR-0036: the layering boundary
