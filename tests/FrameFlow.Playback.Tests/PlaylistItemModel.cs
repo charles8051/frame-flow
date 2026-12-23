@@ -12,6 +12,9 @@ internal enum StillRunModel
     /// <summary>It is, and has started again further back.</summary>
     ShowingFurtherBack,
 
+    /// <summary>It is, and its frame has landed, so a play goes on over it.</summary>
+    Shown,
+
     /// <summary>It was, and a pause ended it.</summary>
     Ended,
 }
@@ -28,8 +31,9 @@ internal enum StillRunModel
 ///   </description></item>
 ///   <item><description>
 ///   A paused rewind advances the run without launching. A paused seek starts a still run, which
-///   raises no end-of-stream, can advance the run by itself as it goes further back, and is replaced
-///   by the next play.
+///   raises no end-of-stream and can advance the run by itself as it goes further back. The next play
+///   goes on over it once its frame has landed, and raises the end it reached meanwhile. A play before
+///   that replaces it.
 ///   </description></item>
 ///   <item><description>
 ///   An end-of-stream comes only from a launched run that has not been stopped, once per run.
@@ -46,13 +50,15 @@ internal enum StillRunModel
 /// <param name="EndRaised">Whether the current run has raised its end-of-stream.</param>
 /// <param name="Disposed">Whether the runtime has been disposed.</param>
 /// <param name="Still">What it has of a still run.</param>
+/// <param name="EndHeld">Whether the current run reached its end while it was still, and has not raised it.</param>
 internal sealed record PlaylistItemModel(
     int Run,
     bool Launched,
     bool Paused,
     bool EndRaised,
     bool Disposed,
-    StillRunModel Still = StillRunModel.None
+    StillRunModel Still = StillRunModel.None,
+    bool EndHeld = false
 )
 {
     /// <summary>A runtime that has opened and not played. It is held until its first play.</summary>
@@ -64,9 +70,30 @@ internal sealed record PlaylistItemModel(
     /// <summary>Whether a still run may start again further back now, with no command asking it to.</summary>
     public bool CanGoFurtherBack => Still == StillRunModel.Showing && !Disposed;
 
-    /// <summary>A play that succeeded: the run launches, or resumes. One after a still run is a new run.</summary>
+    /// <summary>Whether a still run's frame may land now.</summary>
+    public bool CanLand => Still is StillRunModel.Showing or StillRunModel.ShowingFurtherBack && !Disposed;
+
+    /// <summary>Whether a still run that a play would go on over may reach its end now, and hold it.</summary>
+    public bool CanReachAnEndItHolds => Still == StillRunModel.Shown && !EndHeld && !Disposed;
+
+    /// <summary>
+    /// A play that succeeded: the run launches, or resumes, as one over a still run that is complete
+    /// does. One over any other still run is a new run. A run that holds its end raises it now.
+    /// </summary>
     public PlaylistItemModel Played() =>
-        (Still == StillRunModel.None ? this : RunAdvanced()) with { Launched = true, Paused = false };
+        (Still is StillRunModel.None or StillRunModel.Shown ? this : RunAdvanced()) with
+        {
+            Launched = true,
+            Paused = false,
+            Still = StillRunModel.None,
+        };
+
+    /// <summary>
+    /// A play that failed or was cancelled. Over a complete still run it leaves the run paused, which the
+    /// next play resumes.
+    /// </summary>
+    public PlaylistItemModel PlayCutShort() =>
+        Still == StillRunModel.Shown ? this with { Still = StillRunModel.None } : this;
 
     /// <summary>A pause that succeeded. It ends a still run.</summary>
     public PlaylistItemModel PausedNow() =>
@@ -77,6 +104,12 @@ internal sealed record PlaylistItemModel(
 
     /// <summary>A seek that succeeded: a new run, launched unless paused, and then a still one.</summary>
     public PlaylistItemModel Sought() => RunAdvanced().RelaunchedAfterASeek();
+
+    /// <summary>A still run's frame has landed.</summary>
+    public PlaylistItemModel Landed() => this with { Still = StillRunModel.Shown };
+
+    /// <summary>A complete still run reached its end, which it holds.</summary>
+    public PlaylistItemModel ReachedAnEndItHolds() => this with { EndHeld = true };
 
     /// <summary>A still run has started again further back.</summary>
     public PlaylistItemModel WentFurtherBack() => RunAdvanced() with { Still = StillRunModel.ShowingFurtherBack };
@@ -92,6 +125,7 @@ internal sealed record PlaylistItemModel(
             Launched = false,
             EndRaised = false,
             Still = StillRunModel.None,
+            EndHeld = false,
         };
 
     /// <summary>A rewind that had advanced the run finishes: it launches unless paused.</summary>
@@ -105,7 +139,7 @@ internal sealed record PlaylistItemModel(
     public PlaylistItemModel CancelledAfterTheRunAdvanced() => RunAdvanced();
 
     /// <summary>The current run raised its end-of-stream.</summary>
-    public PlaylistItemModel RaisedEndOfStream() => this with { EndRaised = true };
+    public PlaylistItemModel RaisedEndOfStream() => this with { EndRaised = true, EndHeld = false };
 
     /// <summary>The runtime was disposed.</summary>
     public PlaylistItemModel DisposedNow() => this with { Launched = false, Disposed = true };

@@ -138,6 +138,19 @@ internal enum ItemGates
     StillWithoutAudio,
 }
 
+/// <summary>What becomes of the end of stream of an item's current run.</summary>
+internal enum ItemRunEnd
+{
+    /// <summary>It is raised as the run reaches it.</summary>
+    Raised,
+
+    /// <summary>The run was started still, and has not reached it. It would be held.</summary>
+    Held,
+
+    /// <summary>The run was started still, and has reached it. The play that goes on over the run raises it.</summary>
+    Owed,
+}
+
 /// <summary>Which command an item runtime is carrying out.</summary>
 internal enum ItemCommandKind
 {
@@ -330,6 +343,13 @@ internal sealed record ItemRuntimeState
     /// end of stream of an item with nothing to play, or a pump over a tiny or failing source, can.
     /// </summary>
     public ItemWork EndedBeforeStart { get; init; }
+
+    /// <summary>
+    /// What becomes of the current run's end of stream. It outlives <see cref="Still"/>: a play that
+    /// goes on over a still run raises the end only once it has opened the gates.
+    /// </summary>
+    // [[frame-step-adr/D8]]
+    public ItemRunEnd RunEnd { get; init; }
 
     /// <summary>What the runtime holds.</summary>
     public ItemResources Resources { get; init; }

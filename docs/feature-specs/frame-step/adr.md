@@ -19,8 +19,7 @@ Terms used throughout:
 ## Decision 1: a paused item can have a still run
 
 **Date:** 2026-12-23
-**Status:** Accepted. Implemented (2026-12-23) for a paused seek, except that the end of the stream is
-not kept: every Play after a still run starts a new run, which raises its own.
+**Status:** Accepted. Implemented (2026-12-23) for a paused seek.
 **Amends:** ADR-0076's item model and ADR-0084 decision 2, which both said a paused seek starts no run
 until Play.
 
@@ -341,7 +340,8 @@ position and its old picture, which agree.
 ## Decision 8: Play resumes a still run when it is complete, and repositions otherwise
 
 **Date:** 2026-12-23
-**Status:** Proposed
+**Status:** Accepted. Implemented (2026-12-23). The condition on steps comes with decision 9.
+**Amends:** decision 4, which has Play retire the number. A Play that resumes finds none to retire.
 
 ### Decision
 
@@ -358,9 +358,30 @@ and raises an end of stream that was held.
 In every other case Play supersedes an open request, repositions at the position clock and starts a
 playing run. A play after a seek that was cut short already takes this route (#714).
 
+As implemented:
+
+- **The still run becomes a paused run as the Play is accepted,** before anything of the Play can fail.
+  In one step the gates shut, dropping goes back on, the pacer goes back to the clock, and the state
+  holds no still run. What is left is what a pause leaves, and the Play resumes it by the route a Play
+  after a pause takes. A resume that fails or is cancelled, and a pause, seek or dispose that comes during
+  it, meet a paused run and need no rules of their own.
+- **"Landed" means shown.** A run whose request was answered with none, or with the sink's failure,
+  has no frame on screen to go on from, and Play repositions.
+- **The frame shown counts as presented.** Its end goes into the pacer's end-of-content test as the frame
+  is taken, so a last frame has its time on screen before the run ends. The pacer's lateness and its
+  underrun timer count from it once the run plays.
+- **The held end follows the gates.** A run that reached its end while it was still raises it as soon as
+  the resume has opened them. A resume that fails leaves it held for the next Play.
+- **The clocks need nothing.** The paused seek seated them on the target and left the audio sink
+  activated and paused, as a paused seek always has. Resuming the sink starts its clock at the target,
+  and the audio floor has cut what waits at the gate at the target.
+
 ### Consequences
 
 - The usual paused seek then Play costs one walk, as it does today, and the walk happens at the seek.
+- The frames after the one shown come at their own times and stay on its timeline.
+- A Play sent as soon as the frame reaches the sink can arrive before the sink's call has returned. The
+  frame has not landed then, and Play repositions.
 - The first Play of an item takes a walk after a paused seek. Its start-up also seats and starts clocks
   that have never run, which resuming does not do.
 - After a step on an item with audio, the sink holds sound from before the frame shown, so Play costs a

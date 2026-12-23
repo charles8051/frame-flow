@@ -159,8 +159,7 @@ if (step is { IsSuccess: true, Value.Outcome: FrameLandingOutcome.Shown })
 - **Later forward steps** cost a hand-off when the next frame is buffered, and one frame's decode
   otherwise.
 - **Play after a paused seek** resumes with no seek once the frame has landed. It costs a walk on an
-  item that has not played before, and when audio had to be dropped (decision 8). Until decision 8 is
-  built it always costs one.
+  item that has not played before, and when audio had to be dropped (decision 8).
 - **Play after a step** costs a walk on an item with audio.
 - **A stream whose first decodable frame is late**, such as one that refreshes without keyframes, is
   walked again from further back, with the distance doubled each time (decision 3).
@@ -171,10 +170,8 @@ if (step is { IsSuccess: true, Value.Outcome: FrameLandingOutcome.Shown })
 
 1. **A paused seek shows its frame.** The still run, its selection and delivery, the landing inside
    the runtime, a pause before the first frame, and Play from a still run (decisions 1 to 8).
-   Built: decisions 1 to 5 for a paused seek, and decision 6 inside the runtime. Not built yet:
-   - **A pause before the first frame** (decision 7). It behaves as it did.
-   - **An immediate Play from a still run** (decision 8). Every Play after a paused seek repositions
-     at the position clock and decodes from the keyframe again.
+   Built: decisions 1 to 5 for a paused seek, decision 6 inside the runtime, and decision 8. Not built
+   yet: **a pause before the first frame** (decision 7). It behaves as it did.
 2. **Waiting for it.** `SeekToFrameAsync`, and the seek bar's drag (decision 6).
 3. **Stepping**, in both directions and from `Ended` (decision 9). Fix #680 first.
 
@@ -191,7 +188,9 @@ Each phase is usable alone.
 - **Delivery** (decision 4), a pure step function, checked for each of present, wait and none.
 - **`ItemRuntimeProtocolWalkTests`** gains the still inputs and these invariants:
   - no clock runs and no audio resumes in a still run;
-  - no end of stream is raised by a still run before Play;
+  - no end of stream is raised by a still run before Play, and a run that Play resumes raises its end
+    once;
+  - a Play over a complete still run stops no run and starts none, so nothing plays twice;
   - every request gets one landing, whichever of play, pause, seek, rewind, fault and dispose follows;
   - a delivery with an older number changes nothing;
   - `Position` moves only by a seek's commit or a step's landing.

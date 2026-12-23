@@ -132,15 +132,37 @@ public sealed class SubstrateSessionStillTests
     }
 
     [Fact]
-    public async Task APlayAfterAPausedSeek_StopsTheStillRun_AndPlaysFromTheTarget()
+    public async Task APlayAfterAPausedSeek_GoesOnOverTheStillRun_OnItsTimeline()
     {
         await using var rig = await PausedAsync();
         await rig.Session.SeekAsync(At3).AsTask().WaitAsync(Bound);
         (await rig.Media.StillFrameAsked().WaitAsync(Bound))(StillFrameLanding.Shown(At3));
-        await rig.Landed().WaitAsync(Bound);
+        var (_, timeline) = await rig.Landed().WaitAsync(Bound);
+        var before = rig.Log.Calls.Length;
 
         await rig.Session.PlayAsync().AsTask().WaitAsync(Bound);
 
+        Assert.True(rig.Clock.IsRunning);
+        Assert.Equal(
+            ["SetGates(Closed)", "PlayStillRun", "Audio.Resume", "SetGates(Open)"],
+            rig.Log.Calls.Skip(before)
+        );
+        Assert.Equal(2, rig.Media.Runs);
+        Assert.Equal(timeline, rig.Media.RunTimelines[^1]);
+        Assert.Empty(rig.EndsOfStream);
+        Assert.Empty(rig.Log.Violations);
+    }
+
+    [Fact]
+    public async Task APlayBeforeThePausedSeeksFrameHasLanded_StopsTheStillRun_AndPlaysFromTheTarget()
+    {
+        await using var rig = await PausedAsync();
+        await rig.Session.SeekAsync(At3).AsTask().WaitAsync(Bound);
+        await rig.Media.StillFrameAsked().WaitAsync(Bound);
+
+        await rig.Session.PlayAsync().AsTask().WaitAsync(Bound);
+
+        Assert.Equal(StillFrameLanding.Superseded, (await rig.Landed().WaitAsync(Bound)).Landing);
         Assert.True(rig.Clock.IsRunning);
         Assert.Equal("BeginRun(Rebuild, floor 3, end none, hold False)", rig.Log.Of("BeginRun(")[^1]);
         Assert.Equal("SetGates(Open)", rig.Log.Of("SetGates(")[^1]);

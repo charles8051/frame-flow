@@ -114,6 +114,13 @@ internal interface IItemMedia
     void RetireStillFrame();
 
     /// <summary>
+    /// Has the current run, a still one that has shown its frame, play: its pacer goes on by the clock
+    /// from the frame after, and the video decoder waits for room in its queue, or does not, as in a run
+    /// that plays. The gates are shut when it is called.
+    /// </summary>
+    void PlayStillRun();
+
+    /// <summary>
     /// The demux pump: reads the source into the decoders' queues, and at the end of the source
     /// flushes the decoders, on <paramref name="cancellationToken"/>. Throws
     /// <see cref="OperationCanceledException"/> once the run is cancelled.

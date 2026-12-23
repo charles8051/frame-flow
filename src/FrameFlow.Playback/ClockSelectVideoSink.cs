@@ -592,6 +592,11 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
     private bool _still;
     private (StillFrameRequest Request, Action<StillFrameLanding> Answer)? _stillRequest;
 
+    // The last frame a still run handed over: when its display ends, and how long that is. Kept apart
+    // from _presentedEndPts until the run plays, because the clock of a still run stands wherever the
+    // seek left it, which says nothing about how late the pacer is.
+    private (TimeSpan EndPts, TimeSpan Duration)? _stillShown;
+
     // Shared with every other pacer over the same sink, so an unchanged format is announced
     // once for the queue rather than once per item (#287).
     private readonly VideoFormatAnnouncer _formatAnnouncer;
@@ -1001,6 +1006,7 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
             _runId++;
             _still = still;
             _stillRequest = null;
+            _stillShown = null;
             _settleHeld = false;
             _settled.Set();
             _buffer.SetFloor(seekFloor);
@@ -1052,6 +1058,31 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
     {
         lock (_gate)
             _stillRequest = null;
+    }
+
+    /// <summary>
+    /// Has a still run play on: from here the clock presents what comes after the last frame that was
+    /// asked for, which counts as this run's latest presented frame. Does nothing in a run that plays.
+    /// </summary>
+    /// <remarks>
+    /// Call it while paused. The clock then has to run before anything more is presented.
+    /// </remarks>
+    // [[frame-step-adr/D8]]
+    public void PlayStillRun()
+    {
+        lock (_gate)
+        {
+            if (!_still)
+                return;
+            _still = false;
+            _stillRequest = null;
+            if (_stillShown is var (endPts, duration))
+            {
+                _presentedEndPts = endPts;
+                _lastPresentedDuration = duration;
+            }
+            TriggerRecheckLocked();
+        }
     }
 
     /// <summary>
@@ -1635,6 +1666,17 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
             );
             var presents = decision.Action == StillFrameDeliveryAction.Present;
             _buffer.TakeInto(decision.Release + (presents ? 1 : 0), taken);
+            // The frame counts for the end of the run as one the clock selected does: if it is the
+            // last, the run ends once the clock has passed it, which it does only after a play.
+            // [[frame-step-adr/D8]]
+            if (presents)
+            {
+                var frame = taken[^1];
+                var end = frame.Pts + frame.Duration;
+                if (end > _lastFrameEndPts)
+                    _lastFrameEndPts = end;
+                _stillShown = (end, frame.Duration);
+            }
             answer = _stillRequest?.Answer;
             if (decision.Answers is not null)
                 _stillRequest = null;

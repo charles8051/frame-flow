@@ -339,6 +339,13 @@ internal abstract record ItemRuntimeAction
     /// <summary>The delivery asked of the pacer is no longer wanted. It presents nothing for it.</summary>
     public sealed record RetireStillFrame : ItemRuntimeAction;
 
+    /// <summary>
+    /// Have the still run play: the pacer presents by the clock what comes after the frame it has
+    /// shown, and the video decoder's full queue is treated as in a run that plays. Nothing moves until
+    /// the gates open.
+    /// </summary>
+    public sealed record PlayStillRun : ItemRuntimeAction;
+
     /// <summary>Answer the request that the paused seek <paramref name="Seek"/> made for its frame.</summary>
     public sealed record LandStillFrame(int Seek, StillFrameLanding Landing) : ItemRuntimeAction;
 

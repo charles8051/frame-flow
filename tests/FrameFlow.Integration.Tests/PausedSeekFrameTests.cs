@@ -235,6 +235,61 @@ public sealed class PausedSeekFrameTests : IClassFixture<FfmpegBootstrapFixture>
         AssertPlaysOnFrom(target, frames, video.PresentedPts.Skip(shown));
     }
 
+    [RequiresCorpusFilesTheory(HowToGenerate, Plain, BFrames, VariableRate, AudioAndVideo, SparseVideo)]
+    [InlineData(Plain, 50, true)]
+    [InlineData(BFrames, 50, true)]
+    [InlineData(VariableRate, 30, true)]
+    [InlineData(AudioAndVideo, 50, true)]
+    // Its audio was dropped for the frame to land, so the play starts a run from the target.
+    [InlineData(SparseVideo, 1, false)]
+    public async Task APlayAfterThePausedSeeksFrame_ShowsTheFramesAfterIt_AndNoneTwice(string file, int shown, bool goesOn)
+    {
+        var frames = await FramesOfAsync(file);
+        var target = Midway(frames[shown], frames[shown + 1]);
+        var rig = await Rig.OpenAsync(file);
+        int before;
+        await using (rig)
+        {
+            await rig.PlayUntilFirstFrameThenPauseAsync();
+            Assert.Equal(StillFrameLanding.Shown(frames[shown]), await rig.SeekAsync(target));
+            before = rig.Video.Count;
+            var run = rig.Session.RunNumber;
+
+            await rig.Session.PlayAsync().AsTask().WaitAsync(Bound);
+            Assert.Equal(goesOn, rig.Session.RunNumber == run);
+            await rig.Video.WhenPresented(static _ => true, before).WaitAsync(Bound);
+        }
+
+        Assert.Equal(frames[shown], rig.Video.PresentedPts[before - 1]);
+        AssertPlaysOnFrom(target, frames, rig.Video.PresentedPts.Skip(before));
+        rig.AssertUnfaulted();
+    }
+
+    [RequiresCorpusFilesTheory(HowToGenerate, Plain, AudioAndVideo)]
+    [InlineData(Plain, 3)]
+    [InlineData(AudioAndVideo, 3)]
+    // Past the last frame, where the still run has nothing left to play.
+    [InlineData(Plain, 0)]
+    public async Task APlayAfterAPausedSeekNearTheEnd_EndsTheItemOnce(string file, int framesLeft)
+    {
+        var frames = await FramesOfAsync(file);
+        var shown = frames[^(framesLeft + 1)];
+        var rig = await Rig.OpenAsync(file);
+        await using (rig)
+        {
+            await rig.PlayUntilFirstFrameThenPauseAsync();
+            Assert.Equal(StillFrameLanding.Shown(shown), await rig.SeekAsync(shown + TimeSpan.FromMilliseconds(5)));
+            Assert.Equal(0, rig.Ends);
+
+            await rig.Session.PlayAsync().AsTask().WaitAsync(Bound);
+            await rig.WhenEnded.WaitAsync(Bound);
+            Assert.Equal(frames[^1], rig.Video.PresentedPts[^1]);
+        }
+
+        Assert.Equal(1, rig.Ends);
+        rig.AssertUnfaulted();
+    }
+
     [RequiresCorpusFileFact(Plain, HowToGenerate)]
     public async Task APausedSeekPastTheLastFrame_LeavesTheItemPaused_AndPlayEndsIt()
     {
@@ -324,7 +379,7 @@ public sealed class PausedSeekFrameTests : IClassFixture<FfmpegBootstrapFixture>
 
         Assert.Equal([expected], rig.Video.PresentedPts);
         Assert.Single(rig.Landings);
-        Assert.False(rig.EndRaised, "the still run raised the end of the stream");
+        Assert.Equal(0, rig.Ends); // the still run's own is held
         rig.AssertSilentAndUnfaulted();
     }
 
@@ -377,6 +432,7 @@ public sealed class PausedSeekFrameTests : IClassFixture<FfmpegBootstrapFixture>
         private readonly List<StillFrameLanding> _landings = [];
         private readonly List<Exception> _faults = [];
         private readonly List<(int Count, TaskCompletionSource<IReadOnlyList<StillFrameLanding>> Signal)> _waiters = [];
+        private readonly TaskCompletionSource _ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _ends;
 
         private Rig(bool withVideoSink) =>
@@ -385,7 +441,11 @@ public sealed class PausedSeekFrameTests : IClassFixture<FfmpegBootstrapFixture>
                 Audio,
                 Clock,
                 new SessionCallbacks(
-                    OnEndOfStream: () => Interlocked.Increment(ref _ends),
+                    OnEndOfStream: () =>
+                    {
+                        Interlocked.Increment(ref _ends);
+                        _ended.TrySetResult();
+                    },
                     OnWorkerFaulted: Fault,
                     OnBufferReady: static () => { },
                     OnBufferUnderrun: static () => { },
@@ -406,7 +466,10 @@ public sealed class PausedSeekFrameTests : IClassFixture<FfmpegBootstrapFixture>
 
         public SubstrateSession Session { get; }
 
-        public bool EndRaised => Volatile.Read(ref _ends) > 0;
+        /// <summary>How many times the session has raised its end of stream.</summary>
+        public int Ends => Volatile.Read(ref _ends);
+
+        public Task WhenEnded => _ended.Task;
 
         public IReadOnlyList<StillFrameLanding> Landings
         {
@@ -430,6 +493,13 @@ public sealed class PausedSeekFrameTests : IClassFixture<FfmpegBootstrapFixture>
                 .AsTask()
                 .WaitAsync(Bound);
             return rig;
+        }
+
+        public async Task PlayUntilFirstFrameThenPauseAsync()
+        {
+            await Session.PlayAsync().AsTask().WaitAsync(Bound);
+            await Video.WhenPresented(static _ => true).WaitAsync(Bound);
+            await Session.PauseAsync().AsTask().WaitAsync(Bound);
         }
 
         /// <summary>Seeks, and returns the answer to it.</summary>
@@ -460,6 +530,11 @@ public sealed class PausedSeekFrameTests : IClassFixture<FfmpegBootstrapFixture>
         public void AssertSilentAndUnfaulted()
         {
             Assert.Equal(0, Audio.BlockCount);
+            AssertUnfaulted();
+        }
+
+        public void AssertUnfaulted()
+        {
             lock (_gate)
                 Assert.Empty(_faults);
         }

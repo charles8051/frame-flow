@@ -863,6 +863,9 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
             case RuntimeAction.RetireStillFrame:
                 _media?.RetireStillFrame();
                 break;
+            case RuntimeAction.PlayStillRun:
+                _media!.PlayStillRun();
+                break;
             case RuntimeAction.LandStillFrame land:
                 // The run that answers is the current one, so the timeline is the frame's.
                 _callbacks.OnStillFrameLanded(land.Landing, Timeline);

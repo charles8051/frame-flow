@@ -208,8 +208,8 @@ internal sealed record ExplorerResult(int States, IReadOnlyList<ExplorerViolatio
 /// <b>The moves.</b> From each state, every move that could happen next is explored: the reader takes
 /// its next step (the next input, a continue, or an outcome of the action it awaits, one move per
 /// outcome the model allows); the controller makes its next call once its previous one has completed;
-/// a still run starts again further back; or one of the scenario's events happens. The shell's loop is run over the core exactly as
-/// <see cref="PlaylistSession"/> runs it, one step per move, so events interleave between steps.
+/// a still run starts again further back, or its frame lands; or one of the scenario's events happens.
+/// The shell's loop is run over the core exactly as <see cref="PlaylistSession"/> runs it, one step per move, so events interleave between steps.
 /// </para>
 /// <para>
 /// <b>Pruning.</b> A visited set holds a hash of each state, including the inputs still to arrive, so
@@ -360,6 +360,14 @@ internal sealed class PlaylistSessionExplorer
             );
         }
 
+        if (world.Runtime is { Opened: true, Model.CanLand: true } landing)
+        {
+            yield return (
+                "the still run's frame lands",
+                world with { Runtime = landing with { Model = landing.Model.Landed() } }
+            );
+        }
+
         // The events, one move per occurrence. Two equal occurrences lead to the same state, which the
         // visited set explores once.
         for (var i = 0; i < world.Remaining.Count; i++)
@@ -440,6 +448,11 @@ internal sealed class PlaylistSessionExplorer
                     ),
                 };
 
+            // The play that goes on over the run raises it.
+            case ExplorerEvent.EndOfStream
+                when !world.Disposing && world.Runtime is { Opened: true } still && still.Model.CanReachAnEndItHolds:
+                return world with { Runtime = still with { Model = still.Model.ReachedAnEndItHolds() } };
+
             case ExplorerEvent.Fault
                 when !world.Disposing && world.Runtime is { Opened: true } runtime && !runtime.Model.Disposed:
                 return world with
@@ -516,12 +529,25 @@ internal sealed class PlaylistSessionExplorer
         if (succeeded.Launched && !model.Launched && world.State.Run != PlaylistRunState.Playing)
             Violate(ExplorerInvariants.LaunchesWhileNotPlaying, $"{Describe(action)} at {world.State.Run}");
 
-        yield return ($"{name} succeeds", With(world, runtime, succeeded), Ok(succeeded.Run));
+        // An end the run reached while it was still is raised as the play goes on over it, before the
+        // play has completed.
+        var raised = world;
+        if (action is PlaylistSessionAction.PlayItem && succeeded.EndHeld)
+        {
+            succeeded = succeeded.RaisedEndOfStream();
+            raised = world with
+            {
+                Channel = world.Channel.Add(new PlaylistSessionInput.EndOfStream(runtime.Generation, succeeded.Run)),
+            };
+        }
+
+        var cutShort = action is PlaylistSessionAction.PlayItem ? With(world, runtime, model.PlayCutShort()) : world;
+        yield return ($"{name} succeeds", With(raised, runtime, succeeded), Ok(succeeded.Run));
         if (_scenario.Failures.HasFlag(flag))
-            yield return ($"{name} fails", world, Failed(model.Run));
+            yield return ($"{name} fails", cutShort, Failed(model.Run));
         if (cancellable)
         {
-            var cancelled = world with { AnyCancellation = true };
+            var cancelled = cutShort with { AnyCancellation = true };
             yield return ($"{name} is cancelled", cancelled, Cancelled(model.Run));
             if (repositions)
             {

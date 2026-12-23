@@ -912,6 +912,8 @@ internal sealed class FakeItemMedia : IItemMedia
 
     public void RetireStillFrame() => _log.Add("RetireStillFrame");
 
+    public void PlayStillRun() => _log.Add("PlayStillRun");
+
     /// <summary>Completes with what answers the <paramref name="count"/>-th delivery asked of the pacer.</summary>
     public Task<Action<StillFrameLanding>> StillFrameAsked(int count = 1)
     {
