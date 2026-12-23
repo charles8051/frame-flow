@@ -3,6 +3,7 @@
 
 using System.Runtime.CompilerServices;
 using FFmpeg.AutoGen.Abstractions;
+using FrameFlow.Native.Core;
 
 namespace FrameFlow.Native.Interop;
 
@@ -399,8 +400,7 @@ internal readonly unsafe ref struct AvFrameAccessor
         if (pts == FFAvUtil.AvNoPtsValue || streamTimeBaseDen == 0)
             return null;
 
-        long microseconds = pts * (long)streamTimeBaseNum * FFAvUtil.AvTimeBase / streamTimeBaseDen;
-        return TimeSpan.FromMicroseconds(microseconds);
+        return FrameTime.FromTimestamp(pts, streamTimeBaseNum, streamTimeBaseDen);
     }
 
     /// <summary>

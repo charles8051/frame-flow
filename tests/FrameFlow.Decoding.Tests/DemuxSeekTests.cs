@@ -41,6 +41,32 @@ public sealed class DemuxSeekTests : IClassFixture<FfmpegBootstrapFixture>
         Assert.Equal(keyframe, first.Pts.TotalSeconds, 3);
     }
 
+    /// <summary>
+    /// A seek to the time a keyframe's own frame reports lands on that keyframe (#544). The time is
+    /// cut to a microsecond, so a packet time that is not could look later than its own frame, and
+    /// the search would go back a whole group of pictures. The HEVC clip's keyframe at 2.6666666 s
+    /// is such a time.
+    /// </summary>
+    [RequiresFfmpegAndCorpusTheory]
+    [InlineData("test-video-h265-yuv420p.mp4", 2)]
+    [InlineData("test-video-h264-vfr.mp4", 4)]
+    [InlineData(Ts, 3)]
+    public async Task ASeekToAKeyframesFrameTime_LandsOnThatKeyframe(string clip, int keyframes)
+    {
+        await using var session = await OpenAsync(clip);
+        var video = session.MediaInfo.VideoStreams[0].StreamIndex;
+        var times = await KeyframeTimesAsync(clip);
+        Assert.Equal(keyframes, times.Count);
+
+        foreach (var (frame, packet) in times)
+        {
+            await session.SeekAsync(frame);
+
+            var first = await FirstPacketAsync(session, video);
+            Assert.Equal(packet, first.Pts);
+        }
+    }
+
     [RequiresFfmpegAndCorpusFact]
     public async Task EachCountsAsOneSeek_AndThePacketsItReadsAreNotCounted()
     {
@@ -54,6 +80,53 @@ public sealed class DemuxSeekTests : IClassFixture<FfmpegBootstrapFixture>
         Assert.Equal(2, diagnostics.SeeksPerformed);
         Assert.Equal(0, diagnostics.PacketsRead);
         Assert.False(diagnostics.EndOfStreamReached);
+    }
+
+    /// <summary>Each keyframe's time, as its decoded frame reports it and as its packet does.</summary>
+    private static async Task<List<(TimeSpan Frame, TimeSpan Packet)>> KeyframeTimesAsync(string clip)
+    {
+        var packets = new List<TimeSpan>();
+        await using (var session = await OpenAsync(clip))
+        {
+            var video = session.MediaInfo.VideoStreams[0].StreamIndex;
+            while (await session.ReadPacketAsync() is { } packet)
+            {
+                if (packet.StreamIndex == video && packet.IsKeyFrame)
+                    packets.Add(packet.Pts);
+            }
+        }
+
+        // The pipeline moves the packets to media time, which the decoder's frames are then in.
+        var frames = new List<TimeSpan>();
+        await using (var session = await OpenAsync(clip))
+        {
+            await using var decoder = VideoDecoder.Open(
+                session.FormatContextPtr,
+                session.MediaInfo.VideoStreams[0].StreamIndex,
+                new HardwareDecodeOptions { Mode = HardwareDecodeMode.Disabled },
+                HardwareDecodeCapabilities.Empty,
+                loggerFactory: null
+            );
+            await using var pipeline = new DecodingPipeline(session, decoder, audioDecoder: null);
+            var pump = Task.Run(async () =>
+            {
+                await pipeline.RunDemuxPumpAsync(CancellationToken.None);
+                await pipeline.FinalizeDecodersAsync(CancellationToken.None);
+            });
+            await foreach (var frame in decoder.DecodeAsync())
+            {
+                using (frame)
+                    frames.Add(frame.Pts);
+            }
+            await pump;
+        }
+
+        return
+        [
+            .. packets.Select(p =>
+                (frames.Single(f => (f - p).Duration() < TimeSpan.FromMicroseconds(2)), p)
+            ),
+        ];
     }
 
     private static async Task<DemuxSession> OpenAsync(string clip)

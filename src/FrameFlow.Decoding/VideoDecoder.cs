@@ -12,6 +12,7 @@ using FrameFlow.Decoding.Internal;
 using FrameFlow.Graph;
 using FrameFlow.Media;
 using FrameFlow.Media.Diagnostics;
+using FrameFlow.Native.Core;
 using FrameFlow.Native.Interop;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -1557,17 +1558,13 @@ public sealed partial class VideoDecoder : IVideoDecoder, IDecodeCodec<IVideoFra
     }
 
     /// <summary>
-    /// Converts a packet's PTS in stream time base to a <see cref="TimeSpan"/>, or null for
+    /// The time of the frame a packet with this PTS decodes to, or null for
     /// <c>AV_NOPTS_VALUE</c>.
     /// </summary>
-    private TimeSpan? ComputePresentationTime(long pts)
-    {
-        if (pts == FFAvUtil.AvNoPtsValue || _timeBaseDen == 0)
-            return null;
-
-        long microseconds = pts * (long)_timeBaseNum * FFAvUtil.AvTimeBase / _timeBaseDen;
-        return TimeSpan.FromMicroseconds(microseconds);
-    }
+    private TimeSpan? ComputePresentationTime(long pts) =>
+        pts == FFAvUtil.AvNoPtsValue || _timeBaseDen == 0
+            ? null
+            : FrameTime.FromTimestamp(pts, _timeBaseNum, _timeBaseDen);
 
     /// <inheritdoc/>
     public ValueTask DisposeAsync()
