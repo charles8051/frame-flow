@@ -152,6 +152,18 @@ internal interface IPlaybackSession : IAsyncDisposable
     ValueTask SeekAsync(TimeSpan position, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Seeks as <see cref="SeekAsync"/> does, completing when it does, for a caller that waits for the
+    /// frame. The session answers <paramref name="request"/> once, on
+    /// <see cref="SessionCallbacks.OnStillFrameLanded"/>, before this completes or after. It does so
+    /// whatever becomes of the seek, one it never carries out included.
+    /// </summary>
+    /// <param name="position">Target position in media time.</param>
+    /// <param name="request">The caller's number for the request, which the answer carries back.</param>
+    /// <param name="cancellationToken">Cancels the seek, and not only the wait for it.</param>
+    // [[frame-step-adr/D6]]
+    ValueTask SeekToFrameAsync(TimeSpan position, long request, CancellationToken cancellationToken);
+
+    /// <summary>
     /// Rewinds a single-source loop back to its start (<see cref="TimeSpan.Zero"/>) for a
     /// <c>RepeatMode.One</c> loop boundary, using the cheapest path that produces a clean
     /// A/V restart from frame 0 with the master clock re-seated to the loop epoch.

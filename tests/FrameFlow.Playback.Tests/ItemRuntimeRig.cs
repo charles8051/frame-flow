@@ -1166,6 +1166,22 @@ internal class RecordingAudioSink(RigLog log) : IAudioSink
     /// <summary>The call that throws: "Activate", "Pause", "Resume" or "Deactivate".</summary>
     public string? Fail { get; set; }
 
+    private readonly TaskCompletionSource _resumeEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _resumeReleased = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private volatile bool _holdResume;
+
+    /// <summary>
+    /// Holds each resume from now on until <see cref="ReleaseResume"/>, or until its token is cancelled.
+    /// Completes once one is held.
+    /// </summary>
+    public Task HoldResume()
+    {
+        _holdResume = true;
+        return _resumeEntered.Task;
+    }
+
+    public void ReleaseResume() => _resumeReleased.TrySetResult();
+
     /// <summary>Runs once inside the next pause, as what goes on while the sink pauses.</summary>
     public Action? WhilePausing { get; set; }
 
@@ -1193,6 +1209,11 @@ internal class RecordingAudioSink(RigLog log) : IAudioSink
         }
         if (Fail == what)
             return ValueTask.FromException(new InvalidOperationException($"The audio sink's {what} failed."));
+        if (what == "Resume" && _holdResume)
+        {
+            _resumeEntered.TrySetResult();
+            return new ValueTask(_resumeReleased.Task.WaitAsync(cancellationToken));
+        }
         return ValueTask.CompletedTask;
     }
 

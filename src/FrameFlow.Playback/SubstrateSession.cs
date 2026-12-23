@@ -503,13 +503,7 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
     public ValueTask SeekAsync(TimeSpan position, CancellationToken cancellationToken = default) =>
         Issue(new Call(ItemCommandKind.Seek, cancellationToken) { Position = position });
 
-    /// <summary>
-    /// Seeks as <see cref="SeekAsync"/> does, completing when it does, and answers
-    /// <paramref name="request"/> once on <see cref="SessionCallbacks.OnStillFrameLanded"/>: with the
-    /// frame, whether the item plays on or is paused, or with why there is none. It is answered however
-    /// the seek ends, and also when the runtime never takes it.
-    /// </summary>
-    // [[frame-step-adr/D6]]
+    /// <inheritdoc/>
     public ValueTask SeekToFrameAsync(TimeSpan position, long request, CancellationToken cancellationToken) =>
         Issue(new Call(ItemCommandKind.Seek, cancellationToken) { Position = position, Request = request });
 

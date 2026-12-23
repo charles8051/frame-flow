@@ -1,6 +1,7 @@
 // Copyright 2026 Charles Lee
 // SPDX-License-Identifier: PolyForm-Small-Business-1.0.0
 
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.ExceptionServices;
 using System.Threading.Channels;
@@ -8,6 +9,7 @@ using FrameFlow.Graph;
 using FrameFlow.Media;
 using FrameFlow.Media.Core;
 using FrameFlow.Playback.Commands;
+using FrameFlow.Playback.Core;
 using FrameFlow.Playback.Diagnostics;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -164,6 +166,22 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
     private long _activeSeekOperationId;
     private long _nextSeekOperationId;
     private readonly Queue<FireTriggerCommand> _pendingSeekDrainCommands = new();
+
+    // The callers waiting for a seek's frame, by the number that goes down with the seek and comes back
+    // with the answer. A caller that stops waiting takes its own out, and the answer is then dropped.
+    // [[frame-step-adr/D6]]
+    private readonly ConcurrentDictionary<long, FrameRequest> _frameRequests = new();
+    private long _nextFrameRequest;
+
+    private sealed class FrameRequest
+    {
+        // Answered on the runtime's step loop or the pacer's thread, where no caller may run on.
+        public TaskCompletionSource<Result<FrameLanding>> Landed { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // Whether a session was given it, which then answers it. The dispatch loop's.
+        public bool Given { get; set; }
+    }
 
     // ── Position ticker worker ─────────────────────────────────────────
     private readonly IPlaybackClock _clock;
@@ -395,6 +413,39 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
             new SeekCommand(position) { CancellationToken = cancellationToken },
             cancellationToken
         );
+
+    /// <summary>
+    /// Seeks, and completes when the frame has landed. The wait holds neither the command queue nor a
+    /// lock: the seek's own command completes as any seek's does, and the frame's answer completes this
+    /// call's task off the thread it comes on.
+    /// </summary>
+    // [[frame-step-adr/D6]]
+    public async Task<Result<FrameLanding>> SeekToFrameAsync(
+        TimeSpan position,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var number = Interlocked.Increment(ref _nextFrameRequest);
+        var request = new FrameRequest();
+        _frameRequests[number] = request;
+        try
+        {
+            var accepted = await PostAndWaitAsync(
+                    new SeekCommand(position, number) { CancellationToken = cancellationToken },
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            if (accepted.IsSuccess)
+                return await request.Landed.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+            // A dispose ends this call as it ends one whose seek had started.
+            return _dispose.HasBegun ? FrameLandingResult.Superseded : Result<FrameLanding>.Fail(accepted.Error);
+        }
+        finally
+        {
+            _frameRequests.TryRemove(number, out _);
+        }
+    }
 
     /// <inheritdoc />
     public Task<Result> SetRepeatModeAsync(
@@ -683,8 +734,12 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
     /// </summary>
     /// <param name="session">The loaded session the seek runs against.</param>
     /// <param name="position">Target position in media time.</param>
-    private void StartSeekRunner(IPlaybackSession session, TimeSpan position)
+    /// <param name="frameRequest">The number of the request for its frame, or null.</param>
+    private void StartSeekRunner(IPlaybackSession session, TimeSpan position, long? frameRequest)
     {
+        if (frameRequest is { } number && _frameRequests.TryGetValue(number, out var request))
+            request.Given = true;
+
         var operationId = ++_nextSeekOperationId;
         var seekCancellation = new CancellationTokenSource();
         var previousSeekCancellation = _activeSeekCancellation;
@@ -696,7 +751,7 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
         // dispose's stop of the runners.
         var held = _seekRunners.TryStart(
             "seek",
-            ct => RunSeekAsync(session, position, operationId, seekCancellation, ct),
+            ct => RunSeekAsync(session, position, frameRequest, operationId, seekCancellation, ct),
             seekCancellation.Token
         );
         Debug.Assert(held, "The seek runners are stopped only once the dispatch loop, which starts them, has ended.");
@@ -708,6 +763,7 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
     private async Task RunSeekAsync(
         IPlaybackSession session,
         TimeSpan position,
+        long? frameRequest,
         long operationId,
         CancellationTokenSource seekCancellation,
         CancellationToken ct
@@ -715,7 +771,11 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
     {
         try
         {
-            await session.SeekAsync(position, ct).ConfigureAwait(false);
+            await (
+                frameRequest is { } number
+                    ? session.SeekToFrameAsync(position, number, ct)
+                    : session.SeekAsync(position, ct)
+            ).ConfigureAwait(false);
             await PostSeekOutcomeAsync(new SeekOutcomeCommand(operationId)).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -767,18 +827,27 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
         }
     }
 
-    private static bool RequiresSeekDrain(PlaybackTrigger trigger) =>
-        trigger is PlaybackTrigger.Pause or PlaybackTrigger.Unload;
+    // A pause of a player that is paused changes nothing, so the seek under way goes on and its frame
+    // still comes.
+    private bool RequiresSeekDrain(PlaybackTrigger trigger) =>
+        trigger == PlaybackTrigger.Unload
+        || (trigger == PlaybackTrigger.Pause && _state != InternalPlaybackState.Paused);
 
     private void QueueSeekDrainCommand(FireTriggerCommand command)
     {
+        // A pause behind another has nothing to add to it, so a seek accepted since goes on.
+        var alreadyPausing =
+            command.Trigger == PlaybackTrigger.Pause
+            && _pendingSeekDrainCommands.Any(c => c.Trigger == PlaybackTrigger.Pause);
+
         if (_activeSeekOperationId > 0 && _pendingSeekDrainCommands.Count == 0)
         {
             LogSeekCancelRequested(_activeSeekOperationId, command.Trigger.ToString());
         }
 
         _pendingSeekDrainCommands.Enqueue(command);
-        CancelSeek(_activeSeekCancellation);
+        if (!alreadyPausing)
+            CancelSeek(_activeSeekCancellation);
     }
 
     private void HandleDisposedCommand(IPlayerCommand command)
@@ -872,9 +941,20 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
                 PostLoopRestarted(loopCount, sessionGeneration, item, timeline),
             OnItemFailed: (item, failure, error) =>
                 PostRecoverableError(error, sessionGeneration, item, failure),
-            // Nothing public waits for a paused seek's frame yet. [[frame-step-adr/D6]]
-            OnStillFrameLanded: static (_, _, _) => { }
+            // Not posted: a wait for a frame does not go through the command queue. [[frame-step-adr/D6]]
+            OnStillFrameLanded: (request, landing, timeline) =>
+            {
+                if (request is { } number)
+                    AnswerFrameRequest(number, FrameLandingResult.From(landing, timeline));
+            }
         );
+
+    // The first answer counts. None is wanted by a caller that has gone.
+    private void AnswerFrameRequest(long number, Result<FrameLanding> landing)
+    {
+        if (_frameRequests.TryRemove(number, out var request))
+            request.Landed.TrySetResult(landing);
+    }
 
     /// <summary>
     /// The current run of the session published under <paramref name="sessionGeneration"/>, read
@@ -1835,7 +1915,7 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
 
                             await _seeking.FireAsync(SeekTrigger.SeekRequested);
                             await _seeking.FireAsync(SeekTrigger.FlushStarted);
-                            StartSeekRunner(_session, sc.Position);
+                            StartSeekRunner(_session, sc.Position, sc.FrameRequest);
                         }
                         else
                         {
@@ -1943,7 +2023,20 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
         );
 
         LogSessionDisposing();
-        await session.DisposeAsync();
+        try
+        {
+            await session.DisposeAsync();
+        }
+        finally
+        {
+            // A session answers what it was given. One whose dispose broke off may not have, and its
+            // callers would wait for good.
+            foreach (var (number, request) in _frameRequests)
+            {
+                if (request.Given)
+                    AnswerFrameRequest(number, FrameLandingResult.Superseded);
+            }
+        }
     }
 
     private async Task<Result> LoadSourceAsync(IMediaSource source)

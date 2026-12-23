@@ -140,8 +140,7 @@ public sealed partial class ClockSelectVideoSinkTests
         await pacer.PresentAsync(frame, default);
         await pacer.PresentAsync(new CountedFrame(At7 + Frame), default);
 
-        var failed = await Ask(pacer, 1);
-        Assert.Equal(StillFrameLanding.Failed(sink.Thrown[0]), failed);
+        AssertTheSinksFailure(sink, await Ask(pacer, 1));
         Assert.Equal(0, frame.References);
         Assert.Same(sink.Thrown[0], (await failures.WaitForReportAsync(1)).Inner);
 
@@ -336,8 +335,7 @@ public sealed partial class ClockSelectVideoSinkTests
 
         await pacer.PresentAsync(new CountedFrame(TimeSpan.Zero), default);
 
-        var failed = await answer;
-        Assert.Equal(StillFrameLanding.Failed(sink.Thrown[0]), failed);
+        AssertTheSinksFailure(sink, await answer);
         Assert.Same(sink.Thrown[0], (await failures.WaitForReportAsync(1)).Inner);
     }
 
@@ -402,6 +400,12 @@ public sealed partial class ClockSelectVideoSinkTests
         await pacer.DisposeAsync(); // waits for the loop, which answers before it goes on
 
         Assert.Equal(0, answers);
+    }
+
+    private static void AssertTheSinksFailure(ScriptedSink sink, StillFrameLanding landing)
+    {
+        Assert.Equal(StillFrameLandingKind.Failed, landing.Kind);
+        Assert.Same(sink.Thrown[0], Assert.IsType<SinkFailedException>(landing.Error).InnerException);
     }
 
     private static Task<StillFrameLanding> AskFirst(ClockSelectVideoSink pacer, Action<StillFrameLanding>? also = null)

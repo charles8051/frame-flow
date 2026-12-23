@@ -309,6 +309,9 @@ public sealed class LoopStallFoldTests
         public ValueTask SeekAsync(TimeSpan position, CancellationToken ct = default) =>
             ValueTask.CompletedTask;
 
+        public ValueTask SeekToFrameAsync(TimeSpan position, long request, CancellationToken cancellationToken) =>
+            SeekAsync(position, cancellationToken);
+
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 

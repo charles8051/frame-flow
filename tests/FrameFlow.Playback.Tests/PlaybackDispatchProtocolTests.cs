@@ -1548,6 +1548,9 @@ public sealed class PlaybackDispatchProtocolTests
             return ValueTask.CompletedTask;
         }
 
+        public ValueTask SeekToFrameAsync(TimeSpan position, long request, CancellationToken cancellationToken) =>
+            SeekAsync(position, cancellationToken);
+
         public ValueTask SeekAsync(
             TimeSpan position,
             CancellationToken cancellationToken = default

@@ -265,9 +265,8 @@ the last picture.
 ## Decision 6: each request has one landing, which the item runtime decides
 
 **Date:** 2026-12-23
-**Status:** Accepted. Implemented (2026-12-23) inside the runtime, for paused and playing seeks: the landing
-reaches `SessionCallbacks.OnStillFrameLanded`, and the controller ignores it. `SeekToFrameAsync` and the seek
-bar are not built.
+**Status:** Accepted. Implemented (2026-12-23) for paused and playing seeks, up to the controller.
+`SeekToFrameAsync` on the public interfaces and the seek bar are not built.
 
 ### Context
 
@@ -307,6 +306,14 @@ As implemented:
   at the item's end answers the same when the position is there already.
 - **The caller's number goes down with the seek and comes back with the landing,** so no layer matches the two
   by order or by position. A session answers every number it is given, also when it never carries the seek out.
+  The controller answers what it gave to no session.
+- **The wait is outside the command queue.** The seek's command completes as any seek's does. The landing does
+  not go through the queue, and it completes the caller's task off the thread it arrives on.
+- **A skip that ends the queue answers "superseded", and the item it keeps still shows its frame** when the skip
+  came before it (decision 7). The playlist session gives that answer before it pauses the item.
+- **A pause of a paused player no longer cancels a seek under way.** The controller cancels an active seek for a
+  pause, so that the pause need not wait for it. It did so for a pause it then refused as well, and the frame
+  never came.
 
 ### Consequences
 

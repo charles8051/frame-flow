@@ -1804,11 +1804,18 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
     {
         // Read now: the sink owns the frame once it has it.
         var time = present.Pts;
-        var handedOver = await HandOverAsync(present, ct, ex => Raise(answer, StillFrameLanding.Failed(ex), "frame's answer"))
-            .ConfigureAwait(false);
+        var handedOver = await HandOverAsync(present, ct, Failed).ConfigureAwait(false);
         if (handedOver == HandOver.Taken)
             Raise(answer, StillFrameLanding.Shown(time), "frame's answer");
         return handedOver;
+
+        // Named as the sink's, or the caller could not tell it from a fault in the decoding.
+        void Failed(Exception ex) =>
+            Raise(
+                answer,
+                StillFrameLanding.Failed(new SinkFailedException($"The video sink threw on the frame: {ex.Message}", ex)),
+                "frame's answer"
+            );
     }
 
     /// <summary>

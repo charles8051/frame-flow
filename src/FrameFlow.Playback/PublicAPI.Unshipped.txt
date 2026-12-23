@@ -70,6 +70,19 @@ FrameFlow.Playback.Diagnostics.PlaybackDiagnosticsSnapshot.SessionGeneration.ini
 FrameFlow.Playback.Diagnostics.PlaybackDiagnosticsSnapshot.State.get -> FrameFlow.Media.PlaybackState
 FrameFlow.Playback.Diagnostics.PlaybackDiagnosticsSnapshot.State.init -> void
 FrameFlow.Playback.FrameFlowPlaybackServiceCollectionExtensions
+FrameFlow.Playback.FrameLanding
+FrameFlow.Playback.FrameLanding.FrameLanding() -> void
+FrameFlow.Playback.FrameLanding.FrameLanding(FrameFlow.Playback.FrameLandingOutcome Outcome, System.TimeSpan PresentationTime, FrameFlow.Graph.TimelineId Timeline) -> void
+FrameFlow.Playback.FrameLanding.Outcome.get -> FrameFlow.Playback.FrameLandingOutcome
+FrameFlow.Playback.FrameLanding.Outcome.init -> void
+FrameFlow.Playback.FrameLanding.PresentationTime.get -> System.TimeSpan
+FrameFlow.Playback.FrameLanding.PresentationTime.init -> void
+FrameFlow.Playback.FrameLanding.Timeline.get -> FrameFlow.Graph.TimelineId
+FrameFlow.Playback.FrameLanding.Timeline.init -> void
+FrameFlow.Playback.FrameLandingOutcome
+FrameFlow.Playback.FrameLandingOutcome.NoFrame = 1 -> FrameFlow.Playback.FrameLandingOutcome
+FrameFlow.Playback.FrameLandingOutcome.Shown = 0 -> FrameFlow.Playback.FrameLandingOutcome
+FrameFlow.Playback.FrameLandingOutcome.Superseded = 2 -> FrameFlow.Playback.FrameLandingOutcome
 FrameFlow.Playback.IPlaybackClock
 FrameFlow.Playback.IPlaybackClock.Pause() -> void
 FrameFlow.Playback.IPlaybackClock.Resume() -> void

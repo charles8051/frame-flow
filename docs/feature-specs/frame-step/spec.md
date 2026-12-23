@@ -73,6 +73,7 @@ a playing item has shown a frame. What is left:
 ```csharp
 namespace FrameFlow.Player;
 
+// FrameFlow.Playback.IPlaybackController gains the same two.
 public interface IMediaTransport
 {
     // Seeks, and completes when the destination frame has landed. Playing or paused.
@@ -83,6 +84,9 @@ public interface IMediaTransport
     Task<Result<FrameLanding>> StepAsync(
         StepDirection direction, CancellationToken cancellationToken = default);
 }
+
+// In FrameFlow.Playback, next to IPlaybackController, which Player references.
+namespace FrameFlow.Playback;
 
 public enum StepDirection { Forward, Backward }
 
@@ -134,10 +138,11 @@ if (step is { IsSuccess: true, Value.Outcome: FrameLandingOutcome.Shown })
 | Backward from `Ended` | Shows the frame before the last one shown. The player is `Paused`, also when there is none. |
 | Either step when no frame has been shown since the last seek, load or jump | Shows the frame at `Position`. |
 | A step while another frame has not landed | `Busy`. |
-| A newer seek or play before the frame lands, or a skip or unload that takes effect | The older call completes `Superseded`. A skip before the first play only records itself and supersedes nothing. |
+| A newer seek or play before the frame lands, or a skip or unload that takes effect | The older call completes `Superseded`. A skip that ends the queue keeps its last item, which still shows its frame. A skip before the first play only records itself and supersedes nothing. |
 | Pause before a playing seek's frame lands, on an item whose clock is the wallclock | The player shows the frame at the seek's target, paused there. The call completes `Shown` with that frame's time (decision 7). |
 | The same, on an item whose clock is the audio sink's | The player shows the frame at the position the sound had reached, and `Position` stays there. The call completes `Shown` with the time of the frame shown, which can be later than the frame at the target (decision 7). |
-| Pause just after Play, before any frame | As the two rows above, from where the run started. |
+| The same, where the pause can show no frame: the source cannot seek, or the position is already at the item's end | The old picture stays. The call completes `Superseded`. |
+| Pause just after Play, before any frame | As the three rows above, from where the run started. |
 | Pause while a paused seek's frame has not landed, or after it has | Nothing changes. The frame still comes. |
 | Dispose, or an error, before the frame lands | Dispose completes the call `Superseded`. An error fails it. |
 | The caller's token is cancelled before the command starts | The command does not run. The task is cancelled. |
@@ -180,7 +185,7 @@ if (step is { IsSuccess: true, Value.Outcome: FrameLandingOutcome.Shown })
    the runtime, a pause before the first frame, and Play from a still run (decisions 1 to 8).
    Built.
 2. **Waiting for it.** `SeekToFrameAsync`, and the seek bar's drag (decision 6). The landing of a playing
-   seek is built inside the runtime, and so is a pause taking its request over. No caller can ask yet.
+   seek is built up to the controller. No caller can ask yet.
 3. **Stepping**, in both directions and from `Ended` (decision 9). Fix #680 first.
 
 Each phase is usable alone.
