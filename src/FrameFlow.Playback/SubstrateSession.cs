@@ -733,6 +733,7 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
                 try
                 {
                     _clock.Stop();
+                    TellSinkOfClock();
                 }
                 catch (Exception ex)
                 {
@@ -793,6 +794,7 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
                 if (seat.Shared)
                 {
                     _clock.Seek(seat.Target);
+                    TellSinkOfClock();
                     // Reseats the master pacing clock's origin to the exact target, uniformly across
                     // clock masters: the wallclock and the audio sink both implement ISeekableClock.
                     // For the audio sink this seeds the origin its next activation applies, which
@@ -816,6 +818,7 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
                 break;
             case RuntimeAction.StartClocks start:
                 _clock.Start(start.Origin);
+                TellSinkOfClock();
                 // Start runs the wallclock from zero and discards the baseline seated before it,
                 // because the owned wallclock is the master. It is seated again once running, or
                 // a seek before the first play paced the target's frames against a clock at zero
@@ -828,14 +831,18 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
                 break;
             case RuntimeAction.PauseClocks:
                 _clock.Pause();
+                TellSinkOfClock();
                 _ownedClock?.Pause();
                 break;
             case RuntimeAction.ResumeClocks:
+                // The sink hears before the wallclock runs, which can release a frame to it at once.
                 _clock.Resume();
+                TellSinkOfClock();
                 _ownedClock?.Resume();
                 break;
             case RuntimeAction.AttachClocks attach:
                 _clock.Seek(attach.Origin);
+                TellSinkOfClock();
                 (_clockSource as ISeekableClock)?.SeekBaseline(attach.Origin);
                 break;
             case RuntimeAction.CutShort cut:
@@ -863,6 +870,12 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
                 throw new InvalidOperationException($"'{action}' is not an immediate action.");
         }
     }
+
+    // Whether the position clock runs, for a sink that judges how late frames come (#680). Told after
+    // every change to the clock, and only by a runtime that may change it: one prepared ahead leaves
+    // the shared clock alone, and the sink it shares is playing another item. It reports the clock
+    // rather than the action, so the two cannot disagree.
+    private void TellSinkOfClock() => (_videoSink as IPlaybackClockObserver)?.OnPlaybackClock(_clock.IsRunning);
 
     private async ValueTask FreeAsync(ItemResources resource)
     {

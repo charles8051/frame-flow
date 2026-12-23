@@ -623,6 +623,34 @@ public sealed class FanOutVideoSinkTests
         Assert.False(FanOutRules.Takes(FrameMemoryDomains.Cpu, FrameMemoryDomain.Gpu));
     }
 
+    [Fact]
+    public void WhatAPlayerSaysOfItsClock_ReachesEveryTargetThatWantsIt_ThroughNesting()
+    {
+        // #680: a view behind a fan-out would otherwise report each pause as a stall.
+        var plain = new ClockHearingSink();
+        var nested = new ClockHearingSink();
+        var transformed = new ClockHearingSink();
+        IPlaybackClockObserver fanOut = new FanOutVideoSink(
+            FanOutTarget.Of(plain),
+            FanOutTarget.Of(new RecordingSink("does not ask")),
+            FanOutTarget.Of(new FanOutVideoSink(nested)),
+            FanOutTarget.Transform(transformed, frame => frame.AddRef())
+        );
+
+        fanOut.OnPlaybackClock(running: false);
+        fanOut.OnPlaybackClock(running: true);
+
+        Assert.All(new[] { plain, nested, transformed }, sink => Assert.Equal([false, true], sink.Heard));
+    }
+
+    /// <summary>A sink that keeps what it is told about the player's clock.</summary>
+    private sealed class ClockHearingSink() : RecordingSink("clock"), IPlaybackClockObserver
+    {
+        public List<bool> Heard { get; } = [];
+
+        public void OnPlaybackClock(bool running) => Heard.Add(running);
+    }
+
     /// <summary>A sink that yields before it disposes its frame, as its owner, and throws.</summary>
     private sealed class FaultingLaterSink(Exception failure) : IVideoSink
     {

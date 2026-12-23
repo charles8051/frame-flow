@@ -28,6 +28,10 @@ using System.Runtime.CompilerServices;
 
 [assembly: InternalsVisibleTo("FrameFlow.Media.Tests")]
 
+// IPlaybackClockObserver: the session's tests check what it tells a sink (#680).
+[assembly: InternalsVisibleTo("FrameFlow.Playback.Tests")]
+[assembly: InternalsVisibleTo("FrameFlow.Avalonia.Tests")]
+
 // The decoder's and the presenters' tests check the matrix each converts with (#841).
 [assembly: InternalsVisibleTo("FrameFlow.Decoding.Tests")]
 [assembly: InternalsVisibleTo("FrameFlow.Avalonia.Windows.Tests")]

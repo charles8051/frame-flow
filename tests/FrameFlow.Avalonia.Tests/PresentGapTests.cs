@@ -1,3 +1,4 @@
+using CsCheck;
 using FrameFlow.Avalonia.Core;
 using FrameFlow.Graph;
 
@@ -7,7 +8,8 @@ namespace FrameFlow.Avalonia.Tests;
 /// Pins #576: the wait before a frame is judged from the end of the previous frame's display, not
 /// from its arrival, so a still held for its dwell is not reported as upstream having stopped. And
 /// #624: the wait before the first frame of a new timeline is not judged, so the next item after
-/// the player sat at Ended is not reported either.
+/// the player sat at Ended is not reported either. And #680: time the player's clock stood still
+/// for is left out of the wait, so a pause is not reported, and a stall around one still is.
 /// </summary>
 /// <remarks>
 /// Values in, verdicts out: no sink, no clock. <see cref="AvaloniaVideoSinkPresentGapTests"/>
@@ -274,6 +276,165 @@ public sealed class PresentGapTests
 
         Assert.All(gaps.Skip(1), g => Assert.True(g!.Value.NewTimeline));
         Assert.All(gaps.Skip(1), g => Assert.False(g!.Value.IsStall));
+    }
+
+    // ── The player's clock (#680) ───────────────────────────────────────────
+
+    [Fact]
+    public void APauseThenPlay_IsNotAStall()
+    {
+        // As reproduced: 24 fps, paused about three seconds, on one timeline.
+        var interval = TimeSpan.FromSeconds(1d / 24);
+
+        var gap = GapAfter(interval, At(3.078), (0.01, false), (3.05, true));
+
+        Assert.False(gap.IsStall);
+        Assert.False(gap.NewTimeline);
+        Assert.Equal(At(3.078), gap.Interval);
+        Assert.Equal(At(3.05) - At(0.01), gap.Paused);
+    }
+
+    [Fact]
+    public void APauseDuringAStall_LeavesTheStallReported()
+    {
+        // Two seconds without a frame while playing, then a ten second pause. The pause did not
+        // cause what came before it.
+        var gap = GapAfter(FrameInterval, At(12.02), (2, false), (12, true));
+
+        Assert.True(gap.IsStall);
+        Assert.Equal(At(2.02), gap.Waited);
+    }
+
+    [Fact]
+    public void TwoPausesCloseTogether_AreBothLeftOut()
+    {
+        // No frame came between them, so both fall in one wait.
+        var gap = GapAfter(FrameInterval, At(8.125), (0.25, false), (3, true), (3.125, false), (8, true));
+
+        Assert.False(gap.IsStall);
+        Assert.Equal(At(0.5), gap.Waited);
+    }
+
+    [Fact]
+    public void AResumeWhoseFirstFrameIsSlow_IsAStall()
+    {
+        // The player says it is playing and owes a frame, however it came to be playing.
+        var gap = GapAfter(FrameInterval, At(3.6), (0.01, false), (3, true));
+
+        Assert.True(gap.IsStall);
+        Assert.Equal(At(0.61), gap.Waited);
+    }
+
+    [Fact]
+    public void AGapThatBeganJustBeforeThePause_CountsOnlyWhatCameBeforeIt()
+    {
+        // The next frame was already 300 ms late when the pause came, which is not a stall yet.
+        var gap = GapAfter(FrameInterval, At(60.02), (0.333, false), (60, true));
+
+        Assert.False(gap.IsStall);
+        Assert.Equal(At(0.353), gap.Waited);
+    }
+
+    [Fact]
+    public void AStillPausedPartwayThroughItsDwell_HasTheRestOfItToShow()
+    {
+        // A second into a three second dwell. A wait counted from the resume alone would be set
+        // against the whole dwell, and miss a frame up to a second late.
+        var onTime = GapAfter(Dwell, At(13) + Transition, (1, false), (11, true));
+        var late = GapAfter(Dwell, At(13.6), (1, false), (11, true));
+
+        Assert.False(onTime.IsStall);
+        Assert.True(late.IsStall);
+    }
+
+    [Fact]
+    public void FramesThatArriveWhileTheClockIsStopped_AreNeverStalls()
+    {
+        // Steps on one timeline, with any time between them, then Play over the same timeline.
+        var tracker = default(PresentGapTracker);
+        var gaps = new List<PresentGap?>();
+
+        (tracker, _) = tracker.Observe(At(0), FrameInterval, Given);
+        tracker = tracker.FollowClock(running: false, At(0.01));
+        foreach (var step in new[] { 5d, 5.1, 65, 600 })
+        {
+            (tracker, var gap) = tracker.Observe(At(step), FrameInterval, Given);
+            gaps.Add(gap);
+        }
+        tracker = tracker.FollowClock(running: true, At(700));
+        (tracker, var afterPlay) = tracker.Observe(At(700.03), FrameInterval, Given);
+        gaps.Add(afterPlay);
+
+        Assert.All(gaps, g => Assert.False(g!.Value.IsStall));
+        Assert.All(gaps, g => Assert.False(g!.Value.NewTimeline));
+
+        // And a stall once it plays is still one.
+        var (_, stalled) = tracker.Observe(At(701), FrameInterval, Given);
+        Assert.True(stalled!.Value.IsStall);
+        Assert.Equal(TimeSpan.Zero, stalled.Value.Paused);
+    }
+
+    [Fact]
+    public void AClockThatHasNotStartedBeforeTheFirstFrame_LeavesLaterFramesJudged()
+    {
+        // The player seats the clock before the first play, so the tracker can hear of it stopped
+        // before it has seen a frame.
+        var tracker = default(PresentGapTracker).FollowClock(running: false, At(0)).FollowClock(running: true, At(4));
+
+        (tracker, var first) = tracker.Observe(At(4.1), FrameInterval, Given);
+        var (_, late) = tracker.Observe(At(5), FrameInterval, Given);
+
+        Assert.Null(first);
+        Assert.True(late!.Value.IsStall);
+    }
+
+    // Milliseconds, in whole numbers so that sums are exact.
+    private static readonly Gen<TimeSpan> Span = Gen.Int[0, 5_000].Select(ms => TimeSpan.FromMilliseconds(ms));
+
+    [Fact]
+    public void Pauses_NeverChangeTheVerdict_OnTheWaitWhilePlaying()
+    {
+        // Any wait while playing, cut by any pauses, some of them reported twice, is judged as the
+        // same wait with no pause in it.
+        Gen.Select(Span, Gen.Select(Span, Span, Gen.Bool).Array[0, 6], Span)
+            .Sample(
+                (held, cuts, last) =>
+                {
+                    var (whole, _) = default(PresentGapTracker).Observe(TimeSpan.Zero, held, Given);
+                    var cut = whole;
+                    var now = TimeSpan.Zero;
+                    var playing = TimeSpan.Zero;
+                    foreach (var (played, paused, twice) in cuts)
+                    {
+                        now += played;
+                        playing += played;
+                        cut = cut.FollowClock(running: false, now);
+                        now += paused;
+                        if (twice)
+                            cut = cut.FollowClock(running: false, now);
+                        cut = cut.FollowClock(running: true, now);
+                        if (twice)
+                            cut = cut.FollowClock(running: true, now);
+                    }
+
+                    var gap = cut.Observe(now + last, held, Given).Gap!.Value;
+                    var expected = whole.Observe(playing + last, held, Given).Gap!.Value;
+
+                    Assert.Equal(expected.Interval, gap.Waited);
+                    Assert.Equal(expected.Overrun, gap.Overrun);
+                    Assert.Equal(expected.IsStall, gap.IsStall);
+                }
+            );
+    }
+
+    // The gap before a frame at arrival, on the timeline of one that arrived at zero and shows for
+    // held, with the clock stopped or run again at each of the seconds given.
+    private static PresentGap GapAfter(TimeSpan held, TimeSpan arrival, params (double At, bool Running)[] clock)
+    {
+        var (tracker, _) = default(PresentGapTracker).Observe(At(0), held, Given);
+        foreach (var (at, running) in clock)
+            tracker = tracker.FollowClock(running, At(at));
+        return tracker.Observe(arrival, held, Given).Gap!.Value;
     }
 
     private static TimeSpan At(double seconds) => TimeSpan.FromSeconds(seconds);

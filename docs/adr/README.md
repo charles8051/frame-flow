@@ -513,6 +513,7 @@ ADR-0084 was numbered and accepted on 2026-10-13, and implemented under #677.
   matched against what is shown. Keeps `ISeekResettable` for the session's own components.
   Amended 2026-10-16 (decision 7, #756): the playlist transition and the loop event name the
   timeline their item presents under, and a run's id is given when the run takes its number.
+  Amended 2026-12-23 (decision 5, #680): the PRESENT GAP tracker leaves a pause out of a frame's wait.
   Addresses #621, #624 and #641, and replaces the rules #619 and #620 added; not #669 or #671.
 
 ADR-0085 was numbered and accepted on 2026-10-13, and implemented under #691.

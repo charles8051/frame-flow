@@ -63,7 +63,7 @@ namespace FrameFlow.Media;
 /// <see cref="ObjectDisposedException"/>.
 /// </para>
 /// </remarks>
-public sealed partial class FanOutVideoSink : IVideoSink, IClaimForwardingSink
+public sealed partial class FanOutVideoSink : IVideoSink, IClaimForwardingSink, IPlaybackClockObserver
 {
     private static readonly VideoSinkMeters Meters = new(
         "FrameFlow.FanOut.Sink",
@@ -233,6 +233,14 @@ public sealed partial class FanOutVideoSink : IVideoSink, IClaimForwardingSink
 
         if (thrown is not null)
             Throw(thrown);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Passed on to every target that wants it, as each one's frames are.</remarks>
+    void IPlaybackClockObserver.OnPlaybackClock(bool running)
+    {
+        foreach (var target in _targets)
+            (target.Sink as IPlaybackClockObserver)?.OnPlaybackClock(running);
     }
 
     /// <inheritdoc />

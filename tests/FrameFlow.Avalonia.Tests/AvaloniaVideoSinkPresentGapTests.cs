@@ -8,7 +8,8 @@ namespace FrameFlow.Avalonia.Tests;
 /// <summary>
 /// Pins #576 and #624 through the sink: a still held for its dwell, and the next item after the
 /// player sat at Ended, log no PRESENT GAP, and a frame that arrives late past the previous frame's
-/// display still does. The wait before a new item is logged at Debug instead.
+/// display still does. The wait before a new item is logged at Debug instead. And #680: a pause the
+/// player reports is not logged as a gap either, and is forgotten with the player's claim.
 /// </summary>
 /// <remarks>
 /// The sink reads arrivals from a <see cref="FakeTimeProvider"/> the test advances, and each present
@@ -143,6 +144,63 @@ public sealed class AvaloniaVideoSinkPresentGapTests
         var gap = Assert.Single(_log.Gaps);
         Assert.Contains($"on {playing})", gap);
     }
+
+    [Fact]
+    public async Task APauseThenPlay_LogsNoGap()
+    {
+        await using var sink = new AvaloniaVideoSink(_log, _time);
+        var playing = TimelineId.Next();
+
+        await PresentAsync(sink, FrameInterval, playing);
+        _time.Advance(TimeSpan.FromMilliseconds(10));
+        Tell(sink, running: false);
+        _time.Advance(TimeSpan.FromSeconds(3));
+        Tell(sink, running: true);
+        _time.Advance(FrameInterval);
+        await PresentAsync(sink, FrameInterval, playing);
+
+        Assert.Empty(_log.Gaps);
+    }
+
+    [Fact]
+    public async Task AStallWithAPauseInIt_IsLoggedWithoutThePause()
+    {
+        await using var sink = new AvaloniaVideoSink(_log, _time);
+
+        await PresentAsync(sink, FrameInterval);
+        _time.Advance(TimeSpan.FromMilliseconds(700));
+        Tell(sink, running: false);
+        _time.Advance(TimeSpan.FromSeconds(3));
+        Tell(sink, running: true);
+        _time.Advance(TimeSpan.FromMilliseconds(100));
+        await PresentAsync(sink, FrameInterval);
+
+        var gap = Assert.Single(_log.Gaps);
+        Assert.Contains("PRESENT GAP 800ms after a frame meant to show for 33ms", gap);
+        Assert.Contains("not counting 3000ms paused", gap);
+    }
+
+    [Fact]
+    public async Task AClaimReleasedWithTheClockStopped_LeavesTheNextFeedJudged()
+    {
+        // A player's dispose stops its clock and then releases its claim. What feeds the sink next
+        // here has no clock to report, as a pass or a graph built by hand has not.
+        await using var sink = new AvaloniaVideoSink(_log, _time);
+        var lease = ((IClaimableSink)sink).TryClaim("a player");
+        await PresentAsync(sink, FrameInterval);
+        Tell(sink, running: false);
+        lease!.Dispose();
+
+        await PresentAsync(sink, FrameInterval);
+        _time.Advance(TimeSpan.FromSeconds(1));
+        await PresentAsync(sink, FrameInterval);
+
+        Assert.Single(_log.Gaps);
+    }
+
+    // What the player's item runtime tells the sink when its position clock changes.
+    private static void Tell(AvaloniaVideoSink sink, bool running) =>
+        ((IPlaybackClockObserver)sink).OnPlaybackClock(running);
 
     private static async Task PresentAsync(
         AvaloniaVideoSink sink,
