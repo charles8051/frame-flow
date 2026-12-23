@@ -49,8 +49,9 @@ can then scrub a paused video, and an application can step through it.
    before the item's start. A seek to the start shows the first frame at or after it.
 4. **`Position` is where Play starts.** After a paused seek it is the target. After a step it is the
    time of the frame shown. Playing from there has audio and video together.
-5. **A step moves one frame.** Forward shows the next frame in presentation order. Backward shows the
-   last frame before the one shown. Neither uses a frame rate, so both hold for a variable one.
+5. **A step moves one frame time.** Forward shows the first frame with a later time than the one shown.
+   Backward shows the last frame with an earlier time. Where every frame has its own time, that is the
+   next or the previous frame. Neither uses a frame rate, so both hold for a variable one.
 6. **A caller can wait for the frame.** The step, and a form of seek, complete once, when the frame
    has been handed to the video sink or when it is known that it will not be. The result says which.
 7. **A drag shows frames while it moves.** The seek bar sends the next target of a drag when the last
@@ -88,7 +89,8 @@ public readonly record struct FrameLanding(
 public enum FrameLandingOutcome
 {
     Shown,        // The frame was handed to the video sink.
-    NoFrame,      // There is no such frame: past either end, or no video to show.
+    NoFrame,      // A step with no frame left that way, a playing seek past the last frame,
+                  // or no video to show. A paused seek past either end shows the end's frame.
     Superseded,   // A newer command took its place.
     Busy,         // A step only: the frame before it has not landed. Nothing was done.
 }
@@ -132,6 +134,7 @@ if (step is { IsSuccess: true, Value.Outcome: FrameLandingOutcome.Shown })
 | Dispose, or an error, before the frame lands | Dispose completes the call `Superseded`. An error fails it. |
 | The caller's token is cancelled before the command starts | The command does not run. The task is cancelled. |
 | The caller's token is cancelled later | The task is cancelled. The seek or step goes on. |
+| `SeekToFrameAsync` past the last frame while paused | `Shown`, with the last frame (requirement 2). |
 | `SeekToFrameAsync` on an item with no video, or while playing past the last frame | The seek is carried out. `NoFrame`. |
 | The sink throws on the frame | Fails with the sink's error, which is also reported as any sink failure is. |
 
@@ -173,10 +176,10 @@ Each phase is usable alone.
 
 ## Testing
 
-- **Selection** (decision 3), a pure fold. CsCheck properties over generated frame times that include
-  equal times and unknown ones: at most one frame is selected, it is the one the bound names, a frame
-  below the item's start is never selected, and the fold reports none only when no frame meets the
-  bound.
+- **Selection** (decision 3), a pure fold. CsCheck properties over generated non-decreasing frame times
+  that include equal times and unknown ones: at most one frame is selected, it is the one the bound
+  names, a frame below the item's start is never selected, and the fold reports none only when no frame
+  meets the bound.
 - **Round trip.** For any list of distinct times, a forward step then a backward step returns to the
   same time, away from the ends.
 - **Delivery** (decision 4), a pure step function, checked for each of present, wait and none.
@@ -212,7 +215,9 @@ Each phase is usable alone.
   or the caller's token ends it. The player itself is not blocked.
 - **Frames with no time.** A stream whose frames carry no timestamp and none FFmpeg can estimate cannot
   be sought to a frame. The landing is `NoFrame`.
-- **Frames that share a time.** A step passes over all the frames at the time shown.
+- **Frames that share a time.** A step passes over all the frames at the time shown (requirement 5).
+- **Times that go backwards.** Selection takes decoded frames to be in time order, as the pacer does. On a
+  damaged stream that breaks this, a seek or step can show the wrong frame.
 
 ## Open questions
 

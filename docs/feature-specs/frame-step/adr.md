@@ -127,6 +127,11 @@ pacer. Any one of them would refuse the frame wanted here.
 
 - **One candidate is held.** A frame that meets a "last" bound replaces it. The first frame past the
   bound, or the end of the input, settles it. The selected frame is released, then every later frame.
+- **Frames are taken to arrive in time order**, which a decoder's output is and which the pacer's ring
+  already relies on (`ClockSelectBuffer.Admit`, `Select`). The first frame past the bound can only settle
+  the choice because of it. A frame with a time below one already seen does not replace the candidate. On
+  a stream whose times go backwards the frame selected can therefore be the wrong one. Being sure would
+  mean decoding to the end of the input.
 - **The item's start is a lower limit** when the bound is at or past it. A frame before it is never the
   candidate, and "covering" then falls to the first frame at or after the start. This keeps media-clips
   decision 8. A seek to before the start has no such limit.
@@ -188,8 +193,9 @@ both belong to the same run.
   with no number, or an older one, answers nothing.
 - **The choice is a pure function** of the request, the ring, whether a present is in flight, and whether
   the input is complete. A present in flight is waited for. Then the earliest frame in the ring is
-  presented, whatever the clock says. With an empty ring it waits, or answers "none" when the input is
-  complete.
+  presented, whatever the clock says. A request for a forward step carries the time of the frame shown,
+  and frames in the ring that are not later than it are released first. With nothing to present it waits,
+  or answers "none" when the input is complete.
 - **In a still run nothing is presented without a request.**
 - The function is written in `FrameFlow.Playback.Core` and called from today's delivery loop. If the
   pure pacer lands, it becomes one of its inputs, and invariant 6 reads "nothing is presented that the
@@ -197,8 +203,11 @@ both belong to the same run.
 
 ### Consequences
 
-- A frame from before the seek that was already in the sink's call (#528) can still be shown. The
-  requested frame is presented after it by the same loop, so it is the one that stays.
+- A frame from an earlier run or request that was already in the sink's call (#528) can still be shown,
+  and cannot replace the requested one. An item has one pacer for its lifetime, and a flush or a new run
+  does not end its loop. The loop awaits each call to the sink before it makes the next, so the requested
+  frame is always handed over after the older one. Between two items on one sink, the shared format
+  announcer orders the calls.
 - Play, a seek or a pause retires the number. A report that arrives later cannot move the clocks.
 
 ### Alternatives considered
@@ -365,6 +374,9 @@ playing run. A play after a seek that was cut short already takes this route (#7
   and the next step or Play starts from the same place.
 - **From `Ended`** a backward step goes to `Paused` by the route a seek from `Ended` takes. That move
   comes before the walk, so it stands when there is no earlier frame.
+- **A step moves to another time.** The bounds are strict, so frames that share the time shown are passed
+  over in both directions. A step that told them apart would need a frame's place in the stream, which a
+  walk from a keyframe does not give.
 - **One frame per call.** A step sent before the last one has landed is answered `Busy`, and does nothing.
 
 ### Consequences
