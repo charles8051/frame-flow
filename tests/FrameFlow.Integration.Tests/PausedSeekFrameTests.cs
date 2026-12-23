@@ -535,7 +535,7 @@ public sealed class PausedSeekFrameTests : IClassFixture<FfmpegBootstrapFixture>
                     OnCurrentItemChanged: static _ => { },
                     OnLoopRestarted: static (_, _, _) => { },
                     OnItemFailed: static (_, _, _) => { },
-                    OnStillFrameLanded: (landing, _) => Land(landing)
+                    OnStillFrameLanded: (_, landing, _) => Land(landing)
                 ),
                 HardwareDecodeMode.Disabled
             );

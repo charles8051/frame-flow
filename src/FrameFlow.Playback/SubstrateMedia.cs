@@ -153,6 +153,10 @@ internal sealed class SubstrateMedia : IItemMedia
     private readonly RunFloor _videoFloor = new();
     private readonly RunFloor _audioFloor = new();
 
+    // Whether the video source has delivered a frame of the current run. Cleared before a run starts,
+    // and then the source's own.
+    private bool _videoPassed;
+
     // Selects the frame of a still run at the video source. Armed before a run starts.
     private readonly StillFrameSource _stillFrames = new();
 
@@ -534,6 +538,7 @@ internal sealed class SubstrateMedia : IItemMedia
         var videoFloor = still is null ? floor : TimeSpan.Zero;
         _videoFloor.Arm(videoFloor);
         _audioFloor.Arm(floor);
+        _videoPassed = false;
         _stillFrames.Arm(still);
 
         // What the video floor refuses need not be decoded in full: up to the first frame at or
@@ -579,6 +584,9 @@ internal sealed class SubstrateMedia : IItemMedia
     /// <inheritdoc/>
     public void RequestStillFrame(StillFrameRequest request, Action<StillFrameLanding> answer) =>
         _pacer?.RequestStillFrame(request, answer);
+
+    /// <inheritdoc/>
+    public void RequestFirstFrame(Action<StillFrameLanding> answer) => _pacer?.RequestFirstFrame(answer);
 
     /// <inheritdoc/>
     public void RetireStillFrame() => _pacer?.RetireStillFrame();
@@ -934,9 +942,11 @@ internal sealed class SubstrateMedia : IItemMedia
             WireVideo(
                 graph,
                 _stillFrames.Over(
-                    BeforeRunEnd(
-                        FromRunFloor(_videoDecoder!.AsSourceNode("video-source"), AdmitVideo),
-                        static frame => frame.Pts
+                    ToldWhenEmpty(
+                        BeforeRunEnd(
+                            FromRunFloor(_videoDecoder!.AsSourceNode("video-source"), AdmitVideo),
+                            static frame => frame.Pts
+                        )
                     )
                 ),
                 _gates.Video.AsOperator("video-gate"),
@@ -987,6 +997,30 @@ internal sealed class SubstrateMedia : IItemMedia
                     item.Dispose();
                 }
                 return null;
+            },
+            source.OnError,
+            source.Cleanup,
+            source.OnBudget,
+            source.Emits
+        );
+
+    /// <summary>
+    /// The video <paramref name="source"/>, telling the pacer when it ends having delivered nothing. The
+    /// graph ends only once the audio has too, and a run that starts past the last frame can have a long
+    /// tail of it, so waiting for the graph would leave a request for its first frame open meanwhile.
+    /// </summary>
+    // [[frame-step-adr/D6]]
+    private SourceNode<IVideoFrame> ToldWhenEmpty(SourceNode<IVideoFrame> source) =>
+        new(
+            source.Id,
+            async ct =>
+            {
+                var frame = await source.Body(ct).ConfigureAwait(false);
+                if (frame is not null)
+                    _videoPassed = true;
+                else if (!_videoPassed && !ct.IsCancellationRequested)
+                    _pacer?.SignalNoFrames();
+                return frame;
             },
             source.OnError,
             source.Cleanup,

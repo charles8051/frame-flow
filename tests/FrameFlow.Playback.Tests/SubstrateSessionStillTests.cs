@@ -256,6 +256,97 @@ public sealed class SubstrateSessionStillTests
         Assert.Equal("SetGates(Closed)", rig.Log.Of("SetGates(")[^1]);
     }
 
+    // ── A caller that waits for the frame ───────────────────────────────────
+
+    [Fact]
+    public async Task ASeekThatPlaysOn_AnswersItsCaller_WithTheRunsFirstFrameAndTimeline()
+    {
+        await using var rig = await ItemRuntimeRig.Create().PlayingAsync();
+        await rig.Session.SeekToFrameAsync(At3, request: 7, default).AsTask().WaitAsync(Bound);
+        var answer = await rig.Media.FirstFrameAsked().WaitAsync(Bound);
+        Assert.Empty(rig.Landings); // the seek does not wait for the frame
+        Assert.True(rig.Clock.IsRunning);
+
+        // Before the gates open, so no frame can be shown ahead of the request for it.
+        var calls = rig.Log.Calls.ToList();
+        Assert.True(calls.LastIndexOf("RequestFirstFrame") < calls.LastIndexOf("SetGates(Open)"));
+        Assert.True(calls.LastIndexOf("RequestFirstFrame") > calls.FindLastIndex(c => c.StartsWith("BeginRun(", StringComparison.Ordinal)));
+
+        answer(StillFrameLanding.Shown(At3));
+
+        Assert.Equal((StillFrameLanding.Shown(At3), rig.Media.RunTimelines[^1]), await rig.Landed().WaitAsync(Bound));
+        Assert.Equal([7L], rig.LandedRequests);
+        Assert.Empty(rig.Log.Violations);
+    }
+
+    [Fact]
+    public async Task AnOrdinarySeekThatPlaysOn_AsksForNothing()
+    {
+        await using var rig = await ItemRuntimeRig.Create().PlayingAsync();
+        await rig.Session.SeekAsync(At3).AsTask().WaitAsync(Bound);
+        await rig.Session.SeekToFrameAsync(At6, request: 1, default).AsTask().WaitAsync(Bound);
+
+        Assert.Equal(1, rig.Log.Count("RequestFirstFrame")); // the second seek's
+        Assert.Empty(rig.Landings);
+    }
+
+    [Fact]
+    public async Task APausedSeek_AnswersTheCallerThatWaits_AndTellsAnOrdinaryOneApart()
+    {
+        await using var rig = await PausedAsync();
+        await rig.Session.SeekAsync(At3).AsTask().WaitAsync(Bound);
+        (await rig.Media.StillFrameAsked().WaitAsync(Bound))(StillFrameLanding.Shown(At3));
+        await rig.Landed().WaitAsync(Bound);
+        await rig.Session.SeekToFrameAsync(At6, request: 7, default).AsTask().WaitAsync(Bound);
+        (await rig.Media.StillFrameAsked(2).WaitAsync(Bound))(StillFrameLanding.Shown(At6));
+        await rig.Landed(2).WaitAsync(Bound);
+
+        Assert.Equal([null, 7L], rig.LandedRequests);
+        Assert.Equal(0, rig.Log.Count("RequestFirstFrame"));
+    }
+
+    [Fact]
+    public async Task APauseBeforeTheFirstFrame_AnswersTheSeekWithItsStillFrame()
+    {
+        await using var rig = await ItemRuntimeRig.Create().PlayingAsync();
+        await rig.Session.SeekToFrameAsync(At3, request: 7, default).AsTask().WaitAsync(Bound);
+        var ofTheRun = await rig.Media.FirstFrameAsked().WaitAsync(Bound);
+        rig.Media.HasShownFrame = false;
+
+        await rig.Session.PauseAsync().AsTask().WaitAsync(Bound);
+        var ofTheStill = await rig.Media.StillFrameAsked().WaitAsync(Bound);
+        Assert.Empty(rig.Landings);
+        Assert.Equal(1, rig.Log.Count("RetireStillFrame"));
+
+        // Queued in this order: an answer the pacer had on its way changes nothing.
+        ofTheRun(StillFrameLanding.None);
+        ofTheStill(StillFrameLanding.Shown(At3));
+
+        Assert.Equal((StillFrameLanding.Shown(At3), rig.Media.RunTimelines[^1]), await rig.Landed().WaitAsync(Bound));
+        Assert.Equal([7L], rig.LandedRequests);
+        Assert.Empty(rig.Log.Violations);
+    }
+
+    [Fact]
+    public async Task ASeekTheRuntimeNeverTakes_IsAnswered()
+    {
+        var rig = await ItemRuntimeRig.Create().PlayingAsync();
+        await using (rig)
+        {
+            using var cancelled = new CancellationTokenSource();
+            await cancelled.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                () => rig.Session.SeekToFrameAsync(At3, request: 1, cancelled.Token).AsTask().WaitAsync(Bound)
+            );
+        }
+        await Assert.ThrowsAsync<ObjectDisposedException>(
+            () => rig.Session.SeekToFrameAsync(At3, request: 2, default).AsTask().WaitAsync(Bound)
+        );
+
+        Assert.Equal([1L, 2L], rig.LandedRequests);
+        Assert.All(rig.Landings, l => Assert.Equal(StillFrameLanding.Superseded, l.Landing));
+    }
+
     private static async Task<ItemRuntimeRig> PausedAsync(MediaShape? shape = null)
     {
         var rig = await ItemRuntimeRig.Create(shape).PlayingAsync();

@@ -80,7 +80,7 @@ internal sealed class PlaylistSessionRig : IAsyncDisposable
                 },
                 OnItemFailed: (item, failure, error) =>
                     Record($"ctl.ItemFailed({item},{failure},{error.Message})"),
-                OnStillFrameLanded: (landing, _) => Record($"ctl.StillFrameLanded({landing.Kind})")
+                OnStillFrameLanded: (_, landing, _) => Record($"ctl.StillFrameLanded({landing.Kind})")
             ),
             new FakeItemFactory(this),
             scheduler: _scheduler,

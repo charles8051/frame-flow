@@ -65,9 +65,11 @@ namespace FrameFlow.Playback;
 /// </para>
 /// </param>
 /// <param name="OnStillFrameLanded">
-/// Invoked once for each seek a paused item accepts, with whether its frame was shown and the
-/// timeline of the run it was shown in. It may come after the seek has completed. The controller
-/// takes no notice of it yet.
+/// Invoked once for each seek that asked for its frame, with the number its caller gave the request,
+/// what became of it, and the timeline of the run a frame was shown in. It may come before the seek
+/// completes or after. A session answers every number it is given, one it never carried out included,
+/// so whoever gave it need not tell from the seek's outcome whether an answer is still to come. A seek
+/// a paused item accepts is answered whether or not it was given a number, and then with null.
 /// </param>
 internal readonly record struct SessionCallbacks(
     Action OnEndOfStream,
@@ -78,5 +80,5 @@ internal readonly record struct SessionCallbacks(
     Action<MediaInfo?> OnCurrentItemChanged,
     Action<int, PlaylistItem, TimelineId> OnLoopRestarted,
     Action<PlaylistItem, PlaylistItemFailure, PlaybackError> OnItemFailed,
-    Action<StillFrameLanding, TimelineId> OnStillFrameLanded
+    Action<long?, StillFrameLanding, TimelineId> OnStillFrameLanded
 );

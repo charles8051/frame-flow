@@ -136,6 +136,10 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
     // The commands whose callers are waiting, by number. The reader's only.
     private readonly Dictionary<int, Call> _calls = [];
 
+    // The number each seek's caller gave its request for a frame, by the seek's, until the core lands
+    // it. That can be after the seek has completed. The reader's only.
+    private readonly Dictionary<int, long> _requests = [];
+
     // Each run's scope, held until its work has ended and a later run, or the teardown, has seen
     // its stop complete (ADR-0086, decision 1). The reader cancels; a run's start adds and lets go.
     private readonly Lock _runsGate = new();
@@ -499,6 +503,16 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
     public ValueTask SeekAsync(TimeSpan position, CancellationToken cancellationToken = default) =>
         Issue(new Call(ItemCommandKind.Seek, cancellationToken) { Position = position });
 
+    /// <summary>
+    /// Seeks as <see cref="SeekAsync"/> does, completing when it does, and answers
+    /// <paramref name="request"/> once on <see cref="SessionCallbacks.OnStillFrameLanded"/>: with the
+    /// frame, whether the item plays on or is paused, or with why there is none. It is answered however
+    /// the seek ends, and also when the runtime never takes it.
+    /// </summary>
+    // [[frame-step-adr/D6]]
+    public ValueTask SeekToFrameAsync(TimeSpan position, long request, CancellationToken cancellationToken) =>
+        Issue(new Call(ItemCommandKind.Seek, cancellationToken) { Position = position, Request = request });
+
     /// <inheritdoc/>
     /// <remarks>
     /// A <c>RepeatMode.One</c> loop boundary is reached at the end of the stream, so the run's
@@ -537,12 +551,25 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
     {
         // Cancelled before it was called: the command does nothing.
         if (call.Caller.IsCancellationRequested)
+        {
+            AnswerUntaken(call, StillFrameLanding.Superseded);
             return ValueTask.FromCanceled(call.Caller);
+        }
 
         call.Id = Interlocked.Increment(ref _nextCommand);
         if (!_inputs.Writer.TryWrite(new Called(call)))
+        {
+            AnswerUntaken(call, StillFrameLanding.Superseded);
             return ValueTask.FromException(new ObjectDisposedException(nameof(SubstrateSession)));
+        }
         return new ValueTask(call.Done.Task);
+    }
+
+    // Answers for a seek the core never stepped, which so owes it nothing.
+    private void AnswerUntaken(Call call, StillFrameLanding landing)
+    {
+        if (call.Request is { } request)
+            _callbacks.OnStillFrameLanded(request, landing, Timeline);
     }
 
     private void Post(Input input) => _inputs.Writer.TryWrite(new Fed(input));
@@ -630,7 +657,11 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
         TimelineOf(next.Run);
         Volatile.Write(ref _runNumber, next.Run);
         if (arrival is Called { Call: var stepped })
+        {
             stepped.Stepped = true;
+            if (stepped.Request is { } request)
+                _requests.Add(stepped.Id, request);
+        }
 
         if (next.Phase is ItemRuntimePhase.Disposing or ItemRuntimePhase.Disposed)
             _disposeBegun.TrySetResult();
@@ -681,8 +712,10 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
     private void Fail(Call call, Exception error)
     {
         _calls.Remove(call.Id);
+        _requests.Remove(call.Id);
         call.Action?.Dispose();
         call.Done.TrySetException(error);
+        AnswerUntaken(call, StillFrameLanding.Failed(error));
     }
 
     private Input InputOf(Call call, ItemRuntimeState state) =>
@@ -692,7 +725,7 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
             ItemCommandKind.WarmUp => new Input.WarmUp(call.Id, ClockPosition(state)),
             ItemCommandKind.Play => new Input.Play(call.Id, ClockPosition(state), ClockPaused(state)),
             ItemCommandKind.Pause => new Input.Pause(call.Id, ProgressOf(state)),
-            ItemCommandKind.Seek => new Input.Seek(call.Id, call.Position, ClockPaused(state)),
+            ItemCommandKind.Seek => new Input.Seek(call.Id, call.Position, ClockPaused(state), call.Request is not null),
             ItemCommandKind.Rewind => new Input.Rewind(
                 call.Id,
                 call.Position,
@@ -874,6 +907,9 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
                     landing => Post(new Input.StillFrameAnswered(ask.Request.Number, landing))
                 );
                 break;
+            case RuntimeAction.RequestFirstFrame first:
+                _media!.RequestFirstFrame(landing => Post(new Input.StillFrameAnswered(first.Number, landing)));
+                break;
             case RuntimeAction.RetireStillFrame:
                 _media?.RetireStillFrame();
                 break;
@@ -882,7 +918,11 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
                 break;
             case RuntimeAction.LandStillFrame land:
                 // The run that answers is the current one, so the timeline is the frame's.
-                _callbacks.OnStillFrameLanded(land.Landing, Timeline);
+                _callbacks.OnStillFrameLanded(
+                    _requests.Remove(land.Seek, out var asked) ? asked : null,
+                    land.Landing,
+                    Timeline
+                );
                 break;
             case RuntimeAction.ReportFault fault:
                 ReportFault(fault);
@@ -1608,6 +1648,9 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
         public bool Stepped { get; set; }
 
         public IMediaSource? Source { get; init; }
+
+        /// <summary>The number a seek's caller gave its request for the frame, or null when it asked for none.</summary>
+        public long? Request { get; init; }
 
         /// <summary>An open's start, a seek's target or a rewind's position.</summary>
         public TimeSpan Position { get; init; }

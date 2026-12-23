@@ -431,11 +431,19 @@ internal sealed record ItemRuntimeState
     public ItemWalkAction WalkAction { get; init; }
 
     /// <summary>
-    /// The paused seek whose request for a frame has not been answered, or null. There is at most
-    /// one, and it is answered once. It opens with the seek, before its still run starts.
+    /// The seek whose request for a frame has not been answered, or null. There is at most one, and it
+    /// is answered once. It opens with the seek, before any run of it starts. Every paused seek makes
+    /// one, and a seek that plays on makes one only when its caller waits for the frame.
     /// </summary>
     // [[frame-step-adr/D6]]
     public int? OpenRequest { get; init; }
+
+    /// <summary>
+    /// The number the pacer owes <see cref="OpenRequest"/> for the first frame of a run that plays, or
+    /// null. A still run has its own, <see cref="ItemStillRun.Delivery"/>.
+    /// </summary>
+    // [[frame-step-adr/D4]] [[frame-step-adr/D6]]
+    public long? FirstFrame { get; init; }
 
     /// <summary>The number of the last delivery asked of the pacer.</summary>
     // [[frame-step-adr/D4]]

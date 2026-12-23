@@ -37,6 +37,7 @@ internal sealed class ItemRuntimeRig : IAsyncDisposable
     private readonly ConcurrentQueue<bool> _endsOfStreamInStep = new();
     private readonly bool _latenessRecovery;
     private readonly List<(StillFrameLanding Landing, TimelineId Timeline)> _landings = [];
+    private readonly List<long?> _landedRequests = [];
     private readonly List<(int Count, TaskCompletionSource<(StillFrameLanding, TimelineId)> Landed)> _awaitedLandings = [];
 
     private ItemRuntimeRig(
@@ -246,11 +247,22 @@ internal sealed class ItemRuntimeRig : IAsyncDisposable
         }
     }
 
-    private void OnStillFrameLanded(StillFrameLanding landing, TimelineId timeline)
+    /// <summary>The number of the request each answer so far was for, in the order they came.</summary>
+    public IReadOnlyList<long?> LandedRequests
+    {
+        get
+        {
+            lock (_gate)
+                return [.. _landedRequests];
+        }
+    }
+
+    private void OnStillFrameLanded(long? request, StillFrameLanding landing, TimelineId timeline)
     {
         List<TaskCompletionSource<(StillFrameLanding, TimelineId)>> landed = [];
         lock (_gate)
         {
+            _landedRequests.Add(request);
             _landings.Add((landing, timeline));
             _awaitedLandings.RemoveAll(a =>
             {
@@ -610,6 +622,8 @@ internal sealed class FakeItemMedia : IItemMedia
     private readonly List<StillRun> _stillRuns = [];
     private readonly List<Action<StillFrameLanding>> _stillRequests = [];
     private readonly List<(int Count, TaskCompletionSource<Action<StillFrameLanding>> Asked)> _awaitedRequests = [];
+    private readonly List<Action<StillFrameLanding>> _firstFrameRequests = [];
+    private readonly List<(int Count, TaskCompletionSource<Action<StillFrameLanding>> Asked)> _awaitedFirstFrames = [];
 
     public FakeItemMedia(MediaShape shape, RigLog log)
     {
@@ -916,6 +930,39 @@ internal sealed class FakeItemMedia : IItemMedia
         }
         foreach (var a in asked)
             a.TrySetResult(answer);
+    }
+
+    public void RequestFirstFrame(Action<StillFrameLanding> answer)
+    {
+        _log.Add("RequestFirstFrame");
+        List<TaskCompletionSource<Action<StillFrameLanding>>> asked = [];
+        lock (_gate)
+        {
+            _firstFrameRequests.Add(answer);
+            _awaitedFirstFrames.RemoveAll(a =>
+            {
+                if (a.Count != _firstFrameRequests.Count)
+                    return false;
+                asked.Add(a.Asked);
+                return true;
+            });
+        }
+        foreach (var a in asked)
+            a.TrySetResult(answer);
+    }
+
+    /// <summary>Completes with what answers the <paramref name="count"/>-th request for the first frame of a run that plays.</summary>
+    public Task<Action<StillFrameLanding>> FirstFrameAsked(int count = 1)
+    {
+        var asked = new TaskCompletionSource<Action<StillFrameLanding>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_gate)
+        {
+            if (_firstFrameRequests.Count >= count)
+                asked.TrySetResult(_firstFrameRequests[count - 1]);
+            else
+                _awaitedFirstFrames.Add((count, asked));
+        }
+        return asked.Task;
     }
 
     public void RetireStillFrame() => _log.Add("RetireStillFrame");

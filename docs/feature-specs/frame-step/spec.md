@@ -178,9 +178,9 @@ if (step is { IsSuccess: true, Value.Outcome: FrameLandingOutcome.Shown })
 
 1. **A paused seek shows its frame.** The still run, its selection and delivery, the landing inside
    the runtime, a pause before the first frame, and Play from a still run (decisions 1 to 8).
-   Built, with decision 6 inside the runtime. No caller can ask for the frame of a playing seek yet, so a
-   pause has no request to move to its still run (decision 7).
-2. **Waiting for it.** `SeekToFrameAsync`, and the seek bar's drag (decision 6).
+   Built.
+2. **Waiting for it.** `SeekToFrameAsync`, and the seek bar's drag (decision 6). The landing of a playing
+   seek is built inside the runtime, and so is a pause taking its request over. No caller can ask yet.
 3. **Stepping**, in both directions and from `Ended` (decision 9). Fix #680 first.
 
 Each phase is usable alone.

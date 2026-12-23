@@ -592,6 +592,11 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
     private bool _still;
     private (StillFrameRequest Request, Action<StillFrameLanding> Answer)? _stillRequest;
 
+    // Who is told of the first frame of a run that plays, until it is, and whether that run is known to
+    // bring no frame. Guarded by _gate. [[frame-step-adr/D6]]
+    private Action<StillFrameLanding>? _firstFrame;
+    private bool _noFrames;
+
     // The last frame a still run handed over: when its display ends, and how long that is. Kept apart
     // from _presentedEndPts until the run plays, because the clock of a still run stands wherever the
     // seek left it, which says nothing about how late the pacer is.
@@ -1021,6 +1026,8 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
             _still = still;
             _stillRequest = null;
             _stillShown = null;
+            _firstFrame = null;
+            _noFrames = false;
             _settleHeld = false;
             _settled.Set();
             _buffer.SetFloor(seekFloor);
@@ -1066,12 +1073,62 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
     }
 
     /// <summary>
-    /// Retires the request not yet acted on. A frame already on its way to the sink is not recalled.
+    /// Has a run that plays report its first frame. <paramref name="answer"/> is called once: with the
+    /// frame's time when the sink has taken it, with what the sink threw, or with none when the run ends
+    /// with no frame presented. The clock chooses the frame and its moment as it always does. It is not
+    /// called for a request that is retired before the frame is on its way.
+    /// </summary>
+    /// <remarks>Call it before a frame of the run can reach the pacer: the next one presented answers.</remarks>
+    // [[frame-step-adr/D6]]
+    public void RequestFirstFrame(Action<StillFrameLanding> answer)
+    {
+        ArgumentNullException.ThrowIfNull(answer);
+        lock (_gate)
+        {
+            if (_still)
+                return;
+            _firstFrame = answer;
+        }
+        AnswerIfNoFrameComes();
+    }
+
+    /// <summary>
+    /// The video of the current run has ended and none of it was delivered, though the run may go on for
+    /// its audio. In a still run it says nothing: that run's source has said how its walk ended.
+    /// </summary>
+    public void SignalNoFrames()
+    {
+        lock (_gate)
+            _noFrames = true;
+        AnswerIfNoFrameComes();
+    }
+
+    // Answers the request for the first frame of a run that plays once none can come: whichever of the
+    // request and the end of the input is the later.
+    private void AnswerIfNoFrameComes()
+    {
+        Action<StillFrameLanding>? answer;
+        lock (_gate)
+        {
+            if (_presentedEndPts is not null || !(_noFrames || (_inputComplete && _buffer.IsEmpty)))
+                return;
+            answer = _firstFrame;
+            _firstFrame = null;
+        }
+        Raise(answer, StillFrameLanding.None, "first frame");
+    }
+
+    /// <summary>
+    /// Retires the request not yet acted on, of either kind. A frame already on its way to the sink is
+    /// not recalled.
     /// </summary>
     public void RetireStillFrame()
     {
         lock (_gate)
+        {
             _stillRequest = null;
+            _firstFrame = null;
+        }
     }
 
     /// <summary>
@@ -1121,6 +1178,7 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
         // No more frames are coming, so a target not reached by now never will be. Releases
         // a session waiting on it rather than leaving it to time out (#161).
         reachedAt.TrySetResult(null);
+        AnswerIfNoFrameComes();
 
         // Wake the loop so it re-evaluates the drained condition promptly.
         _arrival.Set();
@@ -1562,6 +1620,7 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
                 // advance "now" to the earliest PTS so it (the freshest due at
                 // that instant) is presented and anything older is dropped.
                 IVideoFrame? present;
+                Action<StillFrameLanding>? firstFrame = null;
                 dropped.Clear();
                 lock (_gate)
                 {
@@ -1581,6 +1640,8 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
                             _lastFrameEndPts = end;
                         _presentedEndPts = end;
                         _lastPresentedDuration = present.Duration;
+                        firstFrame = _firstFrame;
+                        _firstFrame = null;
                     }
                 }
 
@@ -1610,7 +1671,10 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
                     );
                 }
 
-                if (await HandOverAsync(present, ct).ConfigureAwait(false) == HandOver.Stopped)
+                var handedOver = firstFrame is null
+                    ? HandOverAsync(present, ct)
+                    : HandOverAsAnswerAsync(present, firstFrame, ct);
+                if (await handedOver.ConfigureAwait(false) == HandOver.Stopped)
                     break;
             }
         }
@@ -1709,18 +1773,7 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
         switch (decision.Action)
         {
             case StillFrameDeliveryAction.Present:
-                var frame = taken[^1];
-                // Read now: the sink owns the frame once it has it.
-                var time = frame.Pts;
-                var handedOver = await HandOverAsync(
-                        frame,
-                        ct,
-                        ex => Raise(answer, StillFrameLanding.Failed(ex), "still frame")
-                    )
-                    .ConfigureAwait(false);
-                if (handedOver == HandOver.Taken)
-                    Raise(answer, StillFrameLanding.Shown(time), "still frame");
-                return handedOver != HandOver.Stopped;
+                return await HandOverAsAnswerAsync(taken[^1], answer, ct).ConfigureAwait(false) != HandOver.Stopped;
 
             case StillFrameDeliveryAction.None:
                 Raise(answer, StillFrameLanding.None, "still frame");
@@ -1737,6 +1790,25 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
                 }
                 return true;
         }
+    }
+
+    /// <summary>
+    /// Hands <paramref name="present"/> to the inner sink, and tells <paramref name="answer"/> how that
+    /// went, unless the pacer was stopped meanwhile.
+    /// </summary>
+    private async ValueTask<HandOver> HandOverAsAnswerAsync(
+        IVideoFrame present,
+        Action<StillFrameLanding>? answer,
+        CancellationToken ct
+    )
+    {
+        // Read now: the sink owns the frame once it has it.
+        var time = present.Pts;
+        var handedOver = await HandOverAsync(present, ct, ex => Raise(answer, StillFrameLanding.Failed(ex), "frame's answer"))
+            .ConfigureAwait(false);
+        if (handedOver == HandOver.Taken)
+            Raise(answer, StillFrameLanding.Shown(time), "frame's answer");
+        return handedOver;
     }
 
     /// <summary>

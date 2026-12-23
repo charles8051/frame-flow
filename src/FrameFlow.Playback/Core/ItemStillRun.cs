@@ -68,7 +68,7 @@ internal enum ItemWalkAction
 /// <param name="FromSourceStart">Whether the demuxer is at the source's start.</param>
 internal readonly record struct StillRunStart(StillFrameBound Bound, TimeSpan? ItemStart, bool FromSourceStart);
 
-/// <summary>How the request a paused seek makes for its frame was answered.</summary>
+/// <summary>How the request a seek makes for its frame was answered.</summary>
 internal enum StillFrameLandingKind
 {
     /// <summary>The frame was handed to the sink.</summary>
