@@ -1,0 +1,84 @@
+// Copyright 2026 Charles Lee
+// SPDX-License-Identifier: PolyForm-Small-Business-1.0.0
+
+namespace FrameFlow.Playback.Core;
+
+/// <summary>
+/// The still run of a paused item: a run that shows one frame, and stays behind it. It outlives the
+/// command that asked for it, and any newer command ends it.
+/// </summary>
+/// <remarks>
+/// Where the clocks stand, which frame is wanted and where the demuxer is aimed are three values. A
+/// walk further back changes the last alone.
+/// </remarks>
+/// <param name="Target">Where the clocks were seated, and where the audio of the run starts.</param>
+/// <param name="Bound">The frame wanted.</param>
+/// <param name="Walk">Where the walk under way aims, and where the next one would.</param>
+// [[frame-step-adr/D1]] [[frame-step-adr/D3]]
+internal sealed record ItemStillRun(TimeSpan Target, StillFrameBound Bound, StillFrameWalk Walk)
+{
+    /// <summary>The number of the delivery asked of the pacer and not yet answered, or null.</summary>
+    public long? Delivery { get; init; }
+
+    /// <summary>
+    /// The walk began too late, and the next one has not started: its run is being stopped, the
+    /// demuxer is seeking, or the run is starting.
+    /// </summary>
+    public bool GoingBack { get; init; }
+
+    /// <summary>
+    /// How the walk ended without a frame when it did so before its start's outcome came back, as one
+    /// over a tiny source can.
+    /// </summary>
+    public StillFrameOutcome? EndedBeforeStart { get; init; }
+}
+
+/// <summary>The action of a still run's walk further back that is under way. No command carries it.</summary>
+internal enum ItemWalkAction
+{
+    /// <summary>None.</summary>
+    None,
+
+    /// <summary>The demuxer is seeking.</summary>
+    SeekingDemux,
+
+    /// <summary>The walk's run is starting.</summary>
+    StartingRun,
+}
+
+/// <summary>What makes a run a still one.</summary>
+/// <param name="Bound">The frame wanted.</param>
+/// <param name="ItemStart">The item's start, or null for one that starts with its source.</param>
+/// <param name="FromSourceStart">Whether the demuxer is at the source's start.</param>
+internal readonly record struct StillRunStart(StillFrameBound Bound, TimeSpan? ItemStart, bool FromSourceStart);
+
+/// <summary>How the request a paused seek makes for its frame was answered.</summary>
+internal enum StillFrameLandingKind
+{
+    /// <summary>The frame was handed to the sink.</summary>
+    Shown,
+
+    /// <summary>There is no frame to show.</summary>
+    None,
+
+    /// <summary>A newer command, the caller's cancellation or a dispose took its place.</summary>
+    Superseded,
+
+    /// <summary>The seek, the item or the sink failed.</summary>
+    Failed,
+}
+
+/// <summary>The one answer a request for a frame gets.</summary>
+/// <param name="Kind">Which answer.</param>
+/// <param name="Time">The frame's own time, when it was shown.</param>
+/// <param name="Error">The failure, when there is one to name.</param>
+internal readonly record struct StillFrameLanding(StillFrameLandingKind Kind, TimeSpan Time, Exception? Error)
+{
+    public static StillFrameLanding Shown(TimeSpan time) => new(StillFrameLandingKind.Shown, time, null);
+
+    public static StillFrameLanding None { get; } = new(StillFrameLandingKind.None, TimeSpan.Zero, null);
+
+    public static StillFrameLanding Superseded { get; } = new(StillFrameLandingKind.Superseded, TimeSpan.Zero, null);
+
+    public static StillFrameLanding Failed(Exception? error) => new(StillFrameLandingKind.Failed, TimeSpan.Zero, error);
+}
