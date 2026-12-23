@@ -466,6 +466,26 @@ internal sealed class RequiresFfmpegAndCorpusTheoryAttribute : TheoryAttribute
 }
 
 /// <summary>
+/// Theory-shaped sibling of <see cref="RequiresCorpusFileFactAttribute"/>. It skips the whole theory
+/// when any of its files is missing.
+/// </summary>
+internal sealed class RequiresCorpusFilesTheoryAttribute : TheoryAttribute
+{
+    public RequiresCorpusFilesTheoryAttribute(string howToGenerate, params string[] fileNames)
+    {
+        if (!IntegrationTestEnvironment.HasFfmpegSharedLibraries)
+        {
+            Skip = "FFmpeg shared libraries not available.";
+            return;
+        }
+
+        var missing = fileNames.Where(f => IntegrationTestEnvironment.GetCorpusFile(f) is null).ToArray();
+        if (missing.Length > 0)
+            Skip = $"Corpus files not present: {string.Join(", ", missing)}. {howToGenerate}";
+    }
+}
+
+/// <summary>
 /// XUnit fact attribute that skips the test when the <c>FRAMEFLOW_VISUAL_TESTS</c>
 /// environment variable is not set to a truthy value (<c>1</c> or <c>true</c>),
 /// or when FFmpeg / corpus prerequisites are not met.
