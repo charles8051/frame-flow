@@ -402,7 +402,10 @@ public sealed class PausedSeekFrameTests : IClassFixture<FfmpegBootstrapFixture>
         await using (rig)
         {
             await rig.Session.PlayAsync().AsTask().WaitAsync(Bound);
-            await rig.Video.WhenPresented(static _ => true).WaitAsync(Bound);
+
+            // The sound, not a frame: the sink holds the audio from here, so on the sparse file the pump
+            // never reads the packets a decoder on several threads needs before its first frame.
+            await audio.WhenPresented(static _ => true).WaitAsync(Bound);
             await rig.Session.SeekAsync(from).AsTask().WaitAsync(Bound);
             var shown = rig.Video.Count;
             await audio.WhenPresented(at => at >= from).WaitAsync(Bound); // the sound at the target is out
