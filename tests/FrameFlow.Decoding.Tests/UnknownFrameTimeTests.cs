@@ -52,6 +52,15 @@ public sealed class UnknownFrameTimeTests : IClassFixture<FfmpegBootstrapFixture
         Assert.All(frames, f => Assert.Equal((null, TimeSpan.Zero), f));
     }
 
+    /// <summary>A file whose packets have no times as they are read: MP4 gives a cover image none.</summary>
+    [RequiresFfmpegAndCorpusFact]
+    public async Task ACoverImage_HasNoTime()
+    {
+        var frames = await DecodeAsync("test-audio-cover.m4a", Stripped.Nothing);
+
+        Assert.Equal((null, TimeSpan.Zero), Assert.Single(frames));
+    }
+
     /// <summary>The first frame of a stream is at zero, and that is a time it has.</summary>
     [RequiresFfmpegAndCorpusFact]
     public async Task AFrameAtZero_HasATime()

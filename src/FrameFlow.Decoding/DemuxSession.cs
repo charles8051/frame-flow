@@ -936,6 +936,9 @@ public sealed class DemuxSession : IDemuxSession
                             (stream->sample_aspect_ratio.num, stream->sample_aspect_ratio.den),
                             codecParameters.SampleAspectRatio),
                         Rotation = DisplayGeometry.RotationOf(codecParameters.DisplayRotationDegrees),
+                        // An item whose video is one of these holds on a paused seek. [[frame-step-adr/D1]]
+                        IsAttachedPicture =
+                            (stream->disposition & FFmpegConstants.DispositionAttachedPic) != 0,
                     }
                 );
             }
