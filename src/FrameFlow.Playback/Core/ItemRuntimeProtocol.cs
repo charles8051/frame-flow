@@ -1264,11 +1264,8 @@ internal static class ItemRuntimeProtocol
             State = State with { Phase = ItemRuntimePhase.Disposing, DisposeRequested = false };
             EndStill(StillFrameLanding.Superseded);
 
-            // So an operator blocked at a gate unblocks and sees the cancellation. A detached runtime
-            // keeps them shut: what waits there would reach the sinks it shares with the item playing.
-            if (State.Attached)
-                SetGates(ItemGates.Open);
-
+            // The gates stay as they are. The cancellation ends a wait at a shut one, and opening it
+            // would race with that: what waits there could reach the sinks of an item that is paused.
             StopRun();
             if (State.Pending == ItemWork.None)
                 FinishDispose();

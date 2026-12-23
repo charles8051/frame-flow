@@ -599,9 +599,10 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
                     m = m with { Gates = false, StillGates = false };
                     break;
                 case Action.SetGates { Gates: ItemGates.Open }:
+                    Ensure(m.Live is not null, "Opens the gates only over a live run");
                     Ensure(
-                        m.Live is not null || after.Phase is ItemRuntimePhase.Disposing or ItemRuntimePhase.Disposed,
-                        "Opens the gates only over a live run, or to unblock a teardown"
+                        input is not Input.Dispose,
+                        "A dispose opens no gate: what waits there would race the cancellation to the sinks"
                     );
                     Ensure(m.Attached, "A detached runtime opens no gate: what waits there would reach the sinks it shares");
                     Ensure(m.Live is null || !m.StillRun, "Opens the audio's gate over no still run");

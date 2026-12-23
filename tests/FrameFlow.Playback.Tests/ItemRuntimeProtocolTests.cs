@@ -729,7 +729,7 @@ public sealed class ItemRuntimeProtocolTests
         t.CallerCancels(seek);
 
         t.Dispose();
-        Assert.Equal([new Action.SetGates(ItemGates.Open)], t.Actions); // the run is cancelled already
+        Assert.Empty(t.Actions); // the run is cancelled already
         Assert.Equal(ItemRuntimePhase.Disposing, t.State.Phase);
 
         t.Ends(ItemWork.Pump);
@@ -1404,7 +1404,6 @@ public sealed class ItemRuntimeProtocolTests
         t.Dispose();
         Assert.Equal(
             [
-                new Action.SetGates(ItemGates.Open),
                 new Action.StopClock(),
                 new Action.ReleaseShared(),
                 new Action.Free(ItemResources.Clock),
@@ -1730,7 +1729,6 @@ public sealed class ItemRuntimeProtocolTests
                 new Action.SetGates(ItemGates.Closed),
                 new Action.CancelRun(0),
                 new Action.CompleteCommand(seek, ItemCommandResult.Cancelled),
-                new Action.SetGates(ItemGates.Open),
             ],
             t.Actions
         );
