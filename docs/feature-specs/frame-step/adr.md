@@ -1,0 +1,389 @@
+---
+id: frame-step-adr
+type: feature-adr
+---
+
+# Frame step: decisions
+
+The decisions behind [the spec](spec.md). Append-only once accepted: a decision that changes is
+superseded by a new one, not rewritten. A decision a second feature starts citing graduates to a
+numbered ADR.
+
+Terms used throughout:
+
+- A **still run** is a run of a paused item that delivers frames one at a time, on request.
+- A **request** is one paused seek, step or `SeekToFrameAsync`.
+- A **landing** is the one answer a request gets.
+- The **frame shown** is the last frame handed to the sink, or being handed to it.
+
+## Decision 1: a paused item can have a still run
+
+**Date:** 2026-12-23
+**Status:** Proposed
+**Amends, when accepted:** ADR-0076's item model and ADR-0084 decision 2, which both say a paused seek
+starts no run until Play.
+
+### Context
+
+`ItemRuntimeProtocol.OnSeek` sets `Relaunch` from `PlaysOn`, which is false while paused. The
+reposition commits, the clocks are seated and nothing decodes until Play.
+
+### Decision
+
+A paused seek on an attached item with video starts a still run once its reposition has committed. It
+is an ordinary run, with its own number, timeline, pump, graph and lateness-recovery walk. It differs
+in what the core lets through:
+
+- **The video gate is open and the audio gate is shut.** The two gates, which move together today, are
+  set apart for this case.
+- **The clocks and the audio sink stay paused**, as a paused reposition leaves them today.
+- **The pacer presents on request only** (decision 4).
+- **The end of the stream is held.** When the pump and the graph end, the core records it, and raises
+  it after Play.
+- **The run does not mark the item as played.** `PlaysOn` reads that flag, and a later seek would start
+  playback.
+- **Lateness is not read.** `PresentationLag` is null in a still run, and the walk decides nothing. The
+  walk's start has already put the decoder back to full decode.
+- **The pool watchdog stays suspended.** A decoder that waits behind a full ring is waiting on purpose
+  (ADR-0081 decision 5).
+
+The still run is a value on `ItemRuntimeState`, and the core decides every entry to it and exit from
+it. A detached runtime never has one, because it shares the sink with the item that is playing. An item
+with no video holds on a paused seek, as today. So does one whose only video stream is an attached
+picture, which the demuxer has to report on `VideoStreamInfo`.
+
+### Consequences
+
+- The invariant that a run starts only while playing is narrowed to playing runs.
+- The frame of a paused seek carries the new run's timeline. This answers ADR-0084's open question 4.
+- Play can resume over the run that is there (decision 8).
+
+### Alternatives considered
+
+- **Play, then pause at the first frame.** It starts the audio sink and the clocks, and stops them after
+  a race with the pacer. A listener can hear it, and the state machine reports `Playing`.
+- **Decode the frame on a second demuxer and decoder.** It leaves the runtime alone and costs a second
+  open and a second decoder per item. It needs its own path to a sink that one player claims (ADR-0085).
+
+## Decision 2: a still run keeps its audio until the audio blocks the picture
+
+**Date:** 2026-12-23
+**Status:** Proposed
+**Amends, when accepted:** ADR-0060, which has video packets dropped on a full queue whenever audio is
+consumed.
+
+### Context
+
+One pump feeds both decoders. Behind a shut audio gate the audio queue fills and the pump stops, after
+about 2.7 s of 48 kHz AAC (media-clips, known limitations). Most paused seeks need one frame past the
+target and never reach that. Sparse video, audio muxed far ahead, and a series of forward steps do.
+
+### Decision
+
+- **The audio is held at the gate.** The audio floor has already trimmed it to the target, so Play can
+  start from it.
+- **It is dropped when it blocks.** When the pump waits on the audio queue while a delivery is
+  outstanding, the core has the audio gate release what reaches it, for the rest of the run. The run is
+  marked as having no audio, and Play repositions (decision 8).
+- **The pump blocks on video for the whole still run.** `DropNewestWhenQueueFull` is off from before the
+  run starts until playback resumes. A pump that no audio paces would otherwise drop video packets.
+
+### Consequences
+
+- The common paused seek keeps its audio, and Play after it is immediate.
+- The audio decoder has to report that a send is waiting. That is a new signal.
+
+### Alternatives considered
+
+- **Always drop the audio.** One rule in place of two. Every Play after a paused seek would cost a
+  second walk.
+- **Never drop it.** Simplest. A landing would never come on the files above.
+- **`DiscardStream` on the audio stream.** A discarded stream stays discarded for the demux session.
+
+## Decision 3: decoded frames select the frame, by an explicit bound
+
+**Date:** 2026-12-23
+**Status:** Proposed
+**Amends, when accepted:** media-clips decision 9, for still runs.
+
+### Context
+
+A run's floor admits the first frame at or after its start. The frame that covers T starts before T
+unless T is exactly a frame's time. Frame durations cannot decide it, because they are missing or wrong
+in some files.
+
+`BeginRun` arms that floor in three places: at the source, in the decoder as `PrerollFloor`, and in the
+pacer. Any one of them would refuse the frame wanted here.
+
+### Decision
+
+**A still run arms no video floor. One pure fold at the source selects the frame.** It is given a bound:
+
+| Bound | Selects | Used by |
+|---|---|---|
+| Covering T | The last frame at or before T. With none, the first frame past it | A paused seek |
+| Before B | The last frame strictly before B | A backward step |
+| After B | The first frame strictly after B | A forward step |
+
+- **One candidate is held.** A frame that meets a "last" bound replaces it. The first frame past the
+  bound, or the end of the input, settles it. The selected frame is released, then every later frame.
+- **The item's start is a lower limit** when the bound is at or past it. A frame before it is never the
+  candidate, and "covering" then falls to the first frame at or after the start. This keeps media-clips
+  decision 8. A seek to before the start has no such limit.
+- **"None" is a result, not a frame.** When a "before" bound finds nothing, nothing is released.
+- **"Nothing earlier" needs proof.** It holds when the walk started at the source's start, or decoded a
+  frame below the item's start. Otherwise the walk may have started too late, as on a stream whose
+  decoder withholds frames until a refresh completes. The core then aims further back, by a distance
+  that doubles as in `KeyframeSearch.Back`, down to the source's start. "Covering" follows the same rule
+  before it falls to a frame past T.
+- **Aim, bound and clock are separate values.** Today one target drives the demuxer, the floor and the
+  clocks. A second walk changes the aim alone.
+- **The walk is not a command.** It is part of the still run's state, so it goes on after the command
+  that asked for it has completed, and any newer command ends it.
+- **Every frame is decoded.** The frame wanted can be a non-reference frame, and nothing in the packets
+  says which, so `PrerollDiscard` is not armed.
+- **A time that is not known is not zero.** The decoder gives a frame with no timestamp `TimeSpan.Zero`
+  today. It reads FFmpeg's best-effort timestamp first, and tells the fold when there is still none. Such
+  a frame is never selected and settles nothing.
+- **A playing seek keeps its rule.** The settle, the audio trim and the clip bounds are written against
+  at or after.
+
+### Consequences
+
+- A still seek decodes one frame past the target.
+- Seeking to a time that a landing reported selects the same frame.
+- The budget does not grow. While the source holds a candidate, the gate and the ring are empty
+  (ADR-0081).
+- A frame's time is cut to 1 µs and a packet's to 100 ns, so a keyframe can look later than its own
+  frame, and the walk then starts one group of pictures early. The two conversions are made the same.
+
+### Alternatives considered
+
+- **Seek to an exact time from an index of packet times.** The demuxer already reads the packets of a
+  group of pictures to find a keyframe, so an index is cheap on a local file. But a decoder drops leading
+  pictures after a seek, and some packets are never shown. The decoder's output is what is shown, so it
+  decides.
+- **Skip non-reference frames until close to the target.** How close is safe depends on the frame
+  interval, which a variable-rate file does not bound. A wrong guess shows the wrong frame silently.
+- **Go straight to the source's start when a walk finds nothing.** An hour into a file it decodes an
+  hour of video.
+
+## Decision 4: the pacer presents one frame per numbered request
+
+**Date:** 2026-12-23
+**Status:** Proposed
+**Amends, when accepted:** the draft [video pacer as a pure core](../../adr/video-pacer-as-a-pure-core.md),
+invariant 6, which has nothing presented while paused that the master has not reached.
+
+### Context
+
+The pacer selects a frame under its lock and awaits the sink outside it. A pause does not cancel that
+call. A run number cannot tell the frame a step asked for from one that was already on its way, because
+both belong to the same run.
+
+### Decision
+
+- **The core issues a number with each delivery it asks for.** The pacer presents one frame for it and
+  reports the number with the frame's time, or that there is none, or that the sink failed. A present
+  with no number, or an older one, answers nothing.
+- **The choice is a pure function** of the request, the ring, whether a present is in flight, and whether
+  the input is complete. A present in flight is waited for. Then the earliest frame in the ring is
+  presented, whatever the clock says. With an empty ring it waits, or answers "none" when the input is
+  complete.
+- **In a still run nothing is presented without a request.**
+- The function is written in `FrameFlow.Playback.Core` and called from today's delivery loop. If the
+  pure pacer lands, it becomes one of its inputs, and invariant 6 reads "nothing is presented that the
+  master has not reached, except for a numbered request".
+
+### Consequences
+
+- A frame from before the seek that was already in the sink's call (#528) can still be shown. The
+  requested frame is presented after it by the same loop, so it is the one that stays.
+- Play, a seek or a pause retires the number. A report that arrives later cannot move the clocks.
+
+### Alternatives considered
+
+- **Move the clock to the next frame and let the pacer run.** The clock would have to be told a time that
+  only the ring knows.
+
+## Decision 5: a seek sets `Position` to its target, and a step to its frame
+
+**Date:** 2026-12-23
+**Status:** Proposed
+
+### Context
+
+If `Position` became the time of the frame shown, a control that seeks to `Position` plus five seconds
+would never leave a frame held for longer than that. `FrameFlowPlayerChrome`'s arrow keys do this. In a
+file whose audio outlasts its video, playing after a paused seek into the audio's tail would start from
+the last picture.
+
+### Decision
+
+- **A paused seek seats the clocks on the target when it commits, as today.** Its landing does not move
+  them. The landing's result has the frame's own time.
+- **A step seats the clocks on the frame it showed, when it lands.** Until then, and when it shows
+  nothing, they stay.
+- **A step counts from the frame shown, not from `Position`.** The core keeps that frame's time. Any
+  reposition other than a step's own clears it, so a jump to another clip of the same source does not
+  leave the old clip's frame as the base. With no base, a step is a paused seek to `Position`.
+
+### Consequences
+
+- After a paused seek, `Position` can be later than the frame shown, as it is during playback.
+
+### Alternatives considered
+
+- **`Position` is always the frame shown.** One value in place of two, with the failures above.
+
+## Decision 6: each request has one landing, which the item runtime decides
+
+**Date:** 2026-12-23
+**Status:** Proposed
+
+### Context
+
+The playlist session handles one command at a time and awaits each. If a paused seek completed only when
+its frame landed, a Play sent after it would wait for the whole walk.
+
+### Decision
+
+- **The command completes when its run has started.** `SeekingState` returns to `NotSeeking` then, as it
+  does today for a paused seek.
+- **`ItemRuntimeProtocol` owns the landing.** Its state holds at most one open request. It emits exactly
+  one landing for each request it accepts: shown, none, superseded or failed. A stopped run, a rewind, a
+  fault and a dispose each end the open one.
+- **The layers above carry it.** `PlaylistSession` forwards the landing through `SessionCallbacks`, and
+  the controller completes the caller's task. Before the runtime has accepted a request, the controller
+  answers it, for example when a newer seek cancels it.
+- **The answers are typed.** Reaching the last frame, and being replaced by a newer command, are normal
+  outcomes and not errors. ADR-0069 rules out telling failures apart by their message.
+- **While playing,** a seek's first present carries a number too, and answers the request.
+- **`SeekToFrameAsync` is a new member.** `SeekAsync` keeps completing at acceptance, because callers
+  await it and then play.
+- **Only a drag in progress waits.** The seek bar sends those targets with `SeekToFrameAsync`, one at a
+  time and the latest next. When the drag ends it cancels its wait and sends the last target with
+  `SeekAsync`. A click and a key use `SeekAsync`.
+
+### Consequences
+
+- On a file with long keyframe intervals, a drag shows one frame per walk.
+- A landing that never comes, from a configurator that holds its frame, cannot keep the final target from
+  being sent or hold the thumb in place after the drag.
+
+### Alternatives considered
+
+- **Make `SeekAsync` complete at landing.** It changes when every existing caller goes on.
+- **A `FrameShown` event.** A caller would have to match events to its own call, and a superseded call
+  would have no answer.
+- **`IFramePresentedSource`.** Optional on a sink, raised on any thread, and it cannot say that no frame
+  is coming.
+
+## Decision 7: a pause before the first frame shows that frame
+
+**Date:** 2026-12-23
+**Status:** Proposed
+
+### Context
+
+Pause shuts the gates. If a playing seek's walk has not reached its frame, the frame stops behind the
+gate, the old picture stays, and a request waiting on it is never answered.
+
+### Decision
+
+When a pause finds a committed run that has shown no frame, on a source that can seek, the item gets a
+still run at that run's start. An open request moves to it. This covers a pause after a seek and a pause
+just after Play.
+
+A seek that the pause cancels before its reposition has committed is superseded. The item keeps its old
+position and its old picture, which agree.
+
+### Consequences
+
+- The walk under way is thrown away and started again.
+- `Position` returns to the run's start. On an item with audio, sound that was heard during the walk is
+  heard again on Play.
+
+### Alternatives considered
+
+- **Turn the run into a still run in place.** It saves the second walk. The run has selected by the
+  playing rule, and its clock may have run on without the settle that corrects it.
+
+## Decision 8: Play resumes a still run when it is complete, and repositions otherwise
+
+**Date:** 2026-12-23
+**Status:** Proposed
+
+### Decision
+
+Play resumes over the still run when all of these hold:
+
+- the item has played before;
+- its frame has landed;
+- the run still has its audio, or the item has none;
+- on an item with audio, no step has been taken in the run.
+
+Resuming turns dropping back on for the video queue, opens the gates, resumes the audio and the clocks,
+and raises an end of stream that was held.
+
+In every other case Play supersedes an open request, repositions at the position clock and starts a
+playing run. A play after a seek that was cut short already takes this route (#714).
+
+### Consequences
+
+- The usual paused seek then Play costs one walk, as it does today, and the walk happens at the seek.
+- The first Play of an item takes a walk after a paused seek. Its start-up also seats and starts clocks
+  that have never run, which resuming does not do.
+- After a step on an item with audio, the sink holds sound from before the frame shown, so Play costs a
+  walk and starts a timeline of its own.
+
+### Alternatives considered
+
+- **Always reposition.** One path. It decodes the walk twice for the common case.
+- **Trim the held audio to the frame shown after a step.** Part of it is in the sink's own buffers. It can
+  be added later without a change to the surface.
+
+## Decision 9: a step is a still seek from the frame shown
+
+**Date:** 2026-12-23
+**Status:** Proposed
+
+### Decision
+
+- **Backward** starts a still run with the bound "before" the frame shown. The demuxer is aimed one tick
+  below that frame, so a keyframe being left is not where the walk starts.
+- **Forward from a playing run** starts a still run with the bound "after" the frame shown.
+- **Forward in a still run whose frame has landed** asks the pacer for one more frame, with no seek.
+- **A step stays inside the clip.** Forward stops at the item's end and backward at its start. The run
+  already stops reading at the end (media-clips decision 6). When the frame shown is outside the clip
+  after a seek, only the source's own end or start stops a step that leads away from the clip.
+- **A step needs a source that can seek**, and is refused before the run is stopped. A failed seek leaves
+  the demuxer refusing reads, and the item could not play on. `IMediaSource.IsSeekable` is false for every
+  URI that is not a file, so the test reads the opened container instead: its unseekable flag, and whether
+  its byte stream can seek. Nothing exposes those today.
+- **A step that finds nothing leaves the clocks and the frame shown as they were.** The still run ends,
+  and the next step or Play starts from the same place.
+- **From `Ended`** a backward step goes to `Paused` by the route a seek from `Ended` takes. That move
+  comes before the walk, so it stands when there is no earlier frame.
+- **One frame per call.** A step sent before the last one has landed is answered `Busy`, and does nothing.
+
+### Consequences
+
+- The first forward step after playing decodes from a keyframe. The ones after it do not.
+- Each backward step decodes from a keyframe. Stepping back through a group of pictures of n frames costs
+  on the order of n² decodes.
+- A cache (#56) would keep frames the walk already decodes. It has to declare how many it holds, because
+  a fixed hardware pool is sized when the decoder opens (ADR-0081), or copy them.
+
+### Alternatives considered
+
+- **Turn the paused playing run into a still run for the first forward step.** The next frames are usually
+  in the ring, so the step would be immediate. That run may have dropped packets on a full queue or
+  skipped frames for lateness, and both leave gaps that a step would cross without a sign. It would have
+  to record that it did neither. The spec's open question 2 asks whether it is worth it.
+- **Seek to the position plus or minus one frame interval.** Wrong for a variable frame rate.
+- **`StepAsync(int frames)`,** as #544 proposed. Forward by n is n hand-offs. Backward by n needs the times
+  or the frames of the last n in the walk, and more walks when they cross a keyframe. No consumer has
+  asked for it, and it can be added as an overload.
+- **Let a step cross the clip's end.** The run would have to start with no end, and Play over it would
+  play past the clip.
