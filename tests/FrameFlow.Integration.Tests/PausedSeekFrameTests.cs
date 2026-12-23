@@ -654,12 +654,11 @@ public sealed class PausedSeekFrameTests : IClassFixture<FfmpegBootstrapFixture>
     /// </summary>
     private sealed class ClockedAudioSink(PlaybackClock clock) : IAudioSink, IClockSource
     {
-        private static readonly TimeSpan Slice = TimeSpan.FromMilliseconds(5);
-
         private readonly Lock _gate = new();
         private readonly List<TimeSpan> _presented = [];
         private readonly List<(Func<TimeSpan, bool> Match, int Skip, TaskCompletionSource Signal)> _waiters = [];
         private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _never = new();
 
         public IReadOnlyList<TimeSpan> Presented
         {
@@ -703,11 +702,9 @@ public sealed class PausedSeekFrameTests : IClassFixture<FfmpegBootstrapFixture>
             await _released.Task.WaitAsync(ct);
         }
 
-        public async ValueTask WaitUntilAsync(TimeSpan target, CancellationToken cancellationToken = default)
-        {
-            while (Latest < target)
-                await Task.Delay(Slice, cancellationToken);
-        }
+        // A frame that is not due waits until the pacer cancels: no test needs one the clock lets through.
+        public ValueTask WaitUntilAsync(TimeSpan target, CancellationToken cancellationToken = default) =>
+            Latest >= target ? ValueTask.CompletedTask : new(_never.Task.WaitAsync(cancellationToken));
 
         public ValueTask ActivateAsync(CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
 
