@@ -41,6 +41,9 @@ public sealed class PausedSeekFrameTests : IClassFixture<FfmpegBootstrapFixture>
     /// <summary>One second of video under three of audio.</summary>
     private const string AudioTail = "test-av-audio-tail.mp4";
 
+    /// <summary>A frame every 5 s under 20 s of audio.</summary>
+    private const string SparseVideo = "test-av-sparse-video.mp4";
+
     /// <summary>3 s at 30 fps with audio.</summary>
     private const string AudioAndVideo = "test-av-h264-aac.mp4";
 
@@ -103,6 +106,15 @@ public sealed class PausedSeekFrameTests : IClassFixture<FfmpegBootstrapFixture>
         Assert.True(frames[^1] < target, $"{AudioTail} has a frame at {frames[^1]}");
 
         await AssertShowsAsync(AudioTail, target, expected: frames[^1]);
+    }
+
+    [RequiresCorpusFileFact(SparseVideo, HowToGenerate)]
+    public async Task ATargetShortOfTheNextSparseFrame_ShowsTheOneBefore()
+    {
+        // Close to the next frame, so the audio held between the two fits in its queue.
+        var frames = await FramesOfAsync(SparseVideo);
+
+        await AssertShowsAsync(SparseVideo, target: frames[2] - TimeSpan.FromMilliseconds(500), expected: frames[1]);
     }
 
     // ── In a clip ───────────────────────────────────────────────────────────
