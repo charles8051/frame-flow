@@ -109,6 +109,12 @@ public sealed class GpuVideoFrame : IVideoFrame
     /// <inheritdoc/>
     public TimeSpan Pts { get; }
 
+    /// <summary>
+    /// False when nothing in the stream says when this frame is shown. <see cref="Pts"/> is then
+    /// zero, which is not a time the stream gave.
+    /// </summary>
+    internal bool HasPts { get; }
+
     /// <inheritdoc/>
     public TimeSpan Duration { get; }
 
@@ -177,7 +183,7 @@ public sealed class GpuVideoFrame : IVideoFrame
         int width,
         int height,
         PixelFormat softwareFormat,
-        TimeSpan pts,
+        TimeSpan? pts,
         TimeSpan duration,
         HardwareDecodeBackendKind backend,
         SampleAspectRatio sampleAspectRatio,
@@ -194,7 +200,8 @@ public sealed class GpuVideoFrame : IVideoFrame
         Width = width;
         Height = height;
         Format = softwareFormat;
-        Pts = pts;
+        Pts = pts ?? TimeSpan.Zero;
+        HasPts = pts is not null;
         Duration = duration;
         Backend = backend;
     }
@@ -214,7 +221,7 @@ public sealed class GpuVideoFrame : IVideoFrame
     /// <param name="softwareFormat">
     /// Pixel format the frame would have after readback: the pool's <c>sw_format</c>.
     /// </param>
-    /// <param name="pts">Presentation timestamp.</param>
+    /// <param name="pts">Presentation timestamp, or null when it is not known (<see cref="HasPts"/>).</param>
     /// <param name="duration">Frame duration.</param>
     /// <param name="backend">
     /// The hardware backend that produced the frame, so consumers can
@@ -238,7 +245,7 @@ public sealed class GpuVideoFrame : IVideoFrame
         int width,
         int height,
         PixelFormat softwareFormat,
-        TimeSpan pts,
+        TimeSpan? pts,
         TimeSpan duration,
         HardwareDecodeBackendKind backend,
         DecodePoolGeneration? pool = null,
@@ -272,7 +279,7 @@ public sealed class GpuVideoFrame : IVideoFrame
     /// <param name="width">Frame width in pixels.</param>
     /// <param name="height">Frame height in pixels.</param>
     /// <param name="softwareFormat">Pixel format after readback: the pool's <c>sw_format</c>.</param>
-    /// <param name="pts">Presentation timestamp.</param>
+    /// <param name="pts">Presentation timestamp, or null when it is not known (<see cref="HasPts"/>).</param>
     /// <param name="duration">Frame duration.</param>
     /// <param name="backend">The hardware backend that produced the frame.</param>
     /// <param name="sampleAspectRatio">The pixel shape to carry (#542). Unknown, the default, is square.</param>
@@ -287,7 +294,7 @@ public sealed class GpuVideoFrame : IVideoFrame
         int width,
         int height,
         PixelFormat softwareFormat,
-        TimeSpan pts,
+        TimeSpan? pts,
         TimeSpan duration,
         HardwareDecodeBackendKind backend,
         SampleAspectRatio sampleAspectRatio = default,

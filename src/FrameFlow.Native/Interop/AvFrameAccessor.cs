@@ -28,9 +28,10 @@ namespace FrameFlow.Native.Interop;
 ///   format            — offset 116
 ///   pts (int64)       — offset 136
 ///   time_base         — offset 152
-///   sample_rate       — offset 192
-///   ch_layout         — offset 408 (AVChannelLayout: order=+0, nb_channels=+4)
-///   duration (int64)  — offset 432
+///   sample_rate       — offset 180
+///   best_effort_timestamp (int64) — offset 304
+///   ch_layout         — offset 384 (AVChannelLayout: order=+0, nb_channels=+4)
+///   duration (int64)  — offset 408
 /// </code>
 /// </para>
 /// <para>
@@ -128,6 +129,20 @@ internal readonly unsafe ref struct AvFrameAccessor
         {
             ref AVFrame f = ref Unsafe.AsRef<AVFrame>((void*)_ptr);
             return f.pts;
+        }
+    }
+
+    /// <summary>
+    /// FFmpeg's best estimate of the presentation timestamp, in the stream's time base. For a
+    /// frame with no PTS it is the decode timestamp of the packet it came from.
+    /// Returns <see cref="FFAvUtil.AvNoPtsValue"/> if the packet had none either.
+    /// </summary>
+    internal long BestEffortTimestamp
+    {
+        get
+        {
+            ref AVFrame f = ref Unsafe.AsRef<AVFrame>((void*)_ptr);
+            return f.best_effort_timestamp;
         }
     }
 
@@ -364,18 +379,25 @@ internal readonly unsafe ref struct AvFrameAccessor
     }
 
     /// <summary>
-    /// Converts the frame's PTS to a <see cref="TimeSpan"/> using the stream time base.
-    /// Returns <see cref="TimeSpan.Zero"/> if PTS is <see cref="FFAvUtil.AvNoPtsValue"/> or
-    /// if the time base denominator is zero.
+    /// When the frame is shown, from its PTS or, when it has none, from
+    /// <see cref="BestEffortTimestamp"/>. Null when it has neither, or if the time base
+    /// denominator is zero.
     /// </summary>
+    /// <remarks>
+    /// The estimate is read only for a frame with no PTS. FFmpeg can prefer the decode timestamp
+    /// over a PTS it takes to be faulty, and a stream that has timestamps is played by them.
+    /// </remarks>
     /// <param name="streamTimeBaseNum">Numerator of the stream's time base (e.g. 1).</param>
     /// <param name="streamTimeBaseDen">Denominator of the stream's time base (e.g. 90000).</param>
-    internal TimeSpan ComputePresentationTime(int streamTimeBaseNum, int streamTimeBaseDen)
+    internal TimeSpan? ComputePresentationTime(int streamTimeBaseNum, int streamTimeBaseDen)
     {
+        // A time that is not known is not zero. [[frame-step-adr/D3]]
         long pts = Pts;
+        if (pts == FFAvUtil.AvNoPtsValue)
+            pts = BestEffortTimestamp;
 
         if (pts == FFAvUtil.AvNoPtsValue || streamTimeBaseDen == 0)
-            return TimeSpan.Zero;
+            return null;
 
         long microseconds = pts * (long)streamTimeBaseNum * FFAvUtil.AvTimeBase / streamTimeBaseDen;
         return TimeSpan.FromMicroseconds(microseconds);

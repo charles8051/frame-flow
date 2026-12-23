@@ -56,6 +56,12 @@ public sealed class CpuVideoFrame : IVideoFrame
     /// <inheritdoc />
     public TimeSpan Pts => PresentationTime;
 
+    /// <summary>
+    /// False when a decoder made this frame and nothing in its stream says when it is shown.
+    /// <see cref="Pts"/> is then zero, which is not a time the stream gave.
+    /// </summary>
+    internal bool HasPts { get; }
+
     /// <inheritdoc />
     public TimeSpan Duration { get; }
 
@@ -78,7 +84,7 @@ public sealed class CpuVideoFrame : IVideoFrame
         PixelFormat format,
         int width,
         int height,
-        TimeSpan presentationTime,
+        TimeSpan? presentationTime,
         TimeSpan duration,
         TimelineId timeline,
         SampleAspectRatio sampleAspectRatio,
@@ -94,7 +100,8 @@ public sealed class CpuVideoFrame : IVideoFrame
         Format = format;
         Width = width;
         Height = height;
-        PresentationTime = presentationTime;
+        PresentationTime = presentationTime ?? TimeSpan.Zero;
+        HasPts = presentationTime is not null;
         Duration = duration;
         Diagnostics.CpuFrameMetrics.OnFrameCreated(storage.Length);
     }
@@ -197,6 +204,38 @@ public sealed class CpuVideoFrame : IVideoFrame
         ArrayPool<byte>? pool = null,
         SampleAspectRatio sampleAspectRatio = default,
         VideoRotation rotation = VideoRotation.None
+    ) =>
+        CreateDecoded(
+            format,
+            width,
+            height,
+            presentationTime,
+            duration,
+            timeline,
+            state,
+            fill,
+            pool,
+            sampleAspectRatio,
+            rotation
+        );
+
+    /// <summary>
+    /// As <see cref="Create{TState}(PixelFormat, int, int, TimeSpan, TimeSpan, TimelineId, TState, CpuVideoFrameFill{TState}, ArrayPool{byte}?, SampleAspectRatio, VideoRotation)"/>,
+    /// for a decoder, whose stream may not say when a frame is shown: a null
+    /// <paramref name="presentationTime"/> makes a frame with <see cref="HasPts"/> false.
+    /// </summary>
+    internal static CpuVideoFrame CreateDecoded<TState>(
+        PixelFormat format,
+        int width,
+        int height,
+        TimeSpan? presentationTime,
+        TimeSpan duration,
+        TimelineId timeline,
+        TState state,
+        CpuVideoFrameFill<TState> fill,
+        ArrayPool<byte>? pool,
+        SampleAspectRatio sampleAspectRatio,
+        VideoRotation rotation
     )
     {
         ArgumentNullException.ThrowIfNull(fill);
