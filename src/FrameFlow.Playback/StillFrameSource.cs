@@ -15,7 +15,15 @@ namespace FrameFlow.Playback;
 /// whether it decoded frames and none of them had a time. The source has not ended yet, so this comes
 /// before the pacer's answer that its input is complete. Not called for a walk that was stopped.
 /// </param>
-internal sealed record StillRun(StillRunStart Start, Action<StillFrameOutcome, bool> OnNothing);
+/// <param name="OnAudioWaiting">
+/// Called on the pump's thread each time it begins to wait on the audio decoder's full queue once the
+/// audio at the run's start is decoded, so that what the queue waits for is the audio gate.
+/// </param>
+internal sealed record StillRun(
+    StillRunStart Start,
+    Action<StillFrameOutcome, bool> OnNothing,
+    Action OnAudioWaiting
+);
 
 /// <summary>
 /// The video source's part in a still run: holds the candidate <see cref="StillFrameSelection"/> has

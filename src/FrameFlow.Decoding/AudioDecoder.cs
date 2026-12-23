@@ -447,8 +447,19 @@ public sealed partial class AudioDecoder : IAudioDecoder, IDecodeCodec<PcmAudioB
     public ValueTask SendPacketAsync(nint packetPtr, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        return _packetQueue.Writer.WriteAsync((packetPtr, isFlush: false), cancellationToken);
+        var send = _packetQueue.Writer.WriteAsync((packetPtr, isFlush: false), cancellationToken);
+        if (!send.IsCompleted)
+            SendWaiting?.Invoke();
+        return send;
     }
+
+    /// <summary>
+    /// Called each time <see cref="SendPacketAsync"/> begins to wait on the full queue, on the
+    /// sender's thread. The one demux pump is that sender, so no other stream's packets are read until
+    /// the wait ends. Not called for the flush, which the pump sends once it has read everything. Set
+    /// between runs.
+    /// </summary>
+    internal Action? SendWaiting { get; set; }
 
     /// <summary>
     /// Signals end-of-stream, causing the decoder to flush any buffered frames and then

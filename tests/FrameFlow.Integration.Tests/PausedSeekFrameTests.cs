@@ -111,7 +111,10 @@ public sealed class PausedSeekFrameTests : IClassFixture<FfmpegBootstrapFixture>
     [RequiresCorpusFileFact(SparseVideo, HowToGenerate)]
     public async Task ATargetShortOfTheNextSparseFrame_ShowsTheOneBefore()
     {
-        // Close to the next frame, so the audio held between the two fits in its queue.
+        // However close the target is to the next frame, the picture waits for more packets than the
+        // audio queue leaves room for: that frame settles the choice, and a decoder on several
+        // threads gives a frame out as many packets late. With a frame every 5 s that is the rest of
+        // the file. So the audio has to be dropped for the frame to land.
         var frames = await FramesOfAsync(SparseVideo);
 
         await AssertShowsAsync(SparseVideo, target: frames[2] - TimeSpan.FromMilliseconds(500), expected: frames[1]);

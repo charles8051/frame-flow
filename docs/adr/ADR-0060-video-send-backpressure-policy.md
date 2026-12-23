@@ -16,6 +16,8 @@ Accepted.
 - ADR-0003 (audio-master sync — a null audio sink falls back to the wallclock pacer)
 - ADR-0057 (pull-based master clock)
 - Amended 2026-09-12 by #134 — see *Amendment*, below
+- Amended 2026-12-23 by [decision 2 of the frame-step record](../feature-specs/frame-step/adr.md) (#544) —
+  see *Amendment (#544)*, below
 
 ## Context
 
@@ -196,6 +198,18 @@ triggers and both remain.
 video chain fell; `PacketsDroppedToGopResync` says what that cost in picture. Both surface
 through `DiagnosticsInterpreter`, and both feed the one shed-rate warning (#143), which now
 says the drops reach the end of the GOP.
+
+## Amendment (#544): a still run blocks on video, and its audio is what gives way
+
+The policy is chosen per run as well as per item. A run that shows a frame of a paused item, a still run,
+sends video in block mode whether or not audio is consumed. Nothing plays the audio of such a run, so it
+paces nothing: a pump that dropped video would drop the frame the run exists to show. The next run that
+plays has the item's own policy again.
+
+The two queues then swap roles. Audio held behind the pause gate can fill its queue and stop the one pump
+before it has read the frame. The audio decoder reports a send that waits, and while a frame is asked for
+the runtime has the gate release the audio of that run
+([decision 2 of the frame-step record](../feature-specs/frame-step/adr.md)).
 
 ## Validation
 

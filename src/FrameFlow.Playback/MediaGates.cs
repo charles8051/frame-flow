@@ -70,6 +70,13 @@ internal sealed class MediaGates(Action<bool> suspendPoolWatchdog)
                 suspendPoolWatchdog(true);
                 Video.Open();
                 break;
+            case ItemGates.StillWithoutAudio:
+                // [[frame-step-adr/D2]]
+                Audio.Release();
+                pacer?.Pause();
+                suspendPoolWatchdog(true);
+                Video.Open();
+                break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(gates), gates, "Not a state of the gates.");
         }

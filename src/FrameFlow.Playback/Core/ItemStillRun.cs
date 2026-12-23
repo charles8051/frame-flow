@@ -26,6 +26,15 @@ internal sealed record ItemStillRun(TimeSpan Target, StillFrameBound Bound, Stil
     /// </summary>
     public bool GoingBack { get; init; }
 
+    /// <summary>The pump has waited on the audio decoder's full queue in the current walk's run.</summary>
+    public bool AudioWaits { get; init; }
+
+    /// <summary>
+    /// The current walk's run releases its audio, so nothing can play on from it with sound.
+    /// </summary>
+    // [[frame-step-adr/D2]]
+    public bool AudioDropped { get; init; }
+
     /// <summary>
     /// How the walk ended without a frame when it did so before its start's outcome came back, as one
     /// over a tiny source can.

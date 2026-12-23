@@ -140,6 +140,8 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
         );
         Assert.Contains(walk, n => n.State.Still is { Walk.FromSourceStart: true }); // the last walk back
         Assert.Contains(walk, n => n.State.Still is { EndedBeforeStart: not null });
+        Assert.Contains(walk, n => n.State.Still is { AudioWaits: true, AudioDropped: false }); // after the landing, or before the gates
+        Assert.Contains(walk, n => n.State.Still is { AudioDropped: true, Delivery: null }); // rests on its frame without its audio
         Assert.Contains(walk, n => n.State is { Still.Delivery: null, OpenRequest: null, Status: ItemRunStatus.Running }); // resting on its frame
         Assert.Contains(walk, n => n.State.Still is not null && !n.State.Played);
         Assert.Contains(walk, n => n.State is { Still: null, WalkAction: not ItemWalkAction.None, DisposeRequested: true });
@@ -222,6 +224,12 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
 
         /// <summary>The video's gate alone is open, over a pacer that is paused.</summary>
         public bool StillGates { get; init; }
+
+        /// <summary>The audio's gate releases what reaches it.</summary>
+        public bool AudioReleased { get; init; }
+
+        /// <summary>The pump of the run started last has waited on the audio, if it is a still one.</summary>
+        public bool AudioWaits { get; init; }
 
         /// <summary>The run started last is a still one.</summary>
         public bool StillRun { get; init; }
@@ -337,6 +345,7 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
             model with
             {
                 StillRun = model.StillRun && (model.Working != ItemWork.None || model.Live is not null),
+                AudioWaits = model.AudioWaits && model.StillRun && (model.Working != ItemWork.None || model.Live is not null),
                 WalkEnded = model.WalkEnded && model.StillRun && (model.Working != ItemWork.None || model.Live is not null),
                 Delivery = DeliveryOf(model.Delivery),
                 Request = RequestOf(model.Request),
@@ -430,6 +439,10 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
             yield return new Feed(new Input.StillWalkEnded(model.WorkRun, StillFrameOutcome.BeganTooLate, OnlyUntimed: false));
         }
 
+        // The pump may wait on the audio at any time while it runs, a stopped run's included.
+        if (model is { StillRun: true, AudioWaits: false } && shape.HasAudio && (model.Working & ItemWork.Pump) != 0)
+            yield return new Feed(new Input.StillAudioWaiting(model.WorkRun));
+
         if (model.Delivery is { } delivery)
         {
             yield return new Feed(new Input.StillFrameAnswered(delivery, StillFrameLanding.Shown(Target)));
@@ -473,6 +486,7 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
             new Input.StillFrameAnswered(state.LastDelivery - 1, StillFrameLanding.Failed(Boom)),
             new Input.StillWalkEnded(state.Run - 1, StillFrameOutcome.None, OnlyUntimed: false),
             new Input.StillWalkEnded(state.Run - 1, StillFrameOutcome.BeganTooLate, OnlyUntimed: false),
+            new Input.StillAudioWaiting(state.Run - 1),
         ];
         foreach (var input in late)
         {
@@ -576,6 +590,9 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
             case Input.StillFrameAnswered:
                 m = m with { WalkEnded = true, Delivery = null };
                 break;
+            case Input.StillAudioWaiting:
+                m = m with { AudioWaits = true };
+                break;
             case Input.Attach:
                 attachDue = !m.Attached && before.Phase is not (ItemRuntimePhase.Disposing or ItemRuntimePhase.Disposed);
                 break;
@@ -596,7 +613,7 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
                     m = m with { Live = null, EndRaised = false };
                     break;
                 case Action.SetGates { Gates: ItemGates.Closed }:
-                    m = m with { Gates = false, StillGates = false };
+                    m = m with { Gates = false, StillGates = false, AudioReleased = false };
                     break;
                 case Action.SetGates { Gates: ItemGates.Open }:
                     Ensure(
@@ -609,13 +626,21 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
                     {
                         Gates = true,
                         StillGates = false,
+                        AudioReleased = false,
                         Audio = m.Audio == AudioModel.Primed && m.Live is not null ? AudioModel.Playing : m.Audio,
                     };
                     break;
                 case Action.SetGates { Gates: ItemGates.Still }:
                     Ensure(m.StillRun && m.Live == after.Run || after.Still is { GoingBack: true }, "Sets a still run's gates only for a still run");
                     Ensure(m.Attached, "A detached runtime opens no gate: what waits there would reach the sinks it shares");
-                    m = m with { Gates = false, StillGates = true };
+                    m = m with { Gates = false, StillGates = true, AudioReleased = false };
+                    break;
+                case Action.SetGates { Gates: ItemGates.StillWithoutAudio }:
+                    Ensure(
+                        m.StillRun && m.Live == after.Run && m.AudioWaits && m.Delivery is not null,
+                        "Releases a still run's audio only once the pump waits on it with a frame asked for"
+                    );
+                    m = m with { Gates = false, StillGates = true, AudioReleased = true };
                     break;
                 case Action.RequestStillFrame { Request: var ask }:
                     Ensure(m.StillRun && m.Live == after.Run && !m.WalkEnded, "Asks for a frame only of a still run that may yet have one");
@@ -863,7 +888,9 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
                         SettleOwed = start.HoldForSettle,
                         StillRun = start.Still is not null,
                         WalkEnded = false,
+                        AudioWaits = false,
                     };
+                    Ensure(!m.AudioReleased, "Starts every run with its audio");
                     break;
                 case Action.SeekDemux seek when walksBack:
                     Ensure(m.Working == ItemWork.None && m.Live is null, "Seeks the demuxer only from a state with no work of any run pending");
@@ -1017,6 +1044,7 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
             after.Gates
                 == (
                     m.Gates ? ItemGates.Open
+                    : m.AudioReleased ? ItemGates.StillWithoutAudio
                     : m.StillGates ? ItemGates.Still
                     : ItemGates.Closed
                 ),
@@ -1024,6 +1052,11 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
         );
         Ensure(!m.StillGates || after.Still is not null, "The video's gate alone is open only in a still run");
         Ensure(after.Still?.Delivery == m.Delivery, "The state knows which delivery the pacer owes");
+        Ensure(
+            !(m.Delivery is not null && m.AudioWaits) || m.AudioReleased,
+            "A frame that is asked for never waits behind audio that is held"
+        );
+        Ensure(after.Still is null || after.Still.AudioDropped == m.AudioReleased, "The state knows whether the still run has its audio");
         Ensure(
             after.Still is null
                 || (

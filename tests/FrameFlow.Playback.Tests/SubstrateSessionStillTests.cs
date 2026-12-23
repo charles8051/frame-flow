@@ -106,6 +106,32 @@ public sealed class SubstrateSessionStillTests
     }
 
     [Fact]
+    public async Task APumpWaitingOnTheAudio_HasItReleased_AndOneOfTheRunBeforeDoesNot()
+    {
+        await using var rig = await PausedAsync();
+        await rig.Session.SeekAsync(At3).AsTask().WaitAsync(Bound);
+        await rig.Media.StillFrameAsked().WaitAsync(Bound);
+        rig.Media.StillRuns[0].OnNothing(StillFrameOutcome.BeganTooLate, false);
+        var answer = await rig.Media.StillFrameAsked(2).WaitAsync(Bound);
+
+        // Queued ahead of the landing, so it has been stepped once that is out.
+        rig.Media.StillRuns[0].OnAudioWaiting();
+        answer(StillFrameLanding.Shown(At3));
+        await rig.Landed().WaitAsync(Bound);
+        Assert.Equal(0, rig.Log.Count("SetGates(StillWithoutAudio)"));
+
+        await rig.Session.SeekAsync(At6).AsTask().WaitAsync(Bound);
+        answer = await rig.Media.StillFrameAsked(3).WaitAsync(Bound);
+        rig.Media.StillRuns[2].OnAudioWaiting();
+        answer(StillFrameLanding.Shown(At6));
+        await rig.Landed(2).WaitAsync(Bound);
+
+        Assert.Equal("SetGates(StillWithoutAudio)", rig.Log.Of("SetGates(")[^1]);
+        Assert.Equal(0, rig.Log.Count("Audio.Resume"));
+        Assert.Empty(rig.Log.Violations);
+    }
+
+    [Fact]
     public async Task APlayAfterAPausedSeek_StopsTheStillRun_AndPlaysFromTheTarget()
     {
         await using var rig = await PausedAsync();

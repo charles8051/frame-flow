@@ -58,14 +58,63 @@ public sealed class MediaGatesTests
         }
     }
 
+    [Fact]
+    public async Task OnlyAStillRunWithoutAudio_ReleasesWhatReachesTheAudioGate()
+    {
+        foreach (var gates in All)
+        {
+            await using var rig = new Rig();
+            rig.Gates.Set(gates, rig.Pacer);
+            using var stop = new CancellationTokenSource();
+            using var buffer = Buffer();
+
+            var passing = rig.Gates.Audio.AsOperator("gate").Body(buffer, stop.Token);
+
+            // A gate that is shut is still waiting once the call has returned.
+            Assert.Equal((gates, gates is ItemGates.Closed or ItemGates.Still), (gates, !passing.IsCompleted));
+            await stop.CancelAsync();
+            if (gates == ItemGates.Open)
+                Assert.Same(buffer, await passing);
+            else if (gates == ItemGates.StillWithoutAudio)
+                Assert.Null(await passing);
+            else
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => passing.AsTask());
+        }
+    }
+
+    [Fact]
+    public async Task ABufferBlockedAtTheAudioGate_IsReleasedWhenTheRunDropsItsAudio()
+    {
+        await using var rig = new Rig();
+        rig.Gates.Set(ItemGates.Still, rig.Pacer);
+        using var buffer = Buffer();
+        var blocked = rig.Gates.Audio.AsOperator("gate").Body(buffer, CancellationToken.None).AsTask();
+        Assert.False(blocked.IsCompleted);
+
+        rig.Gates.Set(ItemGates.StillWithoutAudio, rig.Pacer);
+
+        Assert.Null(await blocked.WaitAsync(ItemRuntimeRig.Bound));
+    }
+
     private static Parts Expected(ItemGates gates) =>
         gates switch
         {
             ItemGates.Closed => new(Video: false, Audio: false, PacerPaused: true, WatchdogSuspended: true),
             ItemGates.Open => new(Video: true, Audio: true, PacerPaused: false, WatchdogSuspended: false),
             ItemGates.Still => new(Video: true, Audio: false, PacerPaused: true, WatchdogSuspended: true),
+            ItemGates.StillWithoutAudio => new(Video: true, Audio: false, PacerPaused: true, WatchdogSuspended: true),
             _ => throw new ArgumentOutOfRangeException(nameof(gates)),
         };
+
+    private static PcmAudioBuffer Buffer() =>
+        PcmAudioBuffer.Create(
+            capacity: 2,
+            sampleRate: 48_000,
+            channels: 2,
+            TimeSpan.Zero,
+            state: 0,
+            static (samples, _) => samples.Length
+        );
 
     private readonly record struct Parts(bool Video, bool Audio, bool PacerPaused, bool? WatchdogSuspended);
 

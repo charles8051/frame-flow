@@ -37,17 +37,30 @@ namespace FrameFlow.Playback;
 /// Promotable to the substrate later without a public-surface change.
 /// </para>
 /// <para>
-/// <b>Reusing the existing event.</b> Wraps
-/// <c>FrameFlow.Media.AsyncManualResetEvent</c> (accessible via the
-/// <c>InternalsVisibleTo</c> declared in
-/// <c>FrameFlow.Media/Properties/AssemblyInfo.cs</c>). No need to duplicate
-/// the gate primitive.
+/// <b>One value decides.</b> What the gate does and the signal of its next change are one
+/// reference, swapped whole. An item reads it once, and again after each change, so one that waited
+/// while the gate was shut takes what the gate does now, not what woke it: a gate opened and shut
+/// again lets nothing out, and an item that a gate has begun to release never passes it.
 /// </para>
 /// </remarks>
 public sealed class PausableGate<T>
     where T : class, IRefCounted
 {
-    private readonly AsyncManualResetEvent _gate;
+    private enum Mode
+    {
+        Closed,
+        Open,
+        Releasing,
+    }
+
+    private sealed class State(Mode mode)
+    {
+        public Mode Mode { get; } = mode;
+
+        public TaskCompletionSource Changed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    private State _state;
 
     /// <summary>
     /// Creates a gate in the given initial state.
@@ -59,20 +72,32 @@ public sealed class PausableGate<T>
     /// </param>
     public PausableGate(bool initiallyOpen = true)
     {
-        _gate = new AsyncManualResetEvent(initiallyOpen);
+        _state = new State(initiallyOpen ? Mode.Open : Mode.Closed);
     }
 
     /// <summary>Whether the gate is currently open (items pass through).</summary>
-    public bool IsOpen => _gate.IsSet;
+    public bool IsOpen => Volatile.Read(ref _state).Mode == Mode.Open;
 
     /// <summary>Opens the gate. Any items blocked at the gate proceed.</summary>
-    public void Open() => _gate.Set();
+    public void Open() => Set(Mode.Open);
 
     /// <summary>
     /// Closes the gate. Subsequent items block at the gate until
     /// <see cref="Open"/> is called.
     /// </summary>
-    public void Close() => _gate.Reset();
+    public void Close() => Set(Mode.Closed);
+
+    /// <summary>
+    /// Has the gate release every item that reaches it, and any blocked at it, rather than pass it on,
+    /// until <see cref="Open"/> or <see cref="Close"/> is called.
+    /// </summary>
+    internal void Release() => Set(Mode.Releasing);
+
+    private void Set(Mode mode)
+    {
+        if (Volatile.Read(ref _state).Mode != mode)
+            Interlocked.Exchange(ref _state, new State(mode)).Changed.TrySetResult();
+    }
 
     /// <summary>
     /// Builds the substrate operator node that gates items through
@@ -88,11 +113,23 @@ public sealed class PausableGate<T>
             {
                 // Wait until the gate opens (or cancellation aborts the
                 // wait). The substrate ensures the item is disposed by
-                // the standard 1→1 ownership protocol — we don't touch
-                // refcounts here; the item is just held until the gate
-                // releases.
-                await _gate.WaitAsync(ct).ConfigureAwait(false);
-                return item;
+                // the standard 1→1 ownership protocol, also when it is
+                // dropped by returning null — we don't touch refcounts
+                // here; the item is just held until the gate changes.
+                while (true)
+                {
+                    var state = Volatile.Read(ref _state);
+                    switch (state.Mode)
+                    {
+                        case Mode.Open:
+                            return item;
+                        case Mode.Releasing:
+                            return null;
+                        default:
+                            await state.Changed.Task.WaitAsync(ct).ConfigureAwait(false);
+                            break;
+                    }
+                }
             },
             // One item, however long the gate stays shut.
             holding: FrameHolding.InFlight,
