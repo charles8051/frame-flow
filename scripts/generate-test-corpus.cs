@@ -390,6 +390,67 @@ Gen(
     new(Width: 320, Height: 240, Fps: 24, DurationSec: 3.0)
 );
 
+// Frames at no single rate (#544): 24 fps for the first second and 8 fps for the next two, in
+// frames taken from one 24 fps source, so the intervals are 1/24 s and then 1/8 s. A frame step
+// that subtracted an interval from a time, rather than reading the frames', would miss here.
+// -fps_mode vfr keeps FFmpeg from filling the gaps with copies. -g 12 puts keyframes in both parts.
+Gen(
+    "test-video-h264-vfr.mp4",
+    "-f lavfi -i testsrc2=size=320x240:rate=24:duration=3",
+    "-vf select='lt(n,24)+not(mod(n,3))' -fps_mode vfr -c:v libopenh264 -preset fast -pix_fmt yuv420p -g 12 -an",
+    new(Width: 320, Height: 240, DurationSec: 3.0, VideoFrames: 40)
+);
+
+// Audio that outlasts the video (#544): one second of picture under three of sound, and so no
+// -shortest. A position in the last two seconds is inside the file and past its last frame.
+Gen(
+    "test-av-audio-tail.mp4",
+    "-f lavfi -i testsrc2=size=320x240:rate=24:duration=1 -f lavfi -i sine=frequency=440:sample_rate=44100:duration=3",
+    "-c:v libopenh264 -preset fast -pix_fmt yuv420p -c:a aac -b:a 128k -ac 2",
+    new(
+        Width: 320,
+        Height: 240,
+        Fps: 24,
+        DurationSec: 3.0,
+        AudioSampleRate: 44100,
+        AudioChannels: 2,
+        VideoFrames: 24
+    )
+);
+
+// Sparse video under continuous audio (#544): a frame every 5 s for 20 s. The audio between two
+// frames, about 230 packets, is more than an audio decoder's packet queue holds, so a run whose
+// audio is held back cannot reach the next frame without dropping some.
+Gen(
+    "test-av-sparse-video.mp4",
+    "-f lavfi -i testsrc2=size=320x240:rate=1/5:duration=20 -f lavfi -i sine=frequency=440:sample_rate=48000:duration=20",
+    "-c:v libopenh264 -preset fast -pix_fmt yuv420p -c:a aac -b:a 64k -ac 2",
+    new(
+        Width: 320,
+        Height: 240,
+        DurationSec: 20.0,
+        AudioSampleRate: 48000,
+        AudioChannels: 2,
+        VideoFrames: 4
+    )
+);
+
+// Audio with a cover image (#544). The container lists the picture as a video stream of one
+// packet with the attached_pic disposition, and that is all that tells it from a video.
+Gen(
+    "test-audio-cover.m4a",
+    "-f lavfi -i sine=frequency=440:sample_rate=44100:duration=3 -f lavfi -i testsrc2=size=320x240:rate=1:duration=1",
+    "-map 0:a -map 1:v -c:a aac -b:a 128k -ac 2 -c:v mjpeg -disposition:v:0 attached_pic",
+    new(
+        Width: 320,
+        Height: 240,
+        DurationSec: 3.0,
+        AudioSampleRate: 44100,
+        AudioChannels: 2,
+        VideoFrames: 1
+    )
+);
+
 Gen(
     "test-subsecond.mp4",
     "-f lavfi -i testsrc2=size=320x240:rate=30:duration=0.5 -f lavfi -i sine=frequency=440:sample_rate=44100:duration=0.5",

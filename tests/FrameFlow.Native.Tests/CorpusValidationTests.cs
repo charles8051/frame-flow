@@ -295,6 +295,61 @@ public sealed class CorpusValidationTests
         }
     }
 
+    // ── Fixtures for showing a frame while paused (#544) ─────────────────────
+    //
+    // Each fixture exists for one property, which its encoder or muxer could drop silently.
+
+    [RequiresCorpusFileFact("test-video-h264-vfr.mp4", requiresFfprobe: true)]
+    public void VfrFile_HasTwoFrameIntervals()
+    {
+        var times = VideoPacketTimes("test-video-h264-vfr.mp4");
+
+        Assert.Equal(40, times.Count);
+        Assert.Equal(1 / 24.0, times[1] - times[0], 4);
+        Assert.Equal(1 / 8.0, times[^1] - times[^2], 4);
+    }
+
+    [RequiresCorpusFileFact("test-av-audio-tail.mp4", requiresFfprobe: true)]
+    public void AudioTailFile_HasTwoSecondsOfAudioPastItsLastFrame()
+    {
+        var file = TestEnvironment.GetCorpusFile("test-av-audio-tail.mp4")!;
+
+        Assert.InRange(VideoPacketTimes("test-av-audio-tail.mp4").Max(), 0.9, 1.0);
+        Assert.InRange(ProbeDuration(file) ?? 0, 2.9, 3.2);
+    }
+
+    [RequiresCorpusFileFact("test-av-sparse-video.mp4", requiresFfprobe: true)]
+    public void SparseVideoFile_HasAFrameEveryFiveSeconds()
+    {
+        Assert.Equal([0, 5, 10, 15], VideoPacketTimes("test-av-sparse-video.mp4"));
+        Assert.Contains("audio", ProbeStreams(TestEnvironment.GetCorpusFile("test-av-sparse-video.mp4")!));
+    }
+
+    [RequiresCorpusFileFact("test-audio-cover.m4a", requiresFfprobe: true)]
+    public void CoverFile_HasItsPictureAsAnAttachedPicture()
+    {
+        var file = TestEnvironment.GetCorpusFile("test-audio-cover.m4a")!;
+
+        Assert.Contains("audio", ProbeStreams(file));
+        Assert.Equal(
+            "1",
+            RunFfprobe("-v quiet -select_streams v:0 -show_entries stream_disposition=attached_pic -of csv=p=0", file)
+        );
+        // The picture shares the file with all of the audio rather than ending it.
+        Assert.InRange(ProbeDuration(file) ?? 0, 2.9, 3.2);
+    }
+
+    /// <summary>The presentation time of every video packet, in seconds, in the order they are stored.</summary>
+    private static List<double> VideoPacketTimes(string fileName) =>
+        [
+            .. RunFfprobe(
+                    "-v quiet -select_streams v:0 -show_entries packet=pts_time -of csv=p=0",
+                    TestEnvironment.GetCorpusFile(fileName)!
+                )
+                .Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                .Select(line => double.Parse(line.Trim().TrimEnd(','), System.Globalization.CultureInfo.InvariantCulture)),
+        ];
+
     // ── ffprobe helpers ───────────────────────────────────────────────────────
 
 
