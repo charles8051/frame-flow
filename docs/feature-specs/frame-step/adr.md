@@ -69,10 +69,8 @@ picture, which the demuxer has to report on `VideoStreamInfo`.
 ## Decision 2: a still run keeps its audio until the audio blocks the picture
 
 **Date:** 2026-12-23
-**Status:** Proposed. Of its three points, the pump blocking on video and the audio held at the gate are
-in place. Nothing drops the audio yet, so a landing behind a full audio queue waits for a newer command.
-**Amends, when accepted:** ADR-0060, which has video packets dropped on a full queue whenever audio is
-consumed.
+**Status:** Accepted. Implemented (2026-12-23).
+**Amends:** ADR-0060, which has video packets dropped on a full queue whenever audio is consumed.
 
 ### Context
 
@@ -87,6 +85,12 @@ target and never reach that. Sparse video, audio muxed far ahead, and a series o
 - **It is dropped when it blocks.** When the pump waits on the audio queue while a delivery is
   outstanding, the core has the audio gate release what reaches it, for the rest of the run. The run is
   marked as having no audio, and Play repositions (decision 8).
+- **Only a wait on held audio counts.** The pump reads faster than the audio decoder decodes, so on a
+  long walk the queue also fills while the audio before the target is being thrown away. That wait ends by
+  itself. The media reports a wait once the audio at the target has been decoded, and each wait is reported
+  as it begins, so one that outlasts the trimming is reported by the send after it.
+- **A walk further back has its audio again.** It is a new run, and the gate holds its audio from the
+  first of it.
 - **The pump blocks on video for the whole still run.** `DropNewestWhenQueueFull` is off from before the
   run starts until playback resumes. A pump that no audio paces would otherwise drop video packets.
 
@@ -94,6 +98,16 @@ target and never reach that. Sparse video, audio muxed far ahead, and a series o
 
 - The common paused seek keeps its audio, and Play after it is immediate.
 - The audio decoder has to report that a send is waiting. That is a new signal.
+- **The video decoder's delay counts too.** The frame that settles the choice comes out of the decoder
+  later than its packet goes in. A software decoder on n threads gives its first frame n - 1 packets late
+  (#788), eight threads being the most it chooses by itself. The pump reads on for that many more video
+  packets, and the audio beside them is held as well. At an ordinary frame rate that is a fraction of a
+  second. On a file with a frame every 5 s it is the rest of the file, so such a seek drops its audio
+  however close the target is to the next frame.
+- **A codec with several buffers to a packet** can fill the graph from the packet that reaches the target,
+  so that the wait under way as the trimming ends never ends and is not reported again. The landing then
+  waits for a newer command, if the frame lies past the audio queued by then. AAC, MP3, AC-3 and Opus have
+  one buffer to a packet.
 
 ### Alternatives considered
 

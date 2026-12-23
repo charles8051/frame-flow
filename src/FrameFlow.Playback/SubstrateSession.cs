@@ -1184,7 +1184,8 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
         var still = start.Still is { } selection
             ? new StillRun(
                 selection,
-                (outcome, onlyUntimed) => Post(new Input.StillWalkEnded(start.Run, outcome, onlyUntimed))
+                (outcome, onlyUntimed) => Post(new Input.StillWalkEnded(start.Run, outcome, onlyUntimed)),
+                () => Post(new Input.StillAudioWaiting(start.Run))
             )
             : null;
         _media!.BeginRun(timeline, start.Graph, start.Floor, start.End, start.HoldForSettle, still);

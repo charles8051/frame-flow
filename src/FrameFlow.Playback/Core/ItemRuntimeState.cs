@@ -130,6 +130,12 @@ internal enum ItemGates
     /// as they are while <see cref="Closed"/>: the gates of a still run (<see cref="ItemStillRun"/>).
     /// </summary>
     Still,
+
+    /// <summary>
+    /// As <see cref="Still"/>, with the audio released at its gate rather than held: it was keeping the
+    /// picture from being read.
+    /// </summary>
+    StillWithoutAudio,
 }
 
 /// <summary>Which command an item runtime is carrying out.</summary>

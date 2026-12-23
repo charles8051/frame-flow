@@ -57,6 +57,11 @@ namespace FrameFlow.Playback.Core;
 /// play then repositions at the position clock, as after a seek cut short.
 /// </para>
 /// <para>
+/// <b>Its audio.</b> The one pump feeds both decoders, so the audio held at its gate can fill its
+/// queue and keep the frame from being read. When the pump waits on that queue while a frame is asked
+/// for, the gate releases the audio for the rest of the run, and none of it reaches the sink.
+/// </para>
+/// <para>
 /// <b>Its request.</b> Every paused seek of an open item asks for a frame and gets one answer:
 /// shown, none, superseded or failed.
 /// </para>
@@ -190,6 +195,9 @@ internal static class ItemRuntimeProtocol
                     break;
                 case ItemRuntimeInput.StillFrameAnswered answered:
                     OnStillFrameAnswered(answered);
+                    break;
+                case ItemRuntimeInput.StillAudioWaiting waiting:
+                    OnStillAudioWaiting(waiting.Run);
                     break;
             }
         }
@@ -975,6 +983,30 @@ internal static class ItemRuntimeProtocol
             var number = State.LastDelivery + 1;
             State = State with { LastDelivery = number, Still = still with { Delivery = number } };
             Emit(new ItemRuntimeAction.RequestStillFrame(new StillFrameRequest(number, After: null)));
+            DropAudioThatBlocks();
+        }
+
+        // The one pump feeds both decoders, so audio held at its gate can fill its queue and keep the
+        // video behind it from being read.
+        private void OnStillAudioWaiting(int run)
+        {
+            // A run that was stopped, or replaced by one further back, says nothing about this one.
+            if (State.Still is not { } still || run != State.Run || (still.GoingBack && !State.IsStartingRun))
+                return;
+
+            State = State with { Still = still with { AudioWaits = true } };
+            DropAudioThatBlocks();
+        }
+
+        // Only a frame that is asked for is worth the audio: with none outstanding the audio is held,
+        // for the play that resumes with it. [[frame-step-adr/D2]]
+        private void DropAudioThatBlocks()
+        {
+            if (State.Still is not { AudioWaits: true, AudioDropped: false, Delivery: not null } still)
+                return;
+
+            State = State with { Still = still with { AudioDropped = true } };
+            SetGates(ItemGates.StillWithoutAudio);
         }
 
         private void OnStillWalkEnded(ItemRuntimeInput.StillWalkEnded ended)
@@ -1002,7 +1034,20 @@ internal static class ItemRuntimeProtocol
 
             // The aim alone moves. The bound, the audio's start and the clocks stay on the target.
             // [[frame-step-adr/D3]]
-            State = State with { Still = State.Still! with { Walk = still.Walk.Back(), GoingBack = true } };
+            State = State with
+            {
+                Still = State.Still! with
+                {
+                    Walk = still.Walk.Back(),
+                    GoingBack = true,
+                    AudioWaits = false,
+                    AudioDropped = false,
+                },
+            };
+
+            // The next run has its audio again, and the gate holds it from the first of it.
+            if (State.Gates != ItemGates.Still)
+                SetGates(ItemGates.Still);
             StopRun();
             if (State.Pending == ItemWork.None)
                 WalkAfterStop();
@@ -1086,7 +1131,7 @@ internal static class ItemRuntimeProtocol
             State = State with { Still = null };
             if (still.Delivery is not null)
                 Emit(new ItemRuntimeAction.RetireStillFrame());
-            if (State.Gates == ItemGates.Still)
+            if (State.Gates is ItemGates.Still or ItemGates.StillWithoutAudio)
                 SetGates(ItemGates.Closed);
             if (State.WalkAction != ItemWalkAction.None)
                 Emit(new ItemRuntimeAction.CutWalkShort());

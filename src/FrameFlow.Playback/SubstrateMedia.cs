@@ -548,6 +548,21 @@ internal sealed class SubstrateMedia : IItemMedia
             }
         }
 
+        // Audio from before the floor is released as it is decoded, so a wait then ends by itself.
+        // The first wait after it is the gate's: the floor is spent by a buffer the decoder has still
+        // to read past, which frees whatever wait was under way, and the pump then waits anew.
+        // [[frame-step-adr/D2]]
+        if (_audioDecoder is { } audioDecoder)
+        {
+            audioDecoder.SendWaiting = still is null
+                ? null
+                : () =>
+                {
+                    if (_audioFloor.Pending is null)
+                        still.OnAudioWaiting();
+                };
+        }
+
         // ADR-0057 Stage 2: reset the select-by-clock pacer's per-run drain state so a prior
         // run's "drained" signal can't satisfy this run's end of stream. Done for every run, so
         // a rewind over the retained graph re-arms it too.

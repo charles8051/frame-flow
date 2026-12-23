@@ -171,10 +171,7 @@ if (step is { IsSuccess: true, Value.Outcome: FrameLandingOutcome.Shown })
 
 1. **A paused seek shows its frame.** The still run, its selection and delivery, the landing inside
    the runtime, a pause before the first frame, and Play from a still run (decisions 1 to 8).
-   Built: decisions 1, 3, 4 and 5 for a paused seek, and decision 6 inside the runtime. Not built yet:
-   - **Dropping the audio when it blocks the picture** (decision 2). A paused seek whose next video
-     frame lies past what the audio queue holds shows nothing until a newer command. Sparse video and
-     audio muxed far ahead are the cases.
+   Built: decisions 1 to 5 for a paused seek, and decision 6 inside the runtime. Not built yet:
    - **A pause before the first frame** (decision 7). It behaves as it did.
    - **An immediate Play from a still run** (decision 8). Every Play after a paused seek repositions
      at the position clock and decodes from the keyframe again.
