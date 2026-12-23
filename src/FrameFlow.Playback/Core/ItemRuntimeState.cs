@@ -259,6 +259,9 @@ internal sealed record ItemCommand(int Id, ItemCommandKind Kind, ItemCommandStag
     /// <summary>A play: whether the position clock was paused when it arrived.</summary>
     public bool ClockPaused { get; init; }
 
+    /// <summary>A pause: how far the item had got, as last read.</summary>
+    public ItemRunProgress Progress { get; init; }
+
     /// <summary>The reposition the command is carrying out, or null.</summary>
     public ItemReposition? Reposition { get; init; }
 
@@ -387,6 +390,13 @@ internal sealed record ItemRuntimeState
     /// </summary>
     public TimeSpan Floor { get; init; }
 
+    /// <summary>
+    /// Where the current run started, or, while <see cref="ItemRunStatus.Idle"/>, where the next one
+    /// will. <see cref="Floor"/> is given up as the run starts.
+    /// </summary>
+    // [[frame-step-adr/D7]]
+    public TimeSpan RunStart { get; init; }
+
     /// <summary>The start of the item in the source's time. Zero for one that starts with its source.</summary>
     public TimeSpan ItemStart { get; init; }
 
@@ -401,6 +411,12 @@ internal sealed record ItemRuntimeState
     /// than none or an attached picture.
     /// </summary>
     public bool HasMovingVideo { get; init; }
+
+    /// <summary>
+    /// Whether the opened source says it can be sought. A pause gives up a run to show its frame only
+    /// when it is: a seek that failed would leave a source that could have played on refusing reads.
+    /// </summary>
+    public bool CanSeek { get; init; }
 
     /// <summary>The command being carried out, or null.</summary>
     public ItemCommand? Command { get; init; }

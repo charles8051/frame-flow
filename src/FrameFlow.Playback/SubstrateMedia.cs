@@ -212,6 +212,13 @@ internal sealed class SubstrateMedia : IItemMedia
         _videoDecoder is not null && _demux?.MediaInfo.VideoStreams is [{ IsAttachedPicture: false }, ..];
 
     /// <inheritdoc/>
+    // [[frame-step-adr/D9]]
+    public bool CanSeek => _demux is DemuxSession { CanSeek: true };
+
+    /// <inheritdoc/>
+    public bool HasShownFrame => _pacer?.HasShownFrame ?? false;
+
+    /// <inheritdoc/>
     public Task? FirstFrameDecoded => _videoDecoder?.FirstFrameDecoded;
 
     /// <inheritdoc/>

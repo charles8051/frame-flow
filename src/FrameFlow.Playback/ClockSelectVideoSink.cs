@@ -779,6 +779,20 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
     }
 
     /// <summary>
+    /// Whether this run has handed the inner sink a frame, or is handing it one. It is set before the
+    /// call to the sink, so whoever sees the frame there reads true.
+    /// </summary>
+    // [[frame-step-adr/D7]]
+    internal bool HasShownFrame
+    {
+        get
+        {
+            lock (_gate)
+                return _presentedEndPts is not null || _stillShown is not null;
+        }
+    }
+
+    /// <summary>
     /// Frames discarded for carrying a PTS below a seek target — the reference frames
     /// between the keyframe the demuxer landed on and the position actually seeked to.
     /// Expected to be non-zero after any seek into a GOP; it is the count that would

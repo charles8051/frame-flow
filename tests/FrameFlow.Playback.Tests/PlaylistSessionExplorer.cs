@@ -543,6 +543,11 @@ internal sealed class PlaylistSessionExplorer
 
         var cutShort = action is PlaylistSessionAction.PlayItem ? With(world, runtime, model.PlayCutShort()) : world;
         yield return ($"{name} succeeds", With(raised, runtime, succeeded), Ok(succeeded.Run));
+        if (action is PlaylistSessionAction.PauseItem && model.CanPauseBeforeItsFirstFrame)
+        {
+            var showing = model.PausedBeforeItsFirstFrame();
+            yield return ($"{name} succeeds before the first frame", With(world, runtime, showing), Ok(showing.Run));
+        }
         if (_scenario.Failures.HasFlag(flag))
             yield return ($"{name} fails", cutShort, Failed(model.Run));
         if (cancellable)

@@ -354,6 +354,83 @@ public sealed class PausedSeekFrameTests : IClassFixture<FfmpegBootstrapFixture>
         rig.AssertSilentAndUnfaulted();
     }
 
+    // ── A pause before the first frame ──────────────────────────────────────
+
+    [RequiresCorpusFilesTheory(HowToGenerate, Plain, BFrames, AudioAndVideo)]
+    [InlineData(Plain)]
+    [InlineData(BFrames)]
+    [InlineData(AudioAndVideo)]
+    public async Task APauseRightAfterAPlayingSeek_LeavesAFrameOfTheTargetOnScreen_AndPlayGoesOn(string file)
+    {
+        // Whether the run's own frame came first is not known here. Either way there is one.
+        var frames = await FramesOfAsync(file);
+        var target = Midway(frames[49], frames[50]);
+        var rig = await Rig.OpenAsync(file);
+        await using (rig)
+        {
+            await rig.Session.PlayAsync().AsTask().WaitAsync(Bound);
+            await rig.Video.WhenPresented(static _ => true).WaitAsync(Bound);
+            await rig.Session.SeekAsync(target).AsTask().WaitAsync(Bound);
+            await rig.Session.PauseAsync().AsTask().WaitAsync(Bound);
+
+            // The covering frame, or one the run showed.
+            await rig.Video.WhenPresented(pts => pts >= frames[49]).WaitAsync(Bound);
+            Assert.True(rig.Clock.IsPaused);
+
+            await rig.Session.PlayAsync().AsTask().WaitAsync(Bound);
+            await rig.Video.WhenPresented(pts => pts >= frames[55]).WaitAsync(Bound);
+        }
+        Assert.Empty(rig.Landings); // no paused seek asked for a frame
+        rig.AssertUnfaulted();
+    }
+
+    [RequiresCorpusFilesTheory(HowToGenerate, SparseVideo, AudioTail)]
+    [InlineData(SparseVideo, 6.0)] // the next frame is at 10 s
+    [InlineData(AudioTail, 1.5)] // the last frame has ended
+    public async Task APauseWhereTheVideoHasAGap_ShowsTheFrameThere_AndNeitherPositionNorSoundGoesBack(
+        string file,
+        double target
+    )
+    {
+        var frames = await FramesOfAsync(file);
+        var from = TimeSpan.FromSeconds(target);
+        var clock = new PlaybackClock();
+        var audio = new ClockedAudioSink(clock);
+        var rig = await Rig.OpenAsync(file, clock: clock, audio: audio);
+        TimeSpan paused;
+        int blocks;
+        await using (rig)
+        {
+            await rig.Session.PlayAsync().AsTask().WaitAsync(Bound);
+            await rig.Video.WhenPresented(static _ => true).WaitAsync(Bound);
+            await rig.Session.SeekAsync(from).AsTask().WaitAsync(Bound);
+            var shown = rig.Video.Count;
+            await audio.WhenPresented(at => at >= from).WaitAsync(Bound); // the sound at the target is out
+
+            await rig.Session.PauseAsync().AsTask().WaitAsync(Bound);
+            paused = clock.Position;
+            blocks = audio.Presented.Count;
+            Assert.True(paused >= from, $"the position went back to {paused}");
+            Assert.Equal(
+                frames.Last(at => at <= paused),
+                await rig.Video.WhenPresented(static _ => true, shown).WaitAsync(Bound)
+            );
+            Assert.Equal(paused, clock.Position);
+            Assert.Equal(blocks, audio.Presented.Count);
+
+            audio.Release();
+            await rig.Session.PlayAsync().AsTask().WaitAsync(Bound);
+            await audio.WhenPresented(static _ => true, blocks).WaitAsync(Bound);
+        }
+
+        // A block is cut to the sample the run starts at.
+        Assert.All(
+            audio.Presented.Skip(blocks),
+            at => Assert.True(at >= paused - TimeSpan.FromMilliseconds(1), $"the sound at {at} came again after {paused}")
+        );
+        rig.AssertUnfaulted();
+    }
+
     // ── Helpers ─────────────────────────────────────────────────────────────
 
     /// <summary>
@@ -435,10 +512,12 @@ public sealed class PausedSeekFrameTests : IClassFixture<FfmpegBootstrapFixture>
         private readonly TaskCompletionSource _ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _ends;
 
-        private Rig(bool withVideoSink) =>
+        private Rig(bool withVideoSink, PlaybackClock? clock, IAudioSink? audio)
+        {
+            Clock = clock ?? new();
             Session = new SubstrateSession(
                 withVideoSink ? Video : null,
-                Audio,
+                audio ?? Audio,
                 Clock,
                 new SessionCallbacks(
                     OnEndOfStream: () =>
@@ -457,11 +536,13 @@ public sealed class PausedSeekFrameTests : IClassFixture<FfmpegBootstrapFixture>
                 ),
                 HardwareDecodeMode.Disabled
             );
+        }
 
-        public PlaybackClock Clock { get; } = new();
+        public PlaybackClock Clock { get; }
 
         public PtsRecordingVideoSink Video { get; } = new();
 
+        /// <summary>The audio sink, unless the test gave its own.</summary>
         public HarnessAudioSink Audio { get; } = new();
 
         public SubstrateSession Session { get; }
@@ -484,10 +565,12 @@ public sealed class PausedSeekFrameTests : IClassFixture<FfmpegBootstrapFixture>
             string file,
             bool withVideoSink = true,
             TimeSpan start = default,
-            TimeSpan? end = null
+            TimeSpan? end = null,
+            PlaybackClock? clock = null,
+            IAudioSink? audio = null
         )
         {
-            var rig = new Rig(withVideoSink);
+            var rig = new Rig(withVideoSink, clock, audio);
             await rig.Session
                 .InitializeAsync(MediaSource.FromFile(PathOf(file)), start, end, CancellationToken.None)
                 .AsTask()
@@ -559,5 +642,78 @@ public sealed class PausedSeekFrameTests : IClassFixture<FfmpegBootstrapFixture>
             lock (_gate)
                 _faults.Add(error);
         }
+    }
+
+    /// <summary>
+    /// An audio sink that masters the item's clock, as a device does, and reads as the position clock
+    /// does. It takes a block and keeps the next one waiting, as a device whose buffer is full, until
+    /// it is released: the run is then still going however fast the file decodes.
+    /// </summary>
+    private sealed class ClockedAudioSink(PlaybackClock clock) : IAudioSink, IClockSource
+    {
+        private static readonly TimeSpan Slice = TimeSpan.FromMilliseconds(5);
+
+        private readonly Lock _gate = new();
+        private readonly List<TimeSpan> _presented = [];
+        private readonly List<(Func<TimeSpan, bool> Match, int Skip, TaskCompletionSource Signal)> _waiters = [];
+        private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public IReadOnlyList<TimeSpan> Presented
+        {
+            get
+            {
+                lock (_gate)
+                    return [.. _presented];
+            }
+        }
+
+        public TimeSpan Latest => clock.Position;
+
+        public void Release() => _released.TrySetResult();
+
+        /// <summary>Completes once a block <paramref name="match"/> accepts is out, past the first <paramref name="skip"/>.</summary>
+        public Task WhenPresented(Func<TimeSpan, bool> match, int skip = 0)
+        {
+            var signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            lock (_gate)
+            {
+                if (_presented.Skip(skip).Any(match))
+                    signal.TrySetResult();
+                else
+                    _waiters.Add((match, skip, signal));
+            }
+            return signal.Task;
+        }
+
+        public async ValueTask PresentAsync(IAudioBuffer buffer, CancellationToken ct = default)
+        {
+            using var block = (PcmAudioBuffer)buffer;
+            lock (_gate)
+            {
+                _presented.Add(block.PresentationTime);
+                foreach (var (match, skip, signal) in _waiters)
+                {
+                    if (_presented.Count > skip && match(block.PresentationTime))
+                        signal.TrySetResult();
+                }
+            }
+            await _released.Task.WaitAsync(ct);
+        }
+
+        public async ValueTask WaitUntilAsync(TimeSpan target, CancellationToken cancellationToken = default)
+        {
+            while (Latest < target)
+                await Task.Delay(Slice, cancellationToken);
+        }
+
+        public ValueTask ActivateAsync(CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+
+        public ValueTask PauseAsync(CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+
+        public ValueTask ResumeAsync(CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+
+        public ValueTask DeactivateAsync(CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 }

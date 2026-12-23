@@ -38,7 +38,9 @@ internal abstract record ItemRuntimeInput
     public sealed record Play(int Command, TimeSpan ClockPosition, bool ClockPaused) : CommandInput(Command);
 
     /// <summary>Pause.</summary>
-    public sealed record Pause(int Command) : CommandInput(Command);
+    /// <param name="Command">The shell's number for the command.</param>
+    /// <param name="Progress">How far the item had got when the pause arrived.</param>
+    public sealed record Pause(int Command, ItemRunProgress Progress) : CommandInput(Command);
 
     /// <summary>Seek.</summary>
     /// <param name="Command">The shell's number for the command.</param>
@@ -82,7 +84,9 @@ internal abstract record ItemRuntimeInput
     /// <param name="HasMovingVideo">
     /// Whether the video it plays is moving video, rather than none or an attached picture.
     /// </param>
-    public sealed record Opened(ItemResources Resources, TimeSpan Duration, bool HasMovingVideo) : ItemRuntimeInput;
+    /// <param name="CanSeek">Whether the opened source says it can be sought.</param>
+    public sealed record Opened(ItemResources Resources, TimeSpan Duration, bool HasMovingVideo, bool CanSeek)
+        : ItemRuntimeInput;
 
     /// <summary>
     /// The awaited action has finished. The success of an open is <see cref="Opened"/>, and an Ok
@@ -90,7 +94,14 @@ internal abstract record ItemRuntimeInput
     /// </summary>
     /// <param name="Outcome">Whether it succeeded, failed, or was cancelled through the command's token.</param>
     /// <param name="Error">The failure or the cancellation.</param>
-    public sealed record Performed(ItemActionOutcome Outcome, Exception? Error = null) : ItemRuntimeInput;
+    public sealed record Performed(ItemActionOutcome Outcome, Exception? Error = null) : ItemRuntimeInput
+    {
+        /// <summary>
+        /// How far the item had got by then, for the audio pause of a <see cref="Pause"/>, and null for
+        /// any other action.
+        /// </summary>
+        public ItemRunProgress? Progress { get; init; }
+    }
 
     /// <summary>A piece of a run's work has ended.</summary>
     /// <param name="Run">The run it belongs to.</param>
@@ -130,6 +141,14 @@ internal abstract record ItemRuntimeInput
     /// <param name="Landing">That the frame was shown, that there is none, or that the sink failed.</param>
     public sealed record StillFrameAnswered(long Number, StillFrameLanding Landing) : ItemRuntimeInput;
 }
+
+/// <summary>How far an item has got, as the shell reads it for a pause.</summary>
+/// <param name="ClockPosition">Where the position clock stands.</param>
+/// <param name="FrameShown">
+/// Whether the run begun last has handed the sink a frame, or is handing it one.
+/// </param>
+// [[frame-step-adr/D7]]
+internal readonly record struct ItemRunProgress(TimeSpan ClockPosition, bool FrameShown);
 
 /// <summary>How an awaited action finished.</summary>
 internal enum ItemActionOutcome
@@ -366,6 +385,12 @@ internal abstract record ItemRuntimeAction
     /// run's work, <see cref="ItemRuntimeInput.Faulted"/>, is reported as a worker fault with no work.
     /// </summary>
     public sealed record ReportFault(int Run, ItemWork Work, Exception? Error) : ItemRuntimeAction;
+
+    /// <summary>
+    /// Report that a pause has gone through and the frame it was to show could not be reached, as an
+    /// error that leaves the item paused.
+    /// </summary>
+    public sealed record ReportStillFailed(Exception? Error) : ItemRuntimeAction;
 
     /// <summary>Raise the end of stream of run <paramref name="Run"/>, the current run.</summary>
     public sealed record RaiseEndOfStream(int Run) : ItemRuntimeAction;

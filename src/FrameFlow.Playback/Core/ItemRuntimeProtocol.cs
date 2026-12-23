@@ -60,9 +60,16 @@ namespace FrameFlow.Playback.Core;
 /// played before, the frame has been shown, and the audio is still held. The run becomes a paused one
 /// like any other as the play arrives, before anything of the play can fail, and the play resumes it
 /// as it does after a pause: whatever cuts that short leaves what a pause leaves. An end of stream the
-/// run reached is raised once the gates have opened. Every other command that is not refused, and a
-/// play over a run that is not complete, ends the still run and its walk. Such a play repositions at
-/// the position clock, as after a seek cut short.
+/// run reached is raised once the gates have opened. A pause changes nothing. Every other command that
+/// is not refused, and a play over a run that is not complete, ends the still run and its walk. Such a
+/// play repositions at the position clock, as after a seek cut short.
+/// </para>
+/// <para>
+/// <b>A pause before the first frame.</b> A pause that finds a run, or a seek that has committed, whose
+/// first frame has not been shown gives the item a still run once the audio, the gates and the clocks
+/// are paused, by the steps a paused seek takes from there. It starts at the run's start where the
+/// wallclock masters the item, and at the position clock where the audio sink does. The pause has gone
+/// through by then, so a failure on the way to the frame is reported, and the pause completes.
 /// </para>
 /// <para>
 /// <b>Its audio.</b> The one pump feeds both decoders, so the audio held at its gate can fill its
@@ -184,10 +191,10 @@ internal static class ItemRuntimeProtocol
                     OnDispose();
                     break;
                 case ItemRuntimeInput.Opened opened:
-                    OnOutcome(ItemActionOutcome.Ok, null, opened);
+                    OnOutcome(ItemActionOutcome.Ok, null, opened, null);
                     break;
                 case ItemRuntimeInput.Performed performed:
-                    OnOutcome(performed.Outcome, performed.Error, null);
+                    OnOutcome(performed.Outcome, performed.Error, null, performed.Progress);
                     break;
                 case ItemRuntimeInput.WorkEnded ended:
                     OnWorkEnded(ended);
@@ -244,6 +251,13 @@ internal static class ItemRuntimeProtocol
             // command decides from it.
             if (State.Command is { } waiting)
                 End(waiting, ItemCommandResult.Cancelled);
+
+            // The item is paused on its frame, or is about to be, and stays so. [[frame-step-adr/D7]]
+            if (input is ItemRuntimeInput.Pause && State.Still is not null)
+            {
+                Complete(input.Command, ItemCommandResult.Ok);
+                return;
+            }
 
             if (input is ItemRuntimeInput.Play && PlaysStillRun)
                 TurnStillIntoPausedRun();
@@ -346,7 +360,12 @@ internal static class ItemRuntimeProtocol
 
         private void OnPause(ItemRuntimeInput.Pause input)
         {
-            Begin(new ItemCommand(input.Command, ItemCommandKind.Pause, ItemCommandStage.PausingAudio));
+            Begin(
+                new ItemCommand(input.Command, ItemCommandKind.Pause, ItemCommandStage.PausingAudio)
+                {
+                    Progress = input.Progress,
+                }
+            );
 
             // The audio first, so the pause is heard at once.
             if (State.HasAudio)
@@ -358,7 +377,53 @@ internal static class ItemRuntimeProtocol
         private void FinishPause()
         {
             FollowAudio(ItemCommandStage.PausingAudio);
-            Finish();
+            if (StillOfPause() is not { } start)
+            {
+                Finish();
+                return;
+            }
+
+            // The item is paused. What is left is what a paused seek does once its audio is, so the frame
+            // comes the same way, and the next play treats it as one. [[frame-step-adr/D7]]
+            State = State with
+            {
+                Command = Command with
+                {
+                    Reposition = new ItemReposition(start, ItemGraphPolicy.Rebuild, Relaunch: false, Still: true),
+                },
+            };
+            RepositionStop();
+        }
+
+        // Where the still run of a pause starts, or null for a pause that leaves the run it found. A
+        // run that has shown a frame is paused on it. One that has not would hold its frame behind the
+        // gate, with the picture from before it on screen. A seek the pause cut before it committed has
+        // left the run stopped, at the old position and the old picture, which agree.
+        // [[frame-step-adr/D7]]
+        private TimeSpan? StillOfPause()
+        {
+            var showsNothing =
+                State.Status == ItemRunStatus.Idle
+                || (
+                    State.Status == ItemRunStatus.Running
+                    && (State.Pending & ItemWork.Graph) != 0
+                    && !Command.Progress.FrameShown
+                );
+            if (State is not { Phase: ItemRuntimePhase.Open, Played: true, CanSeek: true } || !State.ShowsStills || !showsNothing)
+                return null;
+
+            // A wallclock runs on through the walk to the first frame, and nothing was played meanwhile.
+            // An audio sink that masters the clock does not: the position has moved because sound was
+            // heard, which can go on for long where the video has a gap or has ended. Going back to the
+            // run's start would play that sound again.
+            if (WallclockMasters)
+                return State.RunStart;
+
+            var at = Command.Progress.ClockPosition > State.RunStart ? Command.Progress.ClockPosition : State.RunStart;
+
+            // The run stops at the item's end, and one started there would play on past it. This one is
+            // as good as over, and raises its end as it is.
+            return State.ItemEnd is { } end && State.RunStart < end && at >= end ? null : at;
         }
 
         private void OnSeek(ItemRuntimeInput.Seek input)
@@ -469,7 +534,12 @@ internal static class ItemRuntimeProtocol
 
         // ── An awaited action's outcome ─────────────────────────────────────
 
-        private void OnOutcome(ItemActionOutcome outcome, Exception? error, ItemRuntimeInput.Opened? opened)
+        private void OnOutcome(
+            ItemActionOutcome outcome,
+            Exception? error,
+            ItemRuntimeInput.Opened? opened,
+            ItemRunProgress? progress
+        )
         {
             if (State.WalkAction != ItemWalkAction.None)
             {
@@ -485,6 +555,8 @@ internal static class ItemRuntimeProtocol
                 return;
 
             var ok = outcome == ItemActionOutcome.Ok;
+            if (progress is { } read)
+                State = State with { Command = awaiting = awaiting with { Progress = read } };
             TakeEffect(awaiting, ok, opened);
             var command = Command;
 
@@ -494,6 +566,19 @@ internal static class ItemRuntimeProtocol
                 // clocks, which a reposition that failed before it may have left running.
                 if (command.Stage == ItemCommandStage.ResumingAudio && State.Gates != ItemGates.Open)
                     Emit(new ItemRuntimeAction.PauseClocks());
+
+                // The pause itself went through before its reposition began, and it is what the caller
+                // asked for. [[frame-step-adr/D7]]
+                if (
+                    command is { Kind: ItemCommandKind.Pause, Reposition: not null, Abandoned: false }
+                    && outcome == ItemActionOutcome.Failed
+                    && !State.DisposeRequested
+                )
+                {
+                    Emit(new ItemRuntimeAction.ReportStillFailed(error));
+                    Finish();
+                    return;
+                }
                 End(
                     command,
                     outcome == ItemActionOutcome.Cancelled ? ItemCommandResult.Cancelled : ItemCommandResult.Failed(error)
@@ -532,6 +617,7 @@ internal static class ItemRuntimeProtocol
                             Resources = opened?.Resources ?? State.Resources,
                             Duration = opened?.Duration ?? TimeSpan.Zero,
                             HasMovingVideo = opened?.HasMovingVideo ?? false,
+                            CanSeek = opened?.CanSeek ?? false,
                         }
                         : State with { Phase = ItemRuntimePhase.New };
                     break;
@@ -900,6 +986,7 @@ internal static class ItemRuntimeProtocol
             {
                 Status = ItemRunStatus.Idle,
                 Floor = reposition.Target,
+                RunStart = reposition.Target,
                 DetachedOrigin = State.Attached ? State.DetachedOrigin : reposition.Target,
             };
 
@@ -959,8 +1046,10 @@ internal static class ItemRuntimeProtocol
 
         // Only a wallclock master advances while the decoder walks to the target, so only it is
         // reseated on the destination frame, and only the pacer can hold that frame.
-        private bool Settles =>
-            (State.Resources & (ItemResources.Pacer | ItemResources.Clock)) == (ItemResources.Pacer | ItemResources.Clock);
+        private bool Settles => WallclockMasters && (State.Resources & ItemResources.Pacer) != 0;
+
+        // The runtime owns a wallclock only where the audio sink does not master the item's clock.
+        private bool WallclockMasters => (State.Resources & ItemResources.Clock) != 0;
 
         private void RepositionDone()
         {
@@ -1355,7 +1444,7 @@ internal static class ItemRuntimeProtocol
             StillRunStart? still = State.Still is { } run
                 ? new(run.Bound, State.ItemStart > TimeSpan.Zero ? State.ItemStart : null, run.Walk.FromSourceStart)
                 : null;
-            State = State with { RunEnd = still is null ? ItemRunEnd.Raised : ItemRunEnd.Held };
+            State = State with { RunEnd = still is null ? ItemRunEnd.Raised : ItemRunEnd.Held, RunStart = State.Floor };
             return new(State.Run, WorkOf(State), graph, State.Floor, end, holdForSettle, still);
         }
 

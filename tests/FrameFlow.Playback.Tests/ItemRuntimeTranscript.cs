@@ -69,7 +69,12 @@ internal sealed class ItemRuntimeTranscript(ItemRuntimeState initial)
     public int Play(TimeSpan clock = default, bool clockPaused = false) =>
         Command(id => new Input.Play(id, clock, clockPaused));
 
-    public int Pause() => Command(id => new Input.Pause(id));
+    /// <summary>
+    /// Pauses. The run has shown a frame unless <paramref name="frameShown"/> is false, and the clock
+    /// stands at <paramref name="clock"/>.
+    /// </summary>
+    public int Pause(TimeSpan clock = default, bool frameShown = true) =>
+        Command(id => new Input.Pause(id, new ItemRunProgress(clock, frameShown)));
 
     public int Seek(TimeSpan target, bool clockPaused = false) =>
         Command(id => new Input.Seek(id, target, clockPaused));
@@ -92,8 +97,19 @@ internal sealed class ItemRuntimeTranscript(ItemRuntimeState initial)
 
     // ── Fed back ────────────────────────────────────────────────────────────
 
-    public ItemRuntimeStep Opened(ItemResources resources = AudioAndVideo, bool movingVideo = true) =>
-        Send(new Input.Opened(resources, Duration, movingVideo && (resources & ItemResources.VideoDecoder) != 0));
+    public ItemRuntimeStep Opened(
+        ItemResources resources = AudioAndVideo,
+        bool movingVideo = true,
+        bool canSeek = true
+    ) =>
+        Send(
+            new Input.Opened(
+                resources,
+                Duration,
+                movingVideo && (resources & ItemResources.VideoDecoder) != 0,
+                canSeek
+            )
+        );
 
     public ItemRuntimeStep Ok() => Send(new Input.Performed(ItemActionOutcome.Ok));
 
@@ -131,12 +147,14 @@ internal sealed class ItemRuntimeTranscript(ItemRuntimeState initial)
     public static ItemRuntimeTranscript Playing(
         ItemResources resources = AudioAndVideo,
         bool latenessRecovery = false,
-        bool movingVideo = true
+        bool movingVideo = true,
+        bool canSeek = true,
+        TimeSpan? end = null
     )
     {
         var t = new ItemRuntimeTranscript(ItemRuntimeState.Initial(latenessRecovery: latenessRecovery));
-        t.Initialize();
-        t.Opened(resources, movingVideo);
+        t.Initialize(end: end);
+        t.Opened(resources, movingVideo, canSeek);
         t.WarmUp();
         t.OkUntilIdle();
         t.FirstFrame();

@@ -14,9 +14,6 @@ internal enum StillRunModel
 
     /// <summary>It is, and its frame has landed, so a play goes on over it.</summary>
     Shown,
-
-    /// <summary>It was, and a pause ended it.</summary>
-    Ended,
 }
 
 /// <summary>
@@ -34,6 +31,10 @@ internal enum StillRunModel
 ///   raises no end-of-stream and can advance the run by itself as it goes further back. The next play
 ///   goes on over it once its frame has landed, and raises the end it reached meanwhile. A play before
 ///   that replaces it.
+///   </description></item>
+///   <item><description>
+///   A pause leaves the run as it is, or, when that run has shown no frame, replaces it with a still one.
+///   A runtime that has a still run is paused already.
 ///   </description></item>
 ///   <item><description>
 ///   An end-of-stream comes only from a launched run that has not been stopped, once per run.
@@ -95,9 +96,18 @@ internal sealed record PlaylistItemModel(
     public PlaylistItemModel PlayCutShort() =>
         Still == StillRunModel.Shown ? this with { Still = StillRunModel.None } : this;
 
-    /// <summary>A pause that succeeded. It ends a still run.</summary>
-    public PlaylistItemModel PausedNow() =>
-        this with { Paused = true, Still = Still == StillRunModel.None ? StillRunModel.None : StillRunModel.Ended };
+    /// <summary>A pause that succeeded, and left the run it found.</summary>
+    public PlaylistItemModel PausedNow() => this with { Paused = true };
+
+    /// <summary>
+    /// Whether a pause may find that the run has shown no frame: one that is going, or one a seek cut
+    /// short left without a launch. A run that has ended is left as it is.
+    /// </summary>
+    public bool CanPauseBeforeItsFirstFrame => !Paused && !EndRaised && !Disposed;
+
+    /// <summary>A pause that succeeded before the first frame: a new run, which shows it.</summary>
+    public PlaylistItemModel PausedBeforeItsFirstFrame() =>
+        RunAdvanced() with { Paused = true, Still = StillRunModel.Showing };
 
     /// <summary>A rewind that succeeded: a new run, launched unless paused.</summary>
     public PlaylistItemModel Repositioned() => RunAdvanced().Relaunched();

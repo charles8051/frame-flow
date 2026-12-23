@@ -21,8 +21,10 @@ implementation: decision 5's table names the join's action on a secondary's new 
 > paused seek and answers open question 4. The Play that follows goes on over that run, so a paused seek
 > and its Play still make one timeline, which starts with the frame the seek showed. A Play that finds the
 > run not complete starts another, with another id
-> ([decision 8 of the frame-step record](../feature-specs/frame-step/adr.md)). An id is still minted once
-> per run number, after the previous run's work has ended.
+> ([decision 8 of the frame-step record](../feature-specs/frame-step/adr.md)). A pause that comes before a
+> run has shown a frame ends that run's timeline and starts one for the frame it shows
+> ([decision 7 of that record](../feature-specs/frame-step/adr.md)). No event names it, as none names a
+> seek's (#761). An id is still minted once per run number, after the previous run's work has ended.
 
 > **Amended 2026-10-16.** [Decision 7](#7-every-event-that-starts-a-timeline-names-it) answers open
 > question 5 (#756): the playlist transition and the loop event name the timeline their item presents

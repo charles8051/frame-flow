@@ -282,6 +282,31 @@ public sealed class DemuxSession : IDemuxSession
     }
 
     /// <summary>
+    /// Whether the opened container says it can be sought: its demuxer has not marked it unseekable,
+    /// and its byte stream, where it has one, can be sought by position.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="IMediaSource.IsSeekable"/> says what kind of source was asked for, and is false for
+    /// every URI that is not a file. This reads what was opened. A demuxer that seeks by another route,
+    /// such as a segmented stream whose playlist came over a connection with no byte ranges, can answer
+    /// false here and still seek. A caller that would leave a run it cannot replace errs that way.
+    /// </remarks>
+    // [[frame-step-adr/D9]]
+    internal unsafe bool CanSeek
+    {
+        get
+        {
+            if (_disposed || _formatCtx.IsInvalid)
+                return false;
+
+            var flags = Unsafe.AsRef<AVFormatContext>((void*)_formatCtx.DangerousGetHandle()).ctx_flags;
+            AVIOContext* io = Io;
+            return (flags & FFmpegConstants.FormatContextUnseekable) == 0
+                && (io == null || (io->seekable & FFmpegConstants.IoSeekableNormal) != 0);
+        }
+    }
+
+    /// <summary>
     /// The stream whose keyframe <see cref="SeekAsync"/> lands on, or null when there is none.
     /// </summary>
     private unsafe int? KeyframeStream()

@@ -171,6 +171,80 @@ public sealed class SubstrateSessionStillTests
         Assert.Empty(rig.Log.Violations);
     }
 
+    // ── A pause before the first frame ──────────────────────────────────────
+
+    [Fact]
+    public async Task APauseBeforeTheFirstFrame_WhereTheAudioMastersTheClock_ShowsTheFrameAtThePosition_WhichStays()
+    {
+        var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        await using var rig = await ItemRuntimeRig
+            .Create(MediaShape.AudioAndVideo with { AudioMasters = true }, clockTime: time)
+            .PlayingAsync();
+        await rig.Session.SeekAsync(At3).AsTask().WaitAsync(Bound);
+        rig.Media.HasShownFrame = false;
+
+        // The audio plays over a gap in the video, and on while its sink pauses.
+        time.Advance(TimeSpan.FromSeconds(2));
+        rig.Audio.WhilePausing = () => time.Advance(TimeSpan.FromSeconds(1));
+        await rig.Session.PauseAsync().AsTask().WaitAsync(Bound);
+
+        Assert.Equal(At6, rig.Clock.Position);
+        Assert.True(rig.Clock.IsPaused);
+        Assert.Equal(
+            "BeginRun(Rebuild, floor 6, end none, hold False, still from the target or before)",
+            rig.Log.Of("BeginRun(")[^1]
+        );
+
+        // The play goes on over the still run: no sound is played again.
+        (await rig.Media.StillFrameAsked().WaitAsync(Bound))(StillFrameLanding.Shown(At3));
+        await rig.Session.PauseAsync().AsTask().WaitAsync(Bound); // steps the landing, and changes nothing
+        var runs = rig.Media.Runs;
+        await rig.Session.PlayAsync().AsTask().WaitAsync(Bound);
+        Assert.Equal(runs, rig.Media.Runs);
+        Assert.Equal(1, rig.Log.Count("PlayStillRun"));
+        Assert.Equal(At6, rig.Clock.Position);
+        Assert.Empty(rig.Log.Violations);
+    }
+
+    [Fact]
+    public async Task APauseBeforeTheFirstFrame_WhereTheWallclockMasters_ShowsTheRunsFirstFrame()
+    {
+        var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        await using var rig = await ItemRuntimeRig.Create(clockTime: time).PlayingAsync();
+        await rig.Session.SeekAsync(At3).AsTask().WaitAsync(Bound);
+        rig.Media.HasShownFrame = false;
+
+        time.Advance(TimeSpan.FromMilliseconds(80));
+        await rig.Session.PauseAsync().AsTask().WaitAsync(Bound);
+
+        Assert.Equal(At3, rig.Clock.Position);
+        Assert.Equal(
+            "BeginRun(Rebuild, floor 3, end none, hold False, still from the target or before)",
+            rig.Log.Of("BeginRun(")[^1]
+        );
+        Assert.Empty(rig.Log.Violations);
+    }
+
+    [Fact]
+    public async Task APausesFrameThatCannotBeReached_IsARecoverableError_AndThePauseSucceeds()
+    {
+        await using var rig = await ItemRuntimeRig.Create().PlayingAsync();
+        rig.Media.HasShownFrame = false;
+        var failure = new InvalidOperationException("The graph cannot be built.");
+        rig.Media.FailBeginRun = failure;
+
+        await rig.Session.PauseAsync().AsTask().WaitAsync(Bound);
+
+        Assert.Same(failure, Assert.Single(rig.RecoverableErrors).Inner);
+        Assert.Empty(rig.WorkerFaults);
+        Assert.True(rig.Clock.IsPaused);
+        Assert.Equal("SetGates(Closed)", rig.Log.Of("SetGates(")[^1]);
+
+        await rig.Session.PlayAsync().AsTask().WaitAsync(Bound);
+        Assert.True(rig.Clock.IsRunning);
+        Assert.Empty(rig.Log.Violations);
+    }
+
     [Fact]
     public async Task APausedSeekOverAnAttachedPicture_StartsNoRun()
     {

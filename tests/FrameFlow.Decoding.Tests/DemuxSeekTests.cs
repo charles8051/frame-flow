@@ -1,3 +1,5 @@
+using FrameFlow.Tests.Shared;
+
 namespace FrameFlow.Decoding.Tests;
 
 /// <summary>
@@ -80,6 +82,40 @@ public sealed class DemuxSeekTests : IClassFixture<FfmpegBootstrapFixture>
         Assert.Equal(2, diagnostics.SeeksPerformed);
         Assert.Equal(0, diagnostics.PacketsRead);
         Assert.False(diagnostics.EndOfStreamReached);
+    }
+
+    [RequiresFfmpegAndCorpusTheory]
+    [InlineData(Ts)]
+    [InlineData("test-av-h264-aac.mp4")]
+    public async Task ALocalFile_SaysItCanBeSought_UntilItIsDisposed(string clip)
+    {
+        var session = await OpenAsync(clip);
+        Assert.True(session.CanSeek);
+        await session.DisposeAsync();
+        Assert.False(session.CanSeek);
+    }
+
+    /// <summary>The same server, asked with FFmpeg's option that says it serves no byte ranges.</summary>
+    [RequiresFfmpegTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ANetworkSource_SaysItCanBeSought_OnlyWhereItsServerSendsRanges(bool ranges)
+    {
+        await using var server = StalledHttpSource.StallingAfterTheHeader();
+        var source = server.Source;
+        if (!ranges)
+        {
+            source = source with
+            {
+                DemuxerOptions = new Dictionary<string, string>(source.DemuxerOptions!, StringComparer.Ordinal)
+                {
+                    ["seekable"] = "0",
+                },
+            };
+        }
+
+        await using var session = (DemuxSession)await new DemuxSessionFactory().OpenAsync(source, CancellationToken.None);
+        Assert.Equal(ranges, session.CanSeek);
     }
 
     /// <summary>Each keyframe's time, as its decoded frame reports it and as its packet does.</summary>

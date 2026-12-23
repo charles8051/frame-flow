@@ -49,6 +49,17 @@ internal interface IItemMedia
     bool HasMovingVideo { get; }
 
     /// <summary>
+    /// Whether the opened source says it can be sought. Read once, as the item opens: a run that is
+    /// going is given up for a seek only when it is.
+    /// </summary>
+    bool CanSeek { get; }
+
+    /// <summary>
+    /// Whether the pacer has handed the sink a frame of the run begun last, or is handing it one.
+    /// </summary>
+    bool HasShownFrame { get; }
+
+    /// <summary>
     /// Completes when the video decoder decodes its first frame, once in its life; null without a
     /// video decoder.
     /// </summary>

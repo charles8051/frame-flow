@@ -269,6 +269,33 @@ public sealed partial class ClockSelectVideoSinkTests
         Assert.Equal(0, answers);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARunHasShownAFrame_FromTheSinksCallOn_AndTheNextRunHasNot(bool still)
+    {
+        var clock = new FakeClock();
+        clock.Advance(At7);
+        ClockSelectVideoSink? pacer = null;
+        bool? inTheCall = null;
+        var sink = new RecordingSink { OnPresent = () => inTheCall ??= pacer!.HasShownFrame };
+        await using var created = pacer = new ClockSelectVideoSink(sink, clock, capacity: 4);
+        pacer.BeginRun(still: still);
+        Assert.False(pacer.HasShownFrame);
+
+        await pacer.PresentAsync(new CountedFrame(At7), default);
+        if (still)
+            await Ask(pacer, 1);
+        else
+            await sink.WaitForCountAsync(1);
+        Assert.True(inTheCall);
+        Assert.True(pacer.HasShownFrame);
+
+        pacer.Flush();
+        pacer.BeginRun();
+        Assert.False(pacer.HasShownFrame);
+    }
+
     private static async Task<StillFrameLanding> Ask(ClockSelectVideoSink pacer, long number, TimeSpan? after = null)
     {
         var answered = new TaskCompletionSource<StillFrameLanding>(TaskCreationOptions.RunContinuationsAsynchronously);
