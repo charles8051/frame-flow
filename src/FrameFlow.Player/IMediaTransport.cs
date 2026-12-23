@@ -61,8 +61,9 @@ public interface IMediaTransport : IAsyncDisposable
     Task<Result> PauseAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Seek to the given position in media time. On a paused item with video, the frame at that
-    /// position is shown, and the item stays paused.
+    /// Seek to the given position in media time. On a paused item with moving video, the frame at
+    /// that position is shown, and the item stays paused. An attached picture, such as an album's
+    /// cover, is not moving video.
     /// </summary>
     /// <returns>
     /// A successful <see cref="Result"/>, or one whose
