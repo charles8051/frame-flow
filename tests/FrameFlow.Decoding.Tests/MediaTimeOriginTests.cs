@@ -160,4 +160,16 @@ public sealed class MediaTimeOriginTests
 
         Assert.Equal(position, origin.ToMediaTime(TimeSpan.FromMicroseconds(container)));
     }
+
+    /// <summary>
+    /// A frame's time is a whole number of microseconds, and comes back as the same number. In
+    /// floating point some of them lost one, so on a stream with a microsecond time base a seek to
+    /// a keyframe's own time asked for the packet before it (#544).
+    /// </summary>
+    [Fact]
+    public void ToContainerMicroseconds_IsExact()
+    {
+        for (long microseconds = -2_000; microseconds < 100_000; microseconds++)
+            Assert.Equal(microseconds, MediaTimeOrigin.Zero.ToContainerMicroseconds(TimeSpan.FromMicroseconds(microseconds)));
+    }
 }

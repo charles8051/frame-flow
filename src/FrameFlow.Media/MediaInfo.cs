@@ -59,6 +59,12 @@ public sealed record VideoStreamInfo(
     /// <summary>How far the stream's frames turn clockwise to display upright, from its display matrix.</summary>
     public VideoRotation Rotation { get; init; }
 
+    /// <summary>
+    /// Whether the stream is a picture attached to the file, such as an album's cover, rather than
+    /// video. It holds one frame, which belongs to no time in the file.
+    /// </summary>
+    public bool IsAttachedPicture { get; init; }
+
     /// <summary>The width to show the stream at: <see cref="Width"/> scaled by the pixel shape, then rotated.</summary>
     public int DisplayWidth => DisplaySize.Of(Width, Height, SampleAspectRatio, Rotation).Width;
 

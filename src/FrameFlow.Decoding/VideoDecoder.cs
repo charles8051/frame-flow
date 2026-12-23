@@ -12,6 +12,7 @@ using FrameFlow.Decoding.Internal;
 using FrameFlow.Graph;
 using FrameFlow.Media;
 using FrameFlow.Media.Diagnostics;
+using FrameFlow.Native.Core;
 using FrameFlow.Native.Interop;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -843,9 +844,10 @@ public sealed partial class VideoDecoder : IVideoDecoder, IDecodeCodec<IVideoFra
 
     /// <summary>
     /// Spends the preroll floor on the first frame at or past it (#784), and times the decoder's
-    /// first frame and the run's preroll.
+    /// first frame and the run's preroll. A frame whose time is not known leaves the floor armed:
+    /// nothing says the run's start has been reached.
     /// </summary>
-    private void TrackWarmup(TimeSpan frameTime)
+    private void TrackWarmup(TimeSpan? frameTime)
     {
         if (!_firstFrameReceived)
         {
@@ -860,7 +862,10 @@ public sealed partial class VideoDecoder : IVideoDecoder, IDecodeCodec<IVideoFra
         if (_prerollStartedAt == 0)
             _prerollStartedAt = Stopwatch.GetTimestamp();
 
-        _prerollFloor = PrerollDiscard.After(_prerollFloor, frameTime);
+        if (frameTime is not { } time)
+            return;
+
+        _prerollFloor = PrerollDiscard.After(_prerollFloor, time);
         if (_prerollFloor is null)
             DecoderWarmupMetrics.Record(DecoderWarmupMetrics.Preroll, _prerollStartedAt);
     }
@@ -1136,7 +1141,7 @@ public sealed partial class VideoDecoder : IVideoDecoder, IDecodeCodec<IVideoFra
         var level = PrerollDiscard.For(
             _discardLevel,
             _prerollFloor,
-            pts == FFAvUtil.AvNoPtsValue ? null : ComputePresentationTime(pts),
+            ComputePresentationTime(pts),
             ctx.has_b_frames > 0
         );
         var previous = ctx.skip_frame;
@@ -1405,6 +1410,7 @@ public sealed partial class VideoDecoder : IVideoDecoder, IDecodeCodec<IVideoFra
                 ref AVFrame src = ref Unsafe.AsRef<AVFrame>((void*)framePtr);
                 ref AVFrame dst = ref Unsafe.AsRef<AVFrame>((void*)swPtr);
                 dst.pts = src.pts;
+                dst.best_effort_timestamp = src.best_effort_timestamp;
                 dst.time_base = src.time_base;
                 dst.duration = src.duration;
                 dst.sample_aspect_ratio = src.sample_aspect_ratio;
@@ -1443,7 +1449,7 @@ public sealed partial class VideoDecoder : IVideoDecoder, IDecodeCodec<IVideoFra
         int srcWidth = accessor.Width;
         int srcHeight = accessor.Height;
         int srcFormat = accessor.Format;
-        long pts = accessor.Pts;
+        TimeSpan? presentationTime = accessor.ComputePresentationTime(_timeBaseNum, _timeBaseDen);
         TimeSpan duration = accessor.ComputeDuration(_timeBaseNum, _timeBaseDen);
 
         if (srcWidth <= 0 || srcHeight <= 0)
@@ -1461,13 +1467,11 @@ public sealed partial class VideoDecoder : IVideoDecoder, IDecodeCodec<IVideoFra
         if (_swsCtx is null || _swsCtx.IsInvalid)
             return null;
 
-        TimeSpan presentationTime = ComputePresentationTime(pts);
-
         try
         {
             // Destination: BGRA32, tightly packed. The fill converts straight into the
             // frame's storage; nothing writes to it after Create returns.
-            return CpuVideoFrame.Create(
+            return CpuVideoFrame.CreateDecoded(
                 PixelFormat.Bgra32,
                 srcWidth,
                 srcHeight,
@@ -1554,17 +1558,13 @@ public sealed partial class VideoDecoder : IVideoDecoder, IDecodeCodec<IVideoFra
     }
 
     /// <summary>
-    /// Converts a raw FFmpeg PTS value in stream time base to a <see cref="TimeSpan"/>.
-    /// Returns <see cref="TimeSpan.Zero"/> for <c>AV_NOPTS_VALUE</c>.
+    /// The time of the frame a packet with this PTS decodes to, or null for
+    /// <c>AV_NOPTS_VALUE</c>.
     /// </summary>
-    private TimeSpan ComputePresentationTime(long pts)
-    {
-        if (pts == FFAvUtil.AvNoPtsValue || _timeBaseDen == 0)
-            return TimeSpan.Zero;
-
-        long microseconds = pts * (long)_timeBaseNum * FFAvUtil.AvTimeBase / _timeBaseDen;
-        return TimeSpan.FromMicroseconds(microseconds);
-    }
+    private TimeSpan? ComputePresentationTime(long pts) =>
+        pts == FFAvUtil.AvNoPtsValue || _timeBaseDen == 0
+            ? null
+            : FrameTime.FromTimestamp(pts, _timeBaseNum, _timeBaseDen);
 
     /// <inheritdoc/>
     public ValueTask DisposeAsync()
