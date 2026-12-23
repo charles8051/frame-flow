@@ -111,6 +111,27 @@ internal enum ItemGraphPolicy
     Reuse,
 }
 
+/// <summary>What the pause gates pass, and whether the pacer and the decode pool are timed.</summary>
+/// <remarks>
+/// One value rather than a flag for each, because they are one decision (#127): a pacer that is
+/// timed against a clock that is stopped on purpose presents what it holds, and a watchdog that is
+/// timed while holders keep their frames on purpose reports a deadlock (ADR-0081, decision 5).
+/// </remarks>
+internal enum ItemGates
+{
+    /// <summary>Nothing passes. The pacer's wait cap and the pool's watchdog are suspended.</summary>
+    Closed,
+
+    /// <summary>Video and audio pass. The pacer's wait cap and the pool's watchdog are armed.</summary>
+    Open,
+
+    /// <summary>
+    /// Video passes and audio does not, with the pacer's wait cap and the pool's watchdog suspended
+    /// as they are while <see cref="Closed"/>: the gates of a still run, which nothing starts yet.
+    /// </summary>
+    Still,
+}
+
 /// <summary>Which command an item runtime is carrying out.</summary>
 internal enum ItemCommandKind
 {
@@ -290,8 +311,8 @@ internal sealed record ItemRuntimeState
     /// <summary>Whether a first play has completed.</summary>
     public bool Played { get; init; }
 
-    /// <summary>Whether the gates are open, so frames and audio pass to the sinks. Shut from construction.</summary>
-    public bool GatesOpen { get; init; }
+    /// <summary>What the gates pass to the sinks. <see cref="ItemGates.Closed"/> from construction.</summary>
+    public ItemGates Gates { get; init; }
 
     /// <summary>
     /// Whether the audio sink was last activated rather than deactivated. A call that failed is

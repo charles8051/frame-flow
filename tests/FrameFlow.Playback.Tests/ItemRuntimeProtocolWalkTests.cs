@@ -474,10 +474,10 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
                     Ensure(!m.SettleOwed, "Cancels no run whose settle is owed");
                     m = m with { Live = null, EndRaised = false };
                     break;
-                case Action.CloseGates:
+                case Action.SetGates { Gates: ItemGates.Closed }:
                     m = m with { Gates = false };
                     break;
-                case Action.OpenGates:
+                case Action.SetGates { Gates: ItemGates.Open }:
                     Ensure(
                         m.Live is not null || after.Phase is ItemRuntimePhase.Disposing or ItemRuntimePhase.Disposed,
                         "Opens the gates only over a live run, or to unblock a teardown"
@@ -488,6 +488,9 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
                         Gates = true,
                         Audio = m.Audio == AudioModel.Primed && m.Live is not null ? AudioModel.Playing : m.Audio,
                     };
+                    break;
+                case Action.SetGates { Gates: ItemGates.Still }:
+                    Ensure(false, "Nothing starts a still run yet, so no gates are set for one");
                     break;
                 case Action.FlushPacer:
                     Ensure(m.Working == ItemWork.None, "Flushes the pacer only once no work is pending");
@@ -806,7 +809,7 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
         Ensure(after.AudioActive == (m.Audio != AudioModel.Inactive), "The state knows whether the audio sink is active");
         Ensure(after.Attached == m.Attached, "The state knows whether the runtime is attached");
         Ensure(after.Played == m.Played, "The state knows whether the runtime has played");
-        Ensure(after.GatesOpen == m.Gates, "The state knows whether the gates are open");
+        Ensure(after.Gates == (m.Gates ? ItemGates.Open : ItemGates.Closed), "The state knows whether the gates are open");
         Ensure(after.FirstFrameSeen == m.FirstFrame, "The state knows whether the first frame was decoded");
         Ensure(after.Floor == TimeSpan.Zero || after.Status == ItemRunStatus.Idle, "A run's start is pending only while a run may start");
         Ensure(after.Phase != ItemRuntimePhase.Disposing || after.Command is null, "No command runs while the runtime disposes");

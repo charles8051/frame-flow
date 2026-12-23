@@ -409,7 +409,7 @@ internal static class ItemRuntimeProtocol
             {
                 // A resume whose audio did not resume, behind shut gates, holds its run with the
                 // clocks, which a reposition that failed before it may have left running.
-                if (command.Stage == ItemCommandStage.ResumingAudio && !State.GatesOpen)
+                if (command.Stage == ItemCommandStage.ResumingAudio && State.Gates != ItemGates.Open)
                     Emit(new ItemRuntimeAction.PauseClocks());
                 End(
                     command,
@@ -489,18 +489,18 @@ internal static class ItemRuntimeProtocol
             switch (stage)
             {
                 case ItemCommandStage.PausingAudio:
-                    CloseGates();
+                    SetGates(ItemGates.Closed);
                     Emit(new ItemRuntimeAction.PauseClocks());
                     break;
                 case ItemCommandStage.RepositionPausingAudio:
-                    CloseGates();
+                    SetGates(ItemGates.Closed);
                     if (Holds)
                         Emit(new ItemRuntimeAction.PauseClocks());
                     StopRun();
                     break;
                 case ItemCommandStage.ResumingAudio:
                     Emit(new ItemRuntimeAction.ResumeClocks());
-                    OpenGates();
+                    SetGates(ItemGates.Open);
                     break;
             }
         }
@@ -515,7 +515,7 @@ internal static class ItemRuntimeProtocol
             switch (command.Stage)
             {
                 case ItemCommandStage.RepositionStartingRun:
-                    OpenGates();
+                    SetGates(ItemGates.Open);
                     break;
                 case ItemCommandStage.StartingRun when command.Kind == ItemCommandKind.Play:
                     Emit(new ItemRuntimeAction.PauseClocks());
@@ -571,7 +571,7 @@ internal static class ItemRuntimeProtocol
                 case ItemCommandStage.RepositionStartingRun:
                     // The sink was activated before the run started, and an activated sink plays, so
                     // the gates open over sound whatever the resume below does.
-                    OpenGates();
+                    SetGates(ItemGates.Open);
                     if (State.HasAudio)
                         Await(ItemCommandStage.RepositionResumingAudio, new ItemRuntimeAction.ResumeAudio());
                     else
@@ -701,7 +701,7 @@ internal static class ItemRuntimeProtocol
         private void FinishFirstPlay()
         {
             Emit(new ItemRuntimeAction.StartClocks(Command.ClockPosition));
-            OpenGates();
+            SetGates(ItemGates.Open);
             State = State with { Played = true };
             Finish();
         }
@@ -1003,7 +1003,7 @@ internal static class ItemRuntimeProtocol
             // So an operator blocked at a gate unblocks and sees the cancellation. A detached runtime
             // keeps them shut: what waits there would reach the sinks it shares with the item playing.
             if (State.Attached)
-                OpenGates();
+                SetGates(ItemGates.Open);
 
             StopRun();
             if (State.Pending == ItemWork.None)
@@ -1054,16 +1054,10 @@ internal static class ItemRuntimeProtocol
 
         private void Emit(ItemRuntimeAction action) => _actions.Add(action);
 
-        private void OpenGates()
+        private void SetGates(ItemGates gates)
         {
-            Emit(new ItemRuntimeAction.OpenGates());
-            State = State with { GatesOpen = true };
-        }
-
-        private void CloseGates()
-        {
-            Emit(new ItemRuntimeAction.CloseGates());
-            State = State with { GatesOpen = false };
+            Emit(new ItemRuntimeAction.SetGates(gates));
+            State = State with { Gates = gates };
         }
 
         private void Complete(int command, ItemCommandResult result) =>

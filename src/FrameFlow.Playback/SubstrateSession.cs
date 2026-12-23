@@ -772,11 +772,8 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
             case RuntimeAction.CancelRun cancel:
                 CancelRun(cancel.Run);
                 break;
-            case RuntimeAction.CloseGates:
-                _media?.CloseGates();
-                break;
-            case RuntimeAction.OpenGates:
-                _media?.OpenGates();
+            case RuntimeAction.SetGates set:
+                _media?.SetGates(set.Gates);
                 break;
             case RuntimeAction.FlushPacer:
                 _media?.FlushPacer();

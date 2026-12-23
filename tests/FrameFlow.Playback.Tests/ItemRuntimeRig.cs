@@ -786,11 +786,11 @@ internal sealed class FakeItemMedia : IItemMedia
         }
     }
 
-    public void OpenGates() => _log.Add("OpenGates");
-
-    public void CloseGates()
+    public void SetGates(ItemGates gates)
     {
-        _log.Add("CloseGates");
+        _log.Add($"SetGates({gates})");
+        if (gates != ItemGates.Closed)
+            return;
         Task? hold;
         lock (_gate)
             hold = _closeGatesHold?.Task;

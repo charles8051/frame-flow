@@ -247,11 +247,11 @@ internal abstract record ItemRuntimeAction
     /// <summary>Cancel run <paramref name="Run"/>. Its work goes on until it observes the cancellation.</summary>
     public sealed record CancelRun(int Run) : ItemRuntimeAction;
 
-    /// <summary>Close the pause gates and suspend the pacer's wait cap.</summary>
-    public sealed record CloseGates : ItemRuntimeAction;
-
-    /// <summary>Open the pause gates and arm the pacer's wait cap.</summary>
-    public sealed record OpenGates : ItemRuntimeAction;
+    /// <summary>
+    /// Set the pause gates to <paramref name="Gates"/>, with the pacer's wait cap and the pool's
+    /// watchdog as that value has them.
+    /// </summary>
+    public sealed record SetGates(ItemGates Gates) : ItemRuntimeAction;
 
     /// <summary>Drop the frames the pacer holds from the run before.</summary>
     public sealed record FlushPacer : ItemRuntimeAction;

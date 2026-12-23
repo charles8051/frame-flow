@@ -34,7 +34,7 @@ public sealed class ItemRuntimeProtocolTests
         Assert.Equal(new Action.PauseAudio(), t.Last.Awaited);
 
         t.Ok();
-        Assert.Equal([new Action.CloseGates(), new Action.CancelRun(0)], t.Actions);
+        Assert.Equal([new Action.SetGates(ItemGates.Closed), new Action.CancelRun(0)], t.Actions);
         Assert.Null(t.Last.Awaited); // waits for the run's work
         Assert.Equal(ItemRunStatus.Stopping, t.State.Status);
         Assert.Equal(0, t.State.Run);
@@ -58,7 +58,7 @@ public sealed class ItemRuntimeProtocolTests
         Assert.Equal(new Action.StartRun(1, PumpAndGraph, ItemGraphPolicy.Rebuild, At3, null, HoldForSettle: true), t.Ok().Awaited);
 
         t.Ok();
-        Assert.Equal([new Action.OpenGates()], t.Actions); // over a sink the activation left playing
+        Assert.Equal([new Action.SetGates(ItemGates.Open)], t.Actions); // over a sink the activation left playing
         Assert.Equal(new Action.ResumeAudio(), t.Last.Awaited);
 
         Assert.Equal(new Action.Settle(), t.Ok().Awaited);
@@ -106,7 +106,7 @@ public sealed class ItemRuntimeProtocolTests
                 new Action.StartRun(1, PumpAndGraph, ItemGraphPolicy.Rebuild, At3, null, HoldForSettle: false),
                 new Action.ResumeAudio(),
                 new Action.ResumeClocks(),
-                new Action.OpenGates(),
+                new Action.SetGates(ItemGates.Open),
                 new Action.CompleteCommand(play, ItemCommandResult.Ok),
             ],
             t.Since(mark)
@@ -132,7 +132,7 @@ public sealed class ItemRuntimeProtocolTests
         t.OkUntilIdle();
         Assert.Equal(
             [
-                new Action.CloseGates(),
+                new Action.SetGates(ItemGates.Closed),
                 new Action.PauseClocks(),
                 new Action.CancelRun(0),
                 new Action.FlushPacer(),
@@ -151,7 +151,7 @@ public sealed class ItemRuntimeProtocolTests
             [
                 new Action.StartRun(1, PumpAndGraph, ItemGraphPolicy.Rebuild, At3, null, HoldForSettle: false),
                 new Action.ResumeClocks(),
-                new Action.OpenGates(),
+                new Action.SetGates(ItemGates.Open),
                 new Action.CompleteCommand(play, ItemCommandResult.Ok),
             ],
             t.Since(mark)
@@ -170,7 +170,7 @@ public sealed class ItemRuntimeProtocolTests
         var second = t.Seek(At6);
         Assert.Equal([new Action.CompleteCommand(first, ItemCommandResult.Cancelled)], t.Actions);
         t.Ok();
-        Assert.Equal([new Action.CloseGates()], t.Actions); // the run is stopping already: nothing more to cancel
+        Assert.Equal([new Action.SetGates(ItemGates.Closed)], t.Actions); // the run is stopping already: nothing more to cancel
         Assert.Null(t.Last.Awaited);
 
         t.Ends(ItemWork.Pump);
@@ -271,7 +271,7 @@ public sealed class ItemRuntimeProtocolTests
 
         var rewind = t.Rewind();
         t.Ok(); // the audio sink paused
-        Assert.Equal([new Action.CloseGates(), new Action.CancelRun(0), new Action.FlushPacer()], t.Actions); // its token retires
+        Assert.Equal([new Action.SetGates(ItemGates.Closed), new Action.CancelRun(0), new Action.FlushPacer()], t.Actions); // its token retires
         Assert.Equal(new Action.DeactivateAudio(), t.Last.Awaited);
         Assert.Equal(1, t.State.Run);
 
@@ -284,7 +284,7 @@ public sealed class ItemRuntimeProtocolTests
                 new Action.SeatClocks(TimeSpan.Zero, Shared: true),
                 new Action.ActivateAudio(),
                 new Action.StartRun(1, PumpAndGraph, ItemGraphPolicy.Reuse, TimeSpan.Zero, null, HoldForSettle: true),
-                new Action.OpenGates(),
+                new Action.SetGates(ItemGates.Open),
                 new Action.ResumeAudio(),
                 new Action.Settle(),
                 new Action.CompleteCommand(rewind, ItemCommandResult.Ok),
@@ -304,7 +304,7 @@ public sealed class ItemRuntimeProtocolTests
 
         t.Rewind();
         t.Ok();
-        Assert.Equal([new Action.CloseGates(), new Action.CancelRun(0)], t.Actions);
+        Assert.Equal([new Action.SetGates(ItemGates.Closed), new Action.CancelRun(0)], t.Actions);
         Assert.Null(t.Last.Awaited);
         Assert.Equal(ItemRunStatus.Stopping, t.State.Status);
 
@@ -354,7 +354,7 @@ public sealed class ItemRuntimeProtocolTests
         t.CallerCancels(seek);
 
         t.Dispose();
-        Assert.Equal([new Action.OpenGates()], t.Actions); // the run is cancelled already
+        Assert.Equal([new Action.SetGates(ItemGates.Open)], t.Actions); // the run is cancelled already
         Assert.Equal(ItemRuntimePhase.Disposing, t.State.Phase);
 
         t.Ends(ItemWork.Pump);
@@ -393,7 +393,7 @@ public sealed class ItemRuntimeProtocolTests
         t.FirstFrame();
 
         var seek = t.Seek(At3);
-        Assert.Equal([new Action.CloseGates(), new Action.CancelRun(0)], t.Actions); // nothing played: no audio
+        Assert.Equal([new Action.SetGates(ItemGates.Closed), new Action.CancelRun(0)], t.Actions); // nothing played: no audio
         t.CallerCancels(seek);
         t.Ends(ItemWork.Pump);
         t.Ends(ItemWork.Graph);
@@ -407,7 +407,7 @@ public sealed class ItemRuntimeProtocolTests
 
         Assert.Equal(
             [
-                new Action.CloseGates(),
+                new Action.SetGates(ItemGates.Closed),
                 new Action.FlushPacer(),
                 new Action.SeekDemux(At1),
                 new Action.ResetDecoders(),
@@ -416,7 +416,7 @@ public sealed class ItemRuntimeProtocolTests
                 new Action.ActivateAudio(),
                 new Action.StartRun(1, PumpAndGraph, ItemGraphPolicy.Rebuild, At1, null, HoldForSettle: false),
                 new Action.StartClocks(At1),
-                new Action.OpenGates(),
+                new Action.SetGates(ItemGates.Open),
                 new Action.CompleteCommand(play, ItemCommandResult.Ok),
             ],
             t.Since(mark)
@@ -447,7 +447,7 @@ public sealed class ItemRuntimeProtocolTests
         Assert.Equal(
             [
                 new Action.PauseAudio(),
-                new Action.CloseGates(),
+                new Action.SetGates(ItemGates.Closed),
                 new Action.PauseClocks(),
                 new Action.FlushPacer(),
                 new Action.DeactivateAudio(),
@@ -459,7 +459,7 @@ public sealed class ItemRuntimeProtocolTests
                 new Action.StartRun(1, PumpAndGraph, ItemGraphPolicy.Rebuild, At1, null, HoldForSettle: false),
                 new Action.ResumeAudio(),
                 new Action.ResumeClocks(),
-                new Action.OpenGates(),
+                new Action.SetGates(ItemGates.Open),
                 new Action.CompleteCommand(play, ItemCommandResult.Ok),
             ],
             t.Since(mark)
@@ -490,12 +490,12 @@ public sealed class ItemRuntimeProtocolTests
         );
         Assert.Equal(
             [
-                new Action.OpenGates(),
+                new Action.SetGates(ItemGates.Open),
                 new Action.ResumeAudio(),
                 new Action.Settle(),
                 new Action.ResumeAudio(),
                 new Action.ResumeClocks(),
-                new Action.OpenGates(),
+                new Action.SetGates(ItemGates.Open),
                 new Action.CompleteCommand(play, ItemCommandResult.Ok),
             ],
             actions.SkipWhile(a => a is not Action.StartRun).Skip(1)
@@ -663,7 +663,7 @@ public sealed class ItemRuntimeProtocolTests
         t.Ok();
         Assert.Equal(
             [
-                new Action.CloseGates(),
+                new Action.SetGates(ItemGates.Closed),
                 new Action.PauseClocks(),
                 new Action.CompleteCommand(pause, ItemCommandResult.Ok),
                 new Action.CancelRun(0),
@@ -754,7 +754,7 @@ public sealed class ItemRuntimeProtocolTests
 
         t.Ok();
         Assert.Equal(
-            [new Action.StartClocks(TimeSpan.Zero), new Action.OpenGates(), new Action.CompleteCommand(play, ItemCommandResult.Ok)],
+            [new Action.StartClocks(TimeSpan.Zero), new Action.SetGates(ItemGates.Open), new Action.CompleteCommand(play, ItemCommandResult.Ok)],
             t.Actions
         );
         Assert.Equal(ItemRunStatus.Running, t.State.Status);
@@ -762,7 +762,7 @@ public sealed class ItemRuntimeProtocolTests
 
         // A seek finds nothing to wait for.
         t.Seek(At3);
-        Assert.Equal([new Action.CloseGates(), new Action.CancelRun(0)], t.Actions); // no pacer to flush
+        Assert.Equal([new Action.SetGates(ItemGates.Closed), new Action.CancelRun(0)], t.Actions); // no pacer to flush
         Assert.Equal(new Action.SeekDemux(At3), t.Last.Awaited);
         Assert.Single(t.All.OfType<Action.RaiseEndOfStream>());
     }
@@ -840,7 +840,7 @@ public sealed class ItemRuntimeProtocolTests
 
         // The run started to play on, over the sink the relaunch activated: the gates open over it.
         Assert.Equal(
-            [new Action.OpenGates(), new Action.ReleaseSettle(), new Action.CompleteCommand(seek, ItemCommandResult.Cancelled)],
+            [new Action.SetGates(ItemGates.Open), new Action.ReleaseSettle(), new Action.CompleteCommand(seek, ItemCommandResult.Cancelled)],
             t.Actions
         );
         Assert.Equal(ItemRunStatus.Running, t.State.Status);
@@ -944,7 +944,7 @@ public sealed class ItemRuntimeProtocolTests
                 new Action.SeatBaseline(TimeSpan.Zero),
                 new Action.ActivateAudio(),
                 new Action.StartClocks(TimeSpan.Zero),
-                new Action.OpenGates(),
+                new Action.SetGates(ItemGates.Open),
                 new Action.CompleteCommand(play, ItemCommandResult.Ok),
             ],
             t.Since(mark)
@@ -981,7 +981,7 @@ public sealed class ItemRuntimeProtocolTests
         var open = t.Initialize(start, TimeSpan.FromSeconds(5));
         t.Opened();
 
-        Assert.Equal([new Action.CloseGates(), new Action.FlushPacer()], t.Actions);
+        Assert.Equal([new Action.SetGates(ItemGates.Closed), new Action.FlushPacer()], t.Actions);
         Assert.Equal(new Action.SeekDemux(start), t.Last.Awaited);
         t.Ok();
         Assert.Equal(
@@ -1027,7 +1027,7 @@ public sealed class ItemRuntimeProtocolTests
         t.Dispose();
         Assert.Equal(
             [
-                new Action.OpenGates(),
+                new Action.SetGates(ItemGates.Open),
                 new Action.StopClock(),
                 new Action.ReleaseShared(),
                 new Action.Free(ItemResources.Clock),
@@ -1073,7 +1073,7 @@ public sealed class ItemRuntimeProtocolTests
         t.Ends(ItemWork.Pump);
         t.Ends(ItemWork.Graph);
 
-        Assert.DoesNotContain(t.Actions, a => a is Action.OpenGates or Action.DeactivateAudio or Action.StopClock);
+        Assert.DoesNotContain(t.Actions, a => a is Action.SetGates { Gates: ItemGates.Open } or Action.DeactivateAudio or Action.StopClock);
         Assert.IsType<Action.CompleteDispose>(t.Actions[^1]);
     }
 
@@ -1120,7 +1120,7 @@ public sealed class ItemRuntimeProtocolTests
             [new Action.PauseClocks(), new Action.CompleteCommand(play, ItemCommandResult.Failed(Boom))],
             t.Actions
         );
-        Assert.False(t.State.GatesOpen);
+        Assert.Equal(ItemGates.Closed, t.State.Gates);
     }
 
     [Fact]
@@ -1137,7 +1137,7 @@ public sealed class ItemRuntimeProtocolTests
             t.Ok();
         var relaunch = t.All.SkipWhile(a => a is not Action.SeekDemux).ToList();
         Assert.True(
-            relaunch.FindIndex(a => a is Action.ActivateAudio) < relaunch.FindIndex(a => a is Action.OpenGates),
+            relaunch.FindIndex(a => a is Action.ActivateAudio) < relaunch.FindIndex(a => a is Action.SetGates { Gates: ItemGates.Open }),
             "The gates opened before the sink was activated."
         );
 
@@ -1165,7 +1165,7 @@ public sealed class ItemRuntimeProtocolTests
         Assert.Equal(
             [
                 new Action.ResumeClocks(),
-                new Action.OpenGates(),
+                new Action.SetGates(ItemGates.Open),
                 new Action.CompleteCommand(play, ItemCommandResult.Cancelled),
             ],
             t.Actions
@@ -1197,7 +1197,7 @@ public sealed class ItemRuntimeProtocolTests
 
         Assert.Equal(
             [
-                new Action.CloseGates(),
+                new Action.SetGates(ItemGates.Closed),
                 new Action.CancelRun(0),
                 new Action.CompleteCommand(seek, ItemCommandResult.Cancelled),
             ],
@@ -1237,7 +1237,7 @@ public sealed class ItemRuntimeProtocolTests
             t.Actions
         );
         Assert.Equal(ItemRunStatus.Running, t.State.Status);
-        Assert.False(t.State.GatesOpen);
+        Assert.Equal(ItemGates.Closed, t.State.Gates);
     }
 
     [Fact]
@@ -1251,7 +1251,7 @@ public sealed class ItemRuntimeProtocolTests
 
         Assert.Equal(
             [
-                new Action.CloseGates(),
+                new Action.SetGates(ItemGates.Closed),
                 new Action.PauseClocks(),
                 new Action.CompleteCommand(pause, ItemCommandResult.Cancelled),
             ],
@@ -1350,10 +1350,10 @@ public sealed class ItemRuntimeProtocolTests
         t.Ok(); // the audio pause ends, and the gates and the stop follow it
         Assert.Equal(
             [
-                new Action.CloseGates(),
+                new Action.SetGates(ItemGates.Closed),
                 new Action.CancelRun(0),
                 new Action.CompleteCommand(seek, ItemCommandResult.Cancelled),
-                new Action.OpenGates(),
+                new Action.SetGates(ItemGates.Open),
             ],
             t.Actions
         );

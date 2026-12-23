@@ -1,0 +1,145 @@
+// Copyright 2026 Charles Lee
+// SPDX-License-Identifier: PolyForm-Small-Business-1.0.0
+
+using FrameFlow.Playback.Core;
+using Microsoft.Extensions.Time.Testing;
+
+namespace FrameFlow.Playback.Tests;
+
+/// <summary>
+/// <see cref="MediaGates"/>: each <see cref="ItemGates"/> moves the two gates, the pacer's pause and
+/// the pool's watchdog together (#127, ADR-0081 decision 5).
+/// </summary>
+public sealed class MediaGatesTests
+{
+    private static readonly ItemGates[] All = Enum.GetValues<ItemGates>();
+
+    [Fact]
+    public async Task EachState_SetsAllFourParts_WhateverCameBefore()
+    {
+        foreach (var from in All)
+        {
+            foreach (var to in All)
+            {
+                await using var rig = new Rig();
+
+                rig.Gates.Set(from, rig.Pacer);
+                Assert.Equal((from, Expected(from)), (from, await rig.ReadAsync()));
+
+                rig.Gates.Set(to, rig.Pacer);
+                Assert.Equal((from, to, Expected(to)), (from, to, await rig.ReadAsync()));
+            }
+        }
+    }
+
+    [Fact]
+    public async Task APacerBornBehindTheFirstGates_IsPaused()
+    {
+        await using var rig = new Rig();
+
+        rig.Gates.Seat(rig.Pacer);
+
+        Assert.False(rig.Gates.Video.IsOpen);
+        Assert.False(rig.Gates.Audio.IsOpen);
+        Assert.True(await rig.PacerIsPausedAsync());
+    }
+
+    [Fact]
+    public async Task APacerSeatedOnTheGates_IsPausedUnlessTheyAreOpen()
+    {
+        foreach (var gates in All)
+        {
+            await using var rig = new Rig();
+            rig.Gates.Set(gates, pacer: null);
+
+            rig.Gates.Seat(rig.Pacer);
+
+            Assert.Equal((gates, gates != ItemGates.Open), (gates, await rig.PacerIsPausedAsync()));
+        }
+    }
+
+    private static Parts Expected(ItemGates gates) =>
+        gates switch
+        {
+            ItemGates.Closed => new(Video: false, Audio: false, PacerPaused: true, WatchdogSuspended: true),
+            ItemGates.Open => new(Video: true, Audio: true, PacerPaused: false, WatchdogSuspended: false),
+            ItemGates.Still => new(Video: true, Audio: false, PacerPaused: true, WatchdogSuspended: true),
+            _ => throw new ArgumentOutOfRangeException(nameof(gates)),
+        };
+
+    private readonly record struct Parts(bool Video, bool Audio, bool PacerPaused, bool? WatchdogSuspended);
+
+    private sealed class Rig : IAsyncDisposable
+    {
+        private readonly CountingSink _sink = new();
+        private bool? _watchdogSuspended;
+
+        public Rig()
+        {
+            Gates = new MediaGates(suspended => _watchdogSuspended = suspended);
+            Pacer = new ClockSelectVideoSink(_sink, new StoppedClock(), timeProvider: new FakeTimeProvider());
+        }
+
+        public MediaGates Gates { get; }
+
+        public ClockSelectVideoSink Pacer { get; }
+
+        public async Task<Parts> ReadAsync() =>
+            new(Gates.Video.IsOpen, Gates.Audio.IsOpen, await PacerIsPausedAsync(), _watchdogSuspended);
+
+        /// <summary>
+        /// Whether the pacer is paused, read from whether it times its wait on an empty ring. It
+        /// decides that as it parks, so a frame that is due goes through first: the park after that
+        /// frame reaches the sink is one the pacer took with the gates as they are now.
+        /// </summary>
+        public async Task<bool> PacerIsPausedAsync()
+        {
+            var presented = _sink.NextPresent();
+            await Pacer.PresentAsync(new CountedFrame(), CancellationToken.None);
+            await presented;
+            await Pacer.ParkedGenerationAsync();
+            return Pacer.StarvationWait is null;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await Pacer.DisposeAsync();
+            await _sink.DisposeAsync();
+        }
+    }
+
+    private sealed class CountingSink : IVideoSink
+    {
+        private TaskCompletionSource _next = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>Completes with the next frame presented. Taken before that frame is offered.</summary>
+        public Task NextPresent()
+        {
+            var next = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Volatile.Write(ref _next, next);
+            return next.Task;
+        }
+
+        public ValueTask PresentAsync(IVideoFrame frame, CancellationToken ct)
+        {
+            frame.Dispose();
+            Volatile.Read(ref _next).TrySetResult();
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask OnFormatChangedAsync(VideoFormatInfo format, CancellationToken ct) => ValueTask.CompletedTask;
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    /// <summary>A clock that stands at zero, where the frames offered here are due.</summary>
+    private sealed class StoppedClock : IClockSource
+    {
+        public TimeSpan Latest => TimeSpan.Zero;
+
+        public ValueTask WaitUntilAsync(TimeSpan target, CancellationToken cancellationToken = default) =>
+            target <= TimeSpan.Zero
+                ? ValueTask.CompletedTask
+                : new(Task.Delay(Timeout.InfiniteTimeSpan, TimeProvider.System, cancellationToken));
+    }
+}

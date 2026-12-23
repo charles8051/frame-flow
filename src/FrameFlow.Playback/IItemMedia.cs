@@ -61,11 +61,11 @@ internal interface IItemMedia
     /// </summary>
     void OpenPacer(IClockSource master);
 
-    /// <summary>Opens the pause gates and arms the pacer's wait cap.</summary>
-    void OpenGates();
-
-    /// <summary>Closes the pause gates and suspends the pacer's wait cap.</summary>
-    void CloseGates();
+    /// <summary>
+    /// Sets the pause gates, and with them the pacer's wait cap and the decode pool's watchdog, to
+    /// <paramref name="gates"/>.
+    /// </summary>
+    void SetGates(ItemGates gates);
 
     /// <summary>Drops the frames the pacer holds from the run before.</summary>
     void FlushPacer();

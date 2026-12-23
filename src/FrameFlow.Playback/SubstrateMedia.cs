@@ -134,9 +134,7 @@ internal sealed class SubstrateMedia : IItemMedia
     private readonly IReadOnlyList<ISeekResettable> _seekResettables;
 
     // ── Gates inserted into the graph for pause control. ──────────
-    // Gates start CLOSED so frames don't drain before the first play opens them.
-    private readonly PausableGate<IVideoFrame> _videoGate = new(initiallyOpen: false);
-    private readonly PausableGate<PcmAudioBuffer> _audioGate = new(initiallyOpen: false);
+    private readonly MediaGates _gates;
 
     // The graph topology BeginRun built. A graph instance is re-runnable: RunAsync re-wires fresh
     // edge channels and re-pumps every node each call, and the decoder source adapters re-create a
@@ -170,6 +168,11 @@ internal sealed class SubstrateMedia : IItemMedia
         _audioDecoder = audioDecoder;
         _pipeline = pipeline;
         _duration = demux.MediaInfo?.Duration ?? TimeSpan.Zero;
+        _gates = new MediaGates(suspended =>
+        {
+            if (_videoDecoder is { } decoder)
+                decoder.PoolWatchdogSuspended = suspended;
+        });
 
         // ADR-0056: register every pre-seek-stateful participant once, here, next to where they're
         // constructed. Order matches the historical seek discipline (decoders before the
@@ -462,42 +465,12 @@ internal sealed class SubstrateMedia : IItemMedia
             onFaulted: _settings.OnPacerFaulted
         );
 
-        // Seat the cap on the gate state this pacer is born into — a runtime prepared while
-        // paused (a playlist advance mid-pause) must not arm the cap against a stopped clock.
-        // OpenGates/CloseGates keep the pair in step from here on (#127).
-        if (!_videoGate.IsOpen)
-            pacer.Pause();
+        _gates.Seat(pacer);
         _pacer = pacer;
     }
 
     /// <inheritdoc/>
-    /// <remarks>
-    /// The gates and the pacer's cap are one decision, so they move together here. The pacer
-    /// knows only the clock, and a clock that is stopped because the gates are shut looks exactly
-    /// like a stalled one — which is how a pause came to force-present the ring a frame at a time
-    /// (#127).
-    /// </remarks>
-    public void OpenGates()
-    {
-        if (_videoDecoder is { } decoder)
-            decoder.PoolWatchdogSuspended = false;
-        _pacer?.Resume();
-        _videoGate.Open();
-        _audioGate.Open();
-    }
-
-    /// <inheritdoc/>
-    public void CloseGates()
-    {
-        _videoGate.Close();
-        _audioGate.Close();
-        _pacer?.Pause();
-
-        // Holders stop releasing while the gates are shut, so a decoder parked at its pool
-        // budget is waiting on purpose (ADR-0081 decision 5).
-        if (_videoDecoder is { } decoder)
-            decoder.PoolWatchdogSuspended = true;
-    }
+    public void SetGates(ItemGates gates) => _gates.Set(gates, _pacer);
 
     /// <inheritdoc/>
     /// <remarks>
@@ -881,7 +854,7 @@ internal sealed class SubstrateMedia : IItemMedia
                     FromRunFloor(_videoDecoder!.AsSourceNode("video-source"), AdmitVideo),
                     static frame => frame.Pts
                 ),
-                _videoGate.AsOperator("video-gate"),
+                _gates.Video.AsOperator("video-gate"),
                 _settings.VideoConfigurator,
                 (_pacer ?? (IVideoSink)_settings.VideoSink!).AsSinkNode("video-sink")
             );
@@ -898,7 +871,7 @@ internal sealed class SubstrateMedia : IItemMedia
                         static buffer => buffer.PresentationTime
                     )
                 )
-                .Then(_audioGate.AsOperator("audio-gate"));
+                .Then(_gates.Audio.AsOperator("audio-gate"));
             if (_settings.AudioConfigurator is not null)
                 chain = _settings.AudioConfigurator(chain);
             chain.To(_settings.AudioSink!.AsSinkNode("audio-sink"));
