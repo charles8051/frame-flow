@@ -129,7 +129,7 @@ public sealed class StillFrameSourceTests
                             break;
                         passed.Add(frame);
                     }
-                    source.CleanUpAsync().GetAwaiter().GetResult();
+                    source.CleanUpAsync().AsTask().GetAwaiter().GetResult();
 
                     var order = passed.Select(p => source.Frames.IndexOf((CountedFrame)p)).ToArray();
                     return order.SequenceEqual(order.Order())
