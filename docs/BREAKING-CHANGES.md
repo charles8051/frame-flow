@@ -37,7 +37,8 @@ Play.
 sink or when it is known that none will be. Its `FrameLanding` says which.
 
 **Who hits this.** A test double or a wrapper that implements `IMediaTransport`, `IMediaPlayer` or
-`IPlaybackController`.
+`IPlaybackController`. `FrameFlowSeekBar` calls it for each target of a drag, and `SeekAsync` for a click,
+a key and where a drag ends, so a double that counts seeks sees both.
 
 **What to write instead.** A wrapper passes the call on. A double that shows nothing answers that:
 
@@ -51,6 +52,8 @@ public Task<Result<FrameLanding>> SeekToFrameAsync(TimeSpan position, Cancellati
 - **A pause of a paused player no longer cancels a seek under way.** The pause is refused with
   `ErrorCategory.InvalidOperation`, as before. It used to cancel the seek first, so the position could stay
   where it was.
+- **`FrameFlowSeekBar` keeps the thumb under the pointer during a drag.** Its refresh moved the thumb to the
+  player's position while the pointer held it.
 
 ## `v0.19.0` — since `v0.18.0`
 

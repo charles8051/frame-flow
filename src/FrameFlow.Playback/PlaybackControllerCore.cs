@@ -769,11 +769,10 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
     {
         try
         {
-            await (
-                frameRequest is { } number
-                    ? session.SeekToFrameAsync(position, number, ct)
-                    : session.SeekAsync(position, ct)
-            ).ConfigureAwait(false);
+            if (frameRequest is { } number)
+                await session.SeekToFrameAsync(position, number, ct).ConfigureAwait(false);
+            else
+                await session.SeekAsync(position, ct).ConfigureAwait(false);
             await PostSeekOutcomeAsync(new SeekOutcomeCommand(operationId)).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)

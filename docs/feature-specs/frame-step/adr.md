@@ -265,8 +265,7 @@ the last picture.
 ## Decision 6: each request has one landing, which the item runtime decides
 
 **Date:** 2026-12-23
-**Status:** Accepted. Implemented (2026-12-23), apart from the seek bar. `Busy` comes with the step
-(decision 9).
+**Status:** Accepted. Implemented (2026-12-23). `Busy` comes with the step (decision 9).
 
 ### Context
 
@@ -314,6 +313,12 @@ As implemented:
 - **A pause of a paused player no longer cancels a seek under way.** The controller cancels an active seek for a
   pause, so that the pause need not wait for it. It did so for a pause it then refused as well, and the frame
   never came.
+- **The end of a drag does not wait for its cancelled wait to end.** The dispatcher sends the last target at
+  once and ignores how the abandoned seek ends, so a transport that is slow to cancel holds nothing. The last
+  target is sent also when its frame has landed: while playing, the position has moved on since.
+- **The seek bar takes the press on its track and on its thumb from the slider's own parts,** which handle it.
+  It did not see either before, so a drag could not be told from a click, and the refresh moved the thumb
+  while the pointer held it.
 
 ### Consequences
 

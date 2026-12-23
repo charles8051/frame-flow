@@ -5,7 +5,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
-using Avalonia.Threading;
+using Avalonia.Interactivity;
 using FrameFlow.Media;
 using FrameFlow.Player;
 
@@ -32,7 +32,7 @@ namespace FrameFlow.Avalonia;
 /// <see cref="RangeBase.Value"/> updates from a user dragging the thumb,
 /// the control suppresses seeks during its own writes
 /// (<see cref="_suppressUserSeek"/>) and skips the refresh tick while
-/// the user is interacting (<see cref="_userIsInteracting"/>) — the user
+/// the pointer is down on it (<see cref="_pointer"/>) — the user
 /// always wins.
 /// </para>
 /// <para>
@@ -45,10 +45,12 @@ namespace FrameFlow.Avalonia;
 /// <see cref="ScrubSeekDispatcher"/>, which keeps at most <b>one seek in
 /// flight</b> and coalesces: while a seek runs, newer drag targets
 /// overwrite a single pending slot, and only the latest is issued when
-/// the current one finishes. This self-paces to the engine's real seek
-/// throughput and guarantees the final target (including the one latched
-/// at pointer-release) is the one that lands — so release always commits
-/// the exact drop position. While a scrub seek is resolving the thumb is
+/// the current one finishes. A drag's targets are sent with
+/// <see cref="IMediaTransport.SeekToFrameAsync"/>, so the current one
+/// finishes when its frame has been shown, and the picture follows the drag at
+/// the rate the engine can find frames. The release stops waiting and sends the drop
+/// position with <see cref="IMediaTransport.SeekAsync"/>, as a click and a key
+/// send theirs. While a scrub seek is resolving the thumb is
 /// held at the dispatcher's last-requested target rather than the
 /// engine's not-yet-updated position, so it never snaps back then
 /// forward.
@@ -103,7 +105,7 @@ public sealed class FrameFlowSeekBar : Slider
     }
 
     private bool _suppressUserSeek;
-    private bool _userIsInteracting;
+    private PointerPhase _pointer;
     private TimeSpan _lastKnownDuration = TimeSpan.Zero;
 
     // Follows the bound transport while the bar is bound to it, and runs the refresh tick while
@@ -153,6 +155,14 @@ public sealed class FrameFlowSeekBar : Slider
         MinHeight = 40;
         HorizontalAlignment = global::Avalonia.Layout.HorizontalAlignment.Stretch;
         VerticalAlignment = global::Avalonia.Layout.VerticalAlignment.Center;
+
+        // Handled events too: the slider's own parts handle a press on the track and on the thumb, so an
+        // override of OnPointerPressed sees neither.
+        AddHandler(PointerPressedEvent, OnPressing, RoutingStrategies.Tunnel, handledEventsToo: true);
+        AddHandler(PointerPressedEvent, OnPressed, RoutingStrategies.Bubble, handledEventsToo: true);
+        AddHandler(PointerReleasedEvent, OnLetGo, RoutingStrategies.Bubble, handledEventsToo: true);
+        // A drag that ends with no release, as when something else takes the pointer.
+        AddHandler(PointerCaptureLostEvent, OnLetGo, RoutingStrategies.Direct, handledEventsToo: true);
     }
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
@@ -176,18 +186,26 @@ public sealed class FrameFlowSeekBar : Slider
             OnValueChangedHandler(change.GetNewValue<double>());
     }
 
-    protected override void OnPointerPressed(PointerPressedEventArgs e)
+    private enum PointerPhase
     {
-        _userIsInteracting = true;
-        base.OnPointerPressed(e);
+        Up,
+
+        /// <summary>The press is on its way to the slider's parts, which move the thumb to a click.</summary>
+        Pressing,
+
+        /// <summary>The press is over, so what moves the thumb now is a drag.</summary>
+        Down,
     }
 
-    protected override void OnPointerReleased(PointerReleasedEventArgs e)
+    private void OnPressing(object? sender, PointerPressedEventArgs e) => _pointer = PointerPhase.Pressing;
+
+    private void OnPressed(object? sender, PointerPressedEventArgs e) => _pointer = PointerPhase.Down;
+
+    // A release raises both the release and the loss of the capture. The second finds no drag to end.
+    private void OnLetGo(object? sender, RoutedEventArgs e)
     {
-        base.OnPointerReleased(e);
-        // Defer flipping the flag back so any final ValueChanged from
-        // the click-to-seek lands as user-initiated, not programmatic.
-        Dispatcher.UIThread.Post(() => _userIsInteracting = false, DispatcherPriority.Background);
+        _pointer = PointerPhase.Up;
+        _scrub?.EndDrag();
     }
 
     private void OnValueChangedHandler(double newValue)
@@ -196,7 +214,11 @@ public sealed class FrameFlowSeekBar : Slider
         if (_suppressUserSeek)
             return;
         // No bound transport, or out of the tree after leaving it → no dispatcher → no seek target.
-        _scrub?.Request(TimeSpan.FromSeconds(newValue));
+        var target = TimeSpan.FromSeconds(newValue);
+        if (_pointer == PointerPhase.Down)
+            _scrub?.Drag(target); // [[frame-step-adr/D6]]
+        else
+            _scrub?.Request(target);
     }
 
     private void OnTransportChanged(IMediaTransport? transport)
@@ -252,28 +274,47 @@ public sealed class FrameFlowSeekBar : Slider
     private void FollowTransport(IMediaTransport transport, TransportFollower.Follow follow)
     {
         _seekRefusalReported = false;
-        _scrub = new ScrubSeekDispatcher(async t =>
-        {
-            if (!follow.IsCurrent)
-                return;
-
-            var result = await transport.SeekAsync(t).ConfigureAwait(true);
-            if (!follow.IsCurrent)
-                return;
-
-            if (result.IsSuccess)
+        _scrub = new ScrubSeekDispatcher(
+            async t =>
             {
-                _seekRefusalReported = false;
-                return;
-            }
+                if (!follow.IsCurrent)
+                    return;
 
-            if (_seekRefusalReported)
-                return;
-            _seekRefusalReported = true;
-            SeekRefusalsReported++;
-            TransportCommand.Report(this, nameof(IMediaTransport.SeekAsync), result);
-        });
+                var result = await transport.SeekAsync(t).ConfigureAwait(true);
+                ReportSeek(follow, nameof(IMediaTransport.SeekAsync), result);
+            },
+            async (t, stopWaiting) =>
+            {
+                if (!follow.IsCurrent)
+                    return;
+
+                var landing = await transport.SeekToFrameAsync(t, stopWaiting).ConfigureAwait(true);
+                ReportSeek(
+                    follow,
+                    nameof(IMediaTransport.SeekToFrameAsync),
+                    landing.IsSuccess ? Result.Ok() : Result.Fail(landing.Error)
+                );
+            }
+        );
         follow.OnEnd(() => _scrub = null);
+    }
+
+    private void ReportSeek(TransportFollower.Follow follow, string operation, Result result)
+    {
+        if (!follow.IsCurrent)
+            return;
+
+        if (result.IsSuccess)
+        {
+            _seekRefusalReported = false;
+            return;
+        }
+
+        if (_seekRefusalReported)
+            return;
+        _seekRefusalReported = true;
+        SeekRefusalsReported++;
+        TransportCommand.Report(this, operation, result);
     }
 
     /// <summary>
@@ -281,14 +322,15 @@ public sealed class FrameFlowSeekBar : Slider
     /// with the media duration and glide <see cref="RangeBase.Value"/> to
     /// the live position. Skipped entirely while the user owns the thumb.
     /// </summary>
-    private void RefreshFromTransport()
+    /// <remarks>Internal so that a test can be the tick.</remarks>
+    internal void RefreshFromTransport()
     {
         var transport = Transport;
         if (transport is null)
             return;
         // Skip programmatic updates while the user is mid-drag — would
         // fight the user's input.
-        if (_userIsInteracting)
+        if (_pointer != PointerPhase.Up)
             return;
 
         var duration = transport.Duration;
