@@ -5,7 +5,8 @@ type: feature-spec
 
 # Frame step: a paused player shows the frame it is on
 
-**Status:** Proposed. Nothing is built. Living document, rewritten as the feature changes.
+**Status:** Accepted. A paused seek shows its frame. The rest of phase 1, and phases 2 and 3, are not
+built: [Phases](#phases) lists what is missing. Living document, rewritten as the feature changes.
 
 **Date:** 2026-12-23.
 
@@ -25,16 +26,16 @@ can then scrub a paused video, and an application can step through it.
 
 ## Where it falls short today
 
-- **A paused seek shows nothing.** `ItemRuntimeProtocol` repositions the item and starts no run until
-  Play. The sink keeps the frame from before the seek.
+A paused seek shows the frame at its target, also past the last frame. What is left:
+
 - **A caller cannot tell when a seek has landed.** `IMediaTransport.SeekAsync` completes when the
   seek is accepted. `ScrubSeekDispatcher` awaits it to keep one seek in flight, so it sends the next
   target at once, and each seek cancels the one before it. While a drag goes on, a seek whose walk
   from the keyframe is longer than the time to the next pointer event may show no frame.
 - **There is no step.** `IMediaTransport` has play, pause and seek (#544).
-- **A seek lands on the frame after the one asked for.** The run's floor admits the first frame at or
-  after the target. The frame on screen at time T is the last one at or before T.
-- **A seek past the last frame's time shows nothing**, because no frame reaches the floor.
+- **A playing seek starts on the frame after the one asked for.** The run's floor admits the first frame
+  at or after the target. This stays (decision 3).
+- **A pause before a playing seek's first frame shows nothing.** The old picture stays until Play.
 - **Nothing identifies the previous frame.** The only rate is `VideoStreamInfo.FrameRate`, one number
   for the stream. Subtracting its interval is wrong for a variable frame rate.
 
@@ -158,7 +159,8 @@ if (step is { IsSuccess: true, Value.Outcome: FrameLandingOutcome.Shown })
 - **Later forward steps** cost a hand-off when the next frame is buffered, and one frame's decode
   otherwise.
 - **Play after a paused seek** resumes with no seek once the frame has landed. It costs a walk on an
-  item that has not played before, and when audio had to be dropped (decision 8).
+  item that has not played before, and when audio had to be dropped (decision 8). Until decision 8 is
+  built it always costs one.
 - **Play after a step** costs a walk on an item with audio.
 - **A stream whose first decodable frame is late**, such as one that refreshes without keyframes, is
   walked again from further back, with the distance doubled each time (decision 3).
@@ -169,6 +171,13 @@ if (step is { IsSuccess: true, Value.Outcome: FrameLandingOutcome.Shown })
 
 1. **A paused seek shows its frame.** The still run, its selection and delivery, the landing inside
    the runtime, a pause before the first frame, and Play from a still run (decisions 1 to 8).
+   Built: decisions 1, 3, 4 and 5 for a paused seek, and decision 6 inside the runtime. Not built yet:
+   - **Dropping the audio when it blocks the picture** (decision 2). A paused seek whose next video
+     frame lies past what the audio queue holds shows nothing until a newer command. Sparse video and
+     audio muxed far ahead are the cases.
+   - **A pause before the first frame** (decision 7). It behaves as it did.
+   - **An immediate Play from a still run** (decision 8). Every Play after a paused seek repositions
+     at the position clock and decodes from the keyframe again.
 2. **Waiting for it.** `SeekToFrameAsync`, and the seek bar's drag (decision 6).
 3. **Stepping**, in both directions and from `Ended` (decision 9). Fix #680 first.
 

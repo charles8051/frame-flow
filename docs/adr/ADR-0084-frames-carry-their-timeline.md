@@ -15,6 +15,13 @@ ids identify a timeline but carry no order, and order comes from presentation. A
 implementation: decision 5's table names the join's action on a secondary's new timeline.
 [Revision history](#revision-history) lists what changed.
 
+> **Amended 2026-12-23.** A paused seek on an item with moving video no longer waits for Play to start
+> a run. It starts one that shows the frame at the target, and that frame carries the run's id
+> ([decision 1 of the frame-step record](../feature-specs/frame-step/adr.md)). It amends decision 2's
+> paused seek and answers open question 4. The Play that follows starts a run of its own, with another
+> id, so a paused seek and its Play make two timelines where they made one. An id is still minted once
+> per run number, after the previous run's work has ended.
+
 > **Amended 2026-10-16.** [Decision 7](#7-every-event-that-starts-a-timeline-names-it) answers open
 > question 5 (#756): the playlist transition and the loop event name the timeline their item presents
 > under, and a run's id is now given when the run takes its number rather than when it starts.
@@ -525,7 +532,9 @@ are decoded, and stamped, before promotion, and a frame is immutable once publis
    should drop an older-timeline frame from the slot.
 4. **A preview on a paused seek.** If any path presents the destination frame before Play, that
    frame must come from a run that minted the new id. The code read for this record found no such
-   path.
+   path. **Answered 2026-12-23 by [decision 1 of the frame-step
+   record](../feature-specs/frame-step/adr.md):** the frame is decoded by a run of its own and carries
+   that run's id.
 5. **Audio-only display.** Should the transport also expose the current timeline id, for example
    on `PlaylistTransition`, so a consumer with no presented frames (#669) can follow it?
    **Answered 2026-10-16 by [decision 7](#7-every-event-that-starts-a-timeline-names-it):** the

@@ -871,7 +871,9 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
             OnLoopRestarted: (loopCount, item, timeline) =>
                 PostLoopRestarted(loopCount, sessionGeneration, item, timeline),
             OnItemFailed: (item, failure, error) =>
-                PostRecoverableError(error, sessionGeneration, item, failure)
+                PostRecoverableError(error, sessionGeneration, item, failure),
+            // Nothing public waits for a paused seek's frame yet. [[frame-step-adr/D6]]
+            OnStillFrameLanded: static (_, _) => { }
         );
 
     /// <summary>

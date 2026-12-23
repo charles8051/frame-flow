@@ -70,7 +70,7 @@ public sealed class ItemRuntimeProtocolTests
     }
 
     [Fact]
-    public void ASeekWhilePaused_Holds_AndThePlayAfterItStartsTheRunFromTheTarget()
+    public void ASeekWhilePaused_ShowsItsFrame_AndThePlayAfterItStartsTheRunFromTheTarget()
     {
         var t = ItemRuntimeTranscript.Playing();
         t.Pause();
@@ -84,7 +84,7 @@ public sealed class ItemRuntimeProtocolTests
         var mark = t.Mark();
         t.OkUntilIdle();
 
-        // Positioned and held: the audio sink is ready, paused, and no run starts.
+        // Positioned and held: the audio sink is ready, paused. The run that starts shows one frame.
         Assert.Equal(
             [
                 new Action.SeekDemux(At3),
@@ -92,18 +92,41 @@ public sealed class ItemRuntimeProtocolTests
                 new Action.SeatClocks(At3, Shared: true),
                 new Action.ActivateAudio(),
                 new Action.PauseAudio(),
+                StillRun(1, At3, fromSourceStart: false),
                 new Action.CompleteCommand(seek, ItemCommandResult.Ok),
+                new Action.SetGates(ItemGates.Still),
+                new Action.RequestStillFrame(new StillFrameRequest(1, After: null)),
             ],
             t.Since(mark)
         );
-        Assert.Equal(ItemRunStatus.Idle, t.State.Status);
 
+        // The frame starts before the target. Nothing moves the clocks onto it.
+        var shown = StillFrameLanding.Shown(At3 - TimeSpan.FromMilliseconds(20));
+        t.Answers(shown);
+        Assert.Equal([new Action.LandStillFrame(seek, shown)], t.Actions);
+        Assert.Null(t.Last.Awaited);
+
+        // A play leaves the still run as it leaves a seek cut short (#714).
         mark = t.Mark();
         var play = t.Play(At3, clockPaused: true);
         t.OkUntilIdle();
+        t.RunEnds();
+        t.OkUntilIdle();
         Assert.Equal(
             [
-                new Action.StartRun(1, PumpAndGraph, ItemGraphPolicy.Rebuild, At3, null, HoldForSettle: false),
+                new Action.SetGates(ItemGates.Closed),
+                new Action.CancelRun(1),
+                new Action.PauseAudio(),
+                new Action.SetGates(ItemGates.Closed),
+                new Action.PauseClocks(),
+                new Action.FlushPacer(),
+                new Action.DeactivateAudio(),
+                new Action.SeekDemux(At3),
+                new Action.ResetDecoders(),
+                new Action.SeatClocks(At3, Shared: true),
+                new Action.ActivateAudio(),
+                new Action.PauseAudio(),
+                new Action.StartRun(2, PumpAndGraph, ItemGraphPolicy.Rebuild, At3, null, HoldForSettle: false),
                 new Action.ResumeAudio(),
                 new Action.ResumeClocks(),
                 new Action.SetGates(ItemGates.Open),
@@ -139,23 +162,375 @@ public sealed class ItemRuntimeProtocolTests
                 new Action.SeekDemux(At3),
                 new Action.ResetDecoders(),
                 new Action.SeatClocks(At3, Shared: true),
+                StillRun(1, At3, fromSourceStart: false),
                 new Action.CompleteCommand(seek, ItemCommandResult.Ok),
+                new Action.SetGates(ItemGates.Still),
+                new Action.RequestStillFrame(new StillFrameRequest(1, After: null)),
             ],
             t.Since(mark)
         );
+        t.Answers(StillFrameLanding.Shown(At3));
 
         mark = t.Mark();
         var play = t.Play(At3, clockPaused: true);
+        t.RunEnds();
         t.OkUntilIdle();
         Assert.Equal(
             [
-                new Action.StartRun(1, PumpAndGraph, ItemGraphPolicy.Rebuild, At3, null, HoldForSettle: false),
+                new Action.SetGates(ItemGates.Closed),
+                new Action.CancelRun(1),
+                new Action.SetGates(ItemGates.Closed),
+                new Action.PauseClocks(),
+                new Action.FlushPacer(),
+                new Action.SeekDemux(At3),
+                new Action.ResetDecoders(),
+                new Action.SeatClocks(At3, Shared: true),
+                new Action.StartRun(2, PumpAndGraph, ItemGraphPolicy.Rebuild, At3, null, HoldForSettle: false),
                 new Action.ResumeClocks(),
                 new Action.SetGates(ItemGates.Open),
                 new Action.CompleteCommand(play, ItemCommandResult.Ok),
             ],
             t.Since(mark)
         );
+    }
+
+    // ── A still run ─────────────────────────────────────────────────────────
+
+    private static Action.StartRun StillRun(
+        int run,
+        TimeSpan target,
+        bool fromSourceStart,
+        TimeSpan? itemStart = null,
+        TimeSpan? end = null
+    ) =>
+        new(
+            run,
+            PumpAndGraph,
+            ItemGraphPolicy.Rebuild,
+            target,
+            end,
+            HoldForSettle: false,
+            new StillRunStart(StillFrameBound.Covering(target), itemStart, fromSourceStart)
+        );
+
+    [Fact]
+    public void AWalkThatBeganTooLate_StopsItsRun_AndStartsOneFurtherBack_WithTheClocksWhereTheyWere()
+    {
+        var t = ItemRuntimeTranscript.StillAt(At3, out var seek);
+
+        var mark = t.Mark();
+        t.WalkEnds(StillFrameOutcome.BeganTooLate);
+        t.RunEnds();
+        t.OkUntilIdle();
+
+        // Neither the clocks nor the audio sink: the aim alone moves.
+        Assert.Equal(
+            [
+                new Action.CancelRun(1),
+                new Action.FlushPacer(),
+                new Action.SeekDemux(TimeSpan.FromSeconds(2)),
+                new Action.ResetDecoders(),
+                StillRun(2, At3, fromSourceStart: false),
+                new Action.SetGates(ItemGates.Still),
+                new Action.RequestStillFrame(new StillFrameRequest(2, After: null)),
+            ],
+            t.Since(mark)
+        );
+        Assert.Empty(t.Landings);
+
+        // The pacer's answer to the first walk's request says nothing about this one.
+        t.Answers(StillFrameLanding.None, number: 1);
+        t.WalkEnds(StillFrameOutcome.None, run: 1);
+        Assert.Empty(t.Landings);
+
+        mark = t.Mark();
+        t.WalkEnds(StillFrameOutcome.BeganTooLate);
+        t.RunEnds();
+        t.OkUntilIdle();
+        Assert.Contains(new Action.SeekDemux(TimeSpan.Zero), t.Since(mark));
+        Assert.Contains(StillRun(3, At3, fromSourceStart: true), t.Since(mark));
+
+        t.Answers(StillFrameLanding.Shown(At1));
+        Assert.Equal([(seek, StillFrameLanding.Shown(At1))], t.Landings);
+    }
+
+    [Fact]
+    public void AWalkOverFramesWithNoTime_LandsWithNone_RatherThanWalkingBackOverMoreOfThem()
+    {
+        var t = ItemRuntimeTranscript.StillAt(At3, out var seek);
+
+        t.WalkEnds(StillFrameOutcome.BeganTooLate, onlyUntimed: true);
+
+        Assert.Equal([new Action.LandStillFrame(seek, StillFrameLanding.None)], t.Actions);
+        Assert.Null(t.Last.Awaited);
+    }
+
+    [Fact]
+    public void AWalkThatEndsBeforeItsStartComesBack_IsActedOnWhenItDoes()
+    {
+        var t = ItemRuntimeTranscript.Playing();
+        t.Pause();
+        t.OkUntilIdle();
+        var seek = t.Seek(At3, clockPaused: true);
+        t.Ok();
+        t.RunEnds();
+        while (t.Last.Awaited is not Action.StartRun)
+            t.Ok();
+
+        t.WalkEnds(StillFrameOutcome.None);
+        Assert.Empty(t.Actions);
+
+        t.Ok();
+        Assert.Equal(
+            [
+                new Action.CompleteCommand(seek, ItemCommandResult.Ok),
+                new Action.SetGates(ItemGates.Still),
+                new Action.LandStillFrame(seek, StillFrameLanding.None),
+            ],
+            t.Actions
+        );
+    }
+
+    [Fact]
+    public void TheEndOfAStillRun_IsHeld_AndTheRunAPlayStartsRaisesItsOwn()
+    {
+        var t = ItemRuntimeTranscript.StillAt(At3, out _);
+        t.Answers(StillFrameLanding.Shown(At3));
+
+        t.Ends(ItemWork.Pump, ItemWorkEnding.Completed);
+        t.Ends(ItemWork.Graph, ItemWorkEnding.Completed);
+        Assert.Equal(0, t.Count<Action.RaiseEndOfStream>());
+
+        t.Play(At3, clockPaused: true);
+        t.OkUntilIdle();
+        t.Ends(ItemWork.Pump, ItemWorkEnding.Completed);
+        t.Ends(ItemWork.Graph, ItemWorkEnding.Completed);
+        Assert.Equal([new Action.RaiseEndOfStream(2)], t.Actions);
+    }
+
+    [Fact]
+    public void ASeekBeforeTheFirstPlay_ShowsItsFrame_AndTheFirstPlayIsStillAFirstPlay()
+    {
+        var t = new ItemRuntimeTranscript();
+        t.Initialize();
+        t.Opened();
+
+        var mark = t.Mark();
+        var seek = t.Seek(At3);
+        t.OkUntilIdle();
+        Assert.Equal(
+            [
+                new Action.SetGates(ItemGates.Closed),
+                new Action.FlushPacer(),
+                new Action.SeekDemux(At3),
+                new Action.ResetDecoders(),
+                new Action.SeatClocks(At3, Shared: true),
+                StillRun(1, At3, fromSourceStart: false),
+                new Action.CompleteCommand(seek, ItemCommandResult.Ok),
+                new Action.SetGates(ItemGates.Still),
+                new Action.RequestStillFrame(new StillFrameRequest(1, After: null)),
+            ],
+            t.Since(mark)
+        );
+        Assert.False(t.State.Played);
+        Assert.False(t.State.AudioActive);
+
+        mark = t.Mark();
+        t.Play(At3);
+        t.RunEnds();
+        t.OkUntilIdle();
+        Assert.Contains(new Action.SeatBaseline(At3), t.Since(mark));
+        Assert.Contains(new Action.StartClocks(At3), t.Since(mark));
+        Assert.True(t.State.Played);
+        Assert.Equal(ItemGates.Open, t.State.Gates);
+        Assert.Equal([(seek, StillFrameLanding.Superseded)], t.Landings);
+    }
+
+    [Fact]
+    public void ACommandDuringAWalkBack_CutsItsActionShort_AndIsCarriedOutOnceThatEnds()
+    {
+        var t = ItemRuntimeTranscript.StillAt(At3, out var first);
+        t.WalkEnds(StillFrameOutcome.BeganTooLate);
+        t.RunEnds();
+        Assert.Equal(new Action.SeekDemux(TimeSpan.FromSeconds(2)), t.Last.Awaited);
+
+        var second = t.Seek(At6, clockPaused: true);
+        Assert.Equal(
+            [
+                new Action.LandStillFrame(first, StillFrameLanding.Superseded),
+                new Action.SetGates(ItemGates.Closed),
+                new Action.CutWalkShort(),
+            ],
+            t.Actions
+        );
+        Assert.Null(t.Last.Awaited);
+        Assert.Empty(t.ResultsOf(second));
+
+        t.Cancelled();
+        t.OkUntilIdle();
+        Assert.Equal([ItemCommandResult.Ok], t.ResultsOf(second));
+        t.Answers(StillFrameLanding.Shown(At6));
+        Assert.Equal([(first, StillFrameLanding.Superseded), (second, StillFrameLanding.Shown(At6))], t.Landings);
+    }
+
+    [Fact]
+    public void ASeekCancelledWhileItWaitsForAWalkBack_AnswersItsRequest_ThoughItNeverBegan()
+    {
+        var t = ItemRuntimeTranscript.StillAt(At3, out var first);
+        t.WalkEnds(StillFrameOutcome.BeganTooLate);
+        t.RunEnds();
+
+        var second = t.Seek(At6, clockPaused: true);
+        t.CallerCancels(second);
+
+        Assert.Equal([ItemCommandResult.Cancelled], t.ResultsOf(second));
+        Assert.Equal([(first, StillFrameLanding.Superseded), (second, StillFrameLanding.Superseded)], t.Landings);
+        t.Cancelled();
+        Assert.False(t.State.IsBusy);
+    }
+
+    [Fact]
+    public void ADisposeWhileAWalkBackStartsItsRun_WaitsForTheStart_AndStopsWhatItStarted()
+    {
+        var t = ItemRuntimeTranscript.StillAt(At3, out var seek);
+        t.WalkEnds(StillFrameOutcome.BeganTooLate);
+        t.RunEnds();
+        t.Ok();
+        Assert.IsType<Action.StartRun>(t.Last.Awaited);
+
+        t.Dispose();
+        Assert.Equal([(seek, StillFrameLanding.Superseded)], t.Landings);
+        Assert.Equal(0, t.Count<Action.CompleteDispose>());
+
+        t.Ok();
+        Assert.Contains(new Action.CancelRun(2), t.Actions);
+        t.RunEnds();
+        Assert.Equal(1, t.Count<Action.CompleteDispose>());
+        Assert.Single(t.Landings);
+    }
+
+    [Fact]
+    public void AWalkBackWhoseSeekFails_LandsWithTheFailure_AndAPlayRepositions()
+    {
+        var t = ItemRuntimeTranscript.StillAt(At3, out var seek);
+        t.WalkEnds(StillFrameOutcome.BeganTooLate);
+        t.RunEnds();
+
+        t.Fails(Boom);
+        Assert.Equal([(seek, StillFrameLanding.Failed(Boom))], t.Landings);
+        Assert.Equal(ItemGates.Closed, t.State.Gates);
+
+        var mark = t.Mark();
+        t.Play(At3, clockPaused: true);
+        t.OkUntilIdle();
+        Assert.Contains(new Action.SeekDemux(At3), t.Since(mark));
+        Assert.Equal(ItemGates.Open, t.State.Gates);
+    }
+
+    [Fact]
+    public void AFaultInAStillRun_IsReported_AndItsRequestFailsWithIt()
+    {
+        var t = ItemRuntimeTranscript.StillAt(At3, out var seek);
+
+        t.Ends(ItemWork.Graph, ItemWorkEnding.Faulted, Boom);
+
+        Assert.Equal(
+            [
+                new Action.ReportFault(1, ItemWork.Graph, Boom),
+                new Action.LandStillFrame(seek, StillFrameLanding.Failed(Boom)),
+                new Action.RetireStillFrame(),
+                new Action.SetGates(ItemGates.Closed),
+                new Action.CancelRun(1),
+            ],
+            t.Actions
+        );
+    }
+
+    [Fact]
+    public void ACallerThatCancelsAsTheStillRunStarts_IsCancelled_AndTheFrameIsShownAllTheSame()
+    {
+        var t = ItemRuntimeTranscript.Playing();
+        t.Pause();
+        t.OkUntilIdle();
+        var seek = t.Seek(At3, clockPaused: true);
+        t.Ok();
+        t.RunEnds();
+        while (t.Last.Awaited is not Action.StartRun)
+            t.Ok();
+
+        t.CallerCancels(seek);
+        t.Ok();
+        Assert.Equal([ItemCommandResult.Cancelled], t.ResultsOf(seek));
+
+        t.Answers(StillFrameLanding.Shown(At3));
+        Assert.Equal([(seek, StillFrameLanding.Shown(At3))], t.Landings);
+    }
+
+    [Fact]
+    public void ARewindWhilePaused_HoldsWithNoRun_AndEndsTheStillRunBeforeIt()
+    {
+        var t = ItemRuntimeTranscript.StillAt(At3, out var seek);
+
+        t.Rewind(At6, clockPaused: true);
+        t.OkUntilIdle();
+        t.RunEnds();
+        t.OkUntilIdle();
+
+        Assert.Equal([(seek, StillFrameLanding.Superseded)], t.Landings);
+        Assert.Null(t.State.Still);
+        Assert.Equal(ItemRunStatus.Idle, t.State.Status);
+        Assert.Equal(ItemGates.Closed, t.State.Gates);
+    }
+
+    [Fact]
+    public void AStillRunInAClip_SelectsWithinIt()
+    {
+        var t = new ItemRuntimeTranscript();
+        t.Initialize(At1, At6);
+        t.Opened();
+        t.OkUntilIdle();
+
+        var mark = t.Mark();
+        t.Seek(At3);
+        t.OkUntilIdle();
+
+        Assert.Contains(StillRun(2, At3, fromSourceStart: false, itemStart: At1, end: At6), t.Since(mark));
+    }
+
+    [Theory]
+    [InlineData(true, false, true)] // an attached picture
+    [InlineData(true, true, false)] // no sink for the video
+    [InlineData(false, false, false)] // no video
+    public void APausedSeekWithNoMovingVideoToShow_HoldsWithNoRun_AndLandsWithNone(bool video, bool movingVideo, bool pacer)
+    {
+        var resources =
+            ItemRuntimeTranscript.AudioAndVideo
+            & ~(video ? ItemResources.None : ItemResources.VideoDecoder)
+            & ~(pacer ? ItemResources.None : ItemResources.Pacer);
+        var t = ItemRuntimeTranscript.Playing(resources, movingVideo: movingVideo);
+        t.Pause();
+        t.OkUntilIdle();
+
+        var seek = t.Seek(At3, clockPaused: true);
+        t.OkUntilIdle();
+        t.RunEnds();
+        t.OkUntilIdle();
+
+        Assert.Equal(ItemRunStatus.Idle, t.State.Status);
+        Assert.Equal(ItemGates.Closed, t.State.Gates);
+        Assert.Equal([(seek, StillFrameLanding.None)], t.Landings);
+    }
+
+    [Fact]
+    public void ASeekThatPlaysOn_AsksForNoFrame()
+    {
+        var t = ItemRuntimeTranscript.Playing();
+        t.Seek(At3);
+        t.OkUntilIdle();
+        t.RunEnds();
+        t.OkUntilIdle();
+        Assert.Empty(t.Landings);
+        Assert.Equal(0, t.Count<Action.RequestStillFrame>());
     }
 
     // ── Superseding seeks coalesce ──────────────────────────────────────────
@@ -911,8 +1286,10 @@ public sealed class ItemRuntimeProtocolTests
         t.Seek(At3, clockPaused: true);
         t.OkUntilIdle();
         t.WarmUp(At3);
+        t.RunEnds(); // the still run's
+        t.Ok();
 
-        Assert.Equal(new Action.StartRun(1, PumpAndGraph, ItemGraphPolicy.Rebuild, At3, end, false), t.Last.Awaited);
+        Assert.Equal(new Action.StartRun(2, PumpAndGraph, ItemGraphPolicy.Rebuild, At3, end, false), t.Last.Awaited);
     }
 
     // ── Warm-up ─────────────────────────────────────────────────────────────
@@ -1217,11 +1594,11 @@ public sealed class ItemRuntimeProtocolTests
     [Fact]
     public void APlayCutShortOnceItsRunHasStarted_HoldsTheRunWithTheClocks()
     {
-        // A seek while paused held the item; the play starts the run, and its caller cancels it.
+        // A rewind while paused held the item; the play starts the run, and its caller cancels it.
         var t = ItemRuntimeTranscript.Playing();
         t.Pause();
         t.OkUntilIdle();
-        t.Seek(At3, clockPaused: true);
+        t.Rewind(At3, clockPaused: true);
         t.Ok();
         t.Ends(ItemWork.Pump);
         t.Ends(ItemWork.Graph);
@@ -1372,7 +1749,7 @@ public sealed class ItemRuntimeProtocolTests
                      new Input.WorkEnded(0, ItemWork.Recovery, ItemWorkEnding.Completed), // not pending
                      new Input.WorkEnded(0, PumpAndGraph, ItemWorkEnding.Completed), // not one piece
                      new Input.Performed(ItemActionOutcome.Ok), // nothing awaited
-                     new Input.Opened(ItemResources.None, TimeSpan.Zero),
+                     new Input.Opened(ItemResources.None, TimeSpan.Zero, HasMovingVideo: false),
                      new Input.CallerCancelled(42),
                  })
         {

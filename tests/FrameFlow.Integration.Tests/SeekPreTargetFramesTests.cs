@@ -117,9 +117,9 @@ public sealed class SeekPreTargetFramesTests : IClassFixture<FfmpegBootstrapFixt
     [RequiresFfmpegAndCorpusFact]
     public async Task SeekingBeforeTheFirstPlay_StillDiscardsThem()
     {
-        // Load, seek, then play. The seek before the first play holds, and the first play starts
-        // the run from where the clock stands, the one start that does not follow a reposition
-        // directly, so it is where the floor is taken from the run's origin.
+        // Load, seek, then play. The seek shows the frame at the target, which is exactly on one,
+        // and the first play starts a run from where the clock stands. Neither may show a frame from
+        // before it.
         var video = new PtsRecordingVideoSink();
         var controller = PlaybackController.Create(
             videoSink: video,
@@ -154,11 +154,9 @@ public sealed class SeekPreTargetFramesTests : IClassFixture<FfmpegBootstrapFixt
     [RequiresFfmpegAndCorpusFact]
     public async Task SeekingWhilePaused_StillDiscardsThemOnTheNextPlay()
     {
-        // A seek taken while paused does not relaunch — step 7 reactivates audio in the
-        // paused state and leaves the graph down, so the next PlayAsync is what starts the
-        // run that plays from the target. The floor therefore has to survive from the seek
-        // to that later launch, which is why it is carried on the session rather than
-        // applied at the flush or at the seek's own relaunch.
+        // A seek taken while paused shows the frame at the target, in a run with no floor, and the
+        // next PlayAsync starts the run that plays from the target. That run has to have its floor,
+        // which it takes from where the clock stands.
         var video = new PtsRecordingVideoSink();
         var controller = PlaybackController.Create(
             videoSink: video,
@@ -173,7 +171,9 @@ public sealed class SeekPreTargetFramesTests : IClassFixture<FfmpegBootstrapFixt
             await video.WhenPresented(pts => pts >= Played).WaitAsync(Bound);
 
             Assert.True((await controller.PauseAsync()).IsSuccess);
+            var beforeSeek = video.Count;
             await SeekAndSettleAsync(controller, Target);
+            await video.WhenPresented(pts => pts >= Target, skip: beforeSeek).WaitAsync(Bound);
 
             var beforeResume = video.Count;
             Assert.True((await controller.PlayAsync()).IsSuccess);
@@ -183,19 +183,18 @@ public sealed class SeekPreTargetFramesTests : IClassFixture<FfmpegBootstrapFixt
             await controller.PauseAsync();
 
             var presented = video.PresentedPts;
-            Assert.Contains(presented.Skip(beforeResume), pts => pts >= Target);
 
-            // Asserted over the gap between where playback had reached and the target, not
-            // over "everything is at or past the target". A frame that leaked through the
-            // flush continues the pre-seek position and can land after the resume — a
-            // separate, already-documented defect, and one this test would otherwise fail
-            // on intermittently. The gap is where the burst lived: it delivered the whole
-            // 0 -> 7 s run, hundreds of frames of it in here.
-            AssertRunsOnUntilTheTarget(
-                presented,
-                from: beforeResume,
-                "after resuming from a paused seek — the floor did not survive to the launch "
-                    + "that used it"
+            // The seek's own frame has been presented, so a frame that was on its way to the sink
+            // when the pause came is already in the record, before it. Everything after it is the
+            // play's.
+            Assert.All(
+                presented.Skip(beforeResume),
+                pts =>
+                    Assert.True(
+                        pts >= Target,
+                        $"a frame at {pts.TotalSeconds:F3}s presented on the play after a paused "
+                            + $"seek to {Target.TotalSeconds:F1}s: its run had no floor"
+                    )
             );
         }
     }

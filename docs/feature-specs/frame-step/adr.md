@@ -19,9 +19,10 @@ Terms used throughout:
 ## Decision 1: a paused item can have a still run
 
 **Date:** 2026-12-23
-**Status:** Proposed
-**Amends, when accepted:** ADR-0076's item model and ADR-0084 decision 2, which both say a paused seek
-starts no run until Play.
+**Status:** Accepted. Implemented (2026-12-23) for a paused seek, except that the end of the stream is
+not kept: every Play after a still run starts a new run, which raises its own.
+**Amends:** ADR-0076's item model and ADR-0084 decision 2, which both said a paused seek starts no run
+until Play.
 
 ### Context
 
@@ -68,7 +69,8 @@ picture, which the demuxer has to report on `VideoStreamInfo`.
 ## Decision 2: a still run keeps its audio until the audio blocks the picture
 
 **Date:** 2026-12-23
-**Status:** Proposed
+**Status:** Proposed. Of its three points, the pump blocking on video and the audio held at the gate are
+in place. Nothing drops the audio yet, so a landing behind a full audio queue waits for a newer command.
 **Amends, when accepted:** ADR-0060, which has video packets dropped on a full queue whenever audio is
 consumed.
 
@@ -103,8 +105,9 @@ target and never reach that. Sparse video, audio muxed far ahead, and a series o
 ## Decision 3: decoded frames select the frame, by an explicit bound
 
 **Date:** 2026-12-23
-**Status:** Proposed
-**Amends, when accepted:** media-clips decision 9, for still runs.
+**Status:** Accepted. Implemented (2026-12-23) for a paused seek. The selection has all three bounds, and
+only "covering" is used so far.
+**Amends:** media-clips decision 9, for still runs.
 
 ### Context
 
@@ -176,8 +179,9 @@ pacer. Any one of them would refuse the frame wanted here.
 ## Decision 4: the pacer presents one frame per numbered request
 
 **Date:** 2026-12-23
-**Status:** Proposed
-**Amends, when accepted:** the draft [video pacer as a pure core](../../adr/video-pacer-as-a-pure-core.md),
+**Status:** Accepted. Implemented (2026-12-23) for a paused seek. A request for a forward step is
+understood by the choice, and nothing makes one yet.
+**Amends:** the draft [video pacer as a pure core](../../adr/video-pacer-as-a-pure-core.md),
 invariant 6, which has nothing presented while paused that the master has not reached.
 
 ### Context
@@ -218,7 +222,7 @@ both belong to the same run.
 ## Decision 5: a seek sets `Position` to its target, and a step to its frame
 
 **Date:** 2026-12-23
-**Status:** Proposed
+**Status:** Accepted. Implemented (2026-12-23) for a seek. There is no step yet.
 
 ### Context
 
@@ -248,7 +252,9 @@ the last picture.
 ## Decision 6: each request has one landing, which the item runtime decides
 
 **Date:** 2026-12-23
-**Status:** Proposed
+**Status:** Accepted. Implemented (2026-12-23) inside the runtime, for a paused seek: the landing reaches
+`SessionCallbacks.OnStillFrameLanded`, and the controller ignores it. A playing seek's landing,
+`SeekToFrameAsync` and the seek bar are not built.
 
 ### Context
 

@@ -148,12 +148,13 @@ public sealed class SubstrateSessionRigTests
         Assert.Equal([true], rig.EndsOfStreamInStep);
         Assert.Equal(1, rig.Session.RunNumber);
 
-        // The next run's end of stream carries its own number.
+        // The end of stream of the run a play starts carries its own number. The seek's still run is
+        // between the two.
         await rig.Session.PlayAsync().AsTask().WaitAsync(Bound);
-        (await rig.Media.Started(ItemWork.Pump, 2).WaitAsync(Bound)).Complete();
-        (await rig.Media.Started(ItemWork.Graph, 2).WaitAsync(Bound)).Complete();
+        (await rig.Media.Started(ItemWork.Pump, 3).WaitAsync(Bound)).Complete();
+        (await rig.Media.Started(ItemWork.Graph, 3).WaitAsync(Bound)).Complete();
         await rig.EndOfStream(2).WaitAsync(Bound);
-        Assert.Equal([0, 1], rig.EndsOfStream);
+        Assert.Equal([0, 2], rig.EndsOfStream);
         Assert.Empty(rig.Log.Violations);
     }
 

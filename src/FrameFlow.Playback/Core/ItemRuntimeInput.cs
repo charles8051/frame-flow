@@ -79,7 +79,10 @@ internal abstract record ItemRuntimeInput
     /// constructed with unless the open replaced it with the audio sink's clock and freed it.
     /// </param>
     /// <param name="Duration">The source's duration, or zero when it is not known.</param>
-    public sealed record Opened(ItemResources Resources, TimeSpan Duration) : ItemRuntimeInput;
+    /// <param name="HasMovingVideo">
+    /// Whether the video it plays is moving video, rather than none or an attached picture.
+    /// </param>
+    public sealed record Opened(ItemResources Resources, TimeSpan Duration, bool HasMovingVideo) : ItemRuntimeInput;
 
     /// <summary>
     /// The awaited action has finished. The success of an open is <see cref="Opened"/>, and an Ok
@@ -105,6 +108,21 @@ internal abstract record ItemRuntimeInput
     /// action the core takes to succeed (#824).
     /// </summary>
     public sealed record Faulted(Exception Error) : ItemRuntimeInput;
+
+    /// <summary>The walk of still run <paramref name="Run"/> has released no frame, and will not.</summary>
+    /// <param name="Run">The run it belongs to.</param>
+    /// <param name="Outcome">
+    /// <see cref="StillFrameOutcome.None"/> or <see cref="StillFrameOutcome.BeganTooLate"/>.
+    /// </param>
+    /// <param name="OnlyUntimed">
+    /// The walk decoded frames, and none had a time. One further back would decode more of the same.
+    /// </param>
+    public sealed record StillWalkEnded(int Run, StillFrameOutcome Outcome, bool OnlyUntimed) : ItemRuntimeInput;
+
+    /// <summary>The pacer's answer to the delivery numbered <paramref name="Number"/>.</summary>
+    /// <param name="Number">The number asked with.</param>
+    /// <param name="Landing">That the frame was shown, that there is none, or that the sink failed.</param>
+    public sealed record StillFrameAnswered(long Number, StillFrameLanding Landing) : ItemRuntimeInput;
 }
 
 /// <summary>How an awaited action finished.</summary>
@@ -212,13 +230,18 @@ internal abstract record ItemRuntimeAction
     /// <param name="HoldForSettle">
     /// Whether the pacer holds the destination frame for a <see cref="Settle"/> that follows.
     /// </param>
+    /// <param name="Still">
+    /// What makes it a still run, whose <paramref name="Floor"/> is the audio's alone, or null for one
+    /// that plays.
+    /// </param>
     public sealed record StartRun(
         int Run,
         ItemWork Work,
         ItemGraphPolicy Graph,
         TimeSpan Floor,
         TimeSpan? End,
-        bool HoldForSettle
+        bool HoldForSettle,
+        StillRunStart? Still = null
     ) : ItemRuntimeAction;
 
     /// <summary>Seek the demuxer to <paramref name="Target"/>.</summary>
@@ -295,6 +318,23 @@ internal abstract record ItemRuntimeAction
     /// passed to it. Its outcome still comes back.
     /// </summary>
     public sealed record CutShort(int Command) : ItemRuntimeAction;
+
+    /// <summary>
+    /// Cut short the action of a still run's walk that is under way, which no command carries. Its
+    /// outcome still comes back.
+    /// </summary>
+    public sealed record CutWalkShort : ItemRuntimeAction;
+
+    /// <summary>
+    /// Ask the pacer of a still run to present one frame, and to answer with the request's number.
+    /// </summary>
+    public sealed record RequestStillFrame(StillFrameRequest Request) : ItemRuntimeAction;
+
+    /// <summary>The delivery asked of the pacer is no longer wanted. It presents nothing for it.</summary>
+    public sealed record RetireStillFrame : ItemRuntimeAction;
+
+    /// <summary>Answer the request that the paused seek <paramref name="Seek"/> made for its frame.</summary>
+    public sealed record LandStillFrame(int Seek, StillFrameLanding Landing) : ItemRuntimeAction;
 
     /// <summary>
     /// The dispose has let go of everything the runtime shares with the playlist: its pacer is

@@ -153,6 +153,9 @@ internal sealed class SubstrateMedia : IItemMedia
     private readonly RunFloor _videoFloor = new();
     private readonly RunFloor _audioFloor = new();
 
+    // Selects the frame of a still run at the video source. Armed before a run starts.
+    private readonly StillFrameSource _stillFrames = new();
+
     private SubstrateMedia(
         SubstrateMediaOpener settings,
         IDemuxSession demux,
@@ -199,6 +202,14 @@ internal sealed class SubstrateMedia : IItemMedia
 
     /// <inheritdoc/>
     public TimeSpan Duration => _duration;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The decoder plays the source's first video stream, so that is the one asked about.
+    /// </remarks>
+    // [[frame-step-adr/D1]]
+    public bool HasMovingVideo =>
+        _videoDecoder is not null && _demux?.MediaInfo.VideoStreams is [{ IsAttachedPicture: false }, ..];
 
     /// <inheritdoc/>
     public Task? FirstFrameDecoded => _videoDecoder?.FirstFrameDecoded;
@@ -481,7 +492,14 @@ internal sealed class SubstrateMedia : IItemMedia
     public void FlushPacer() => _pacer?.Flush();
 
     /// <inheritdoc/>
-    public void BeginRun(TimelineId timeline, ItemGraphPolicy graph, TimeSpan floor, TimeSpan? end, bool holdForSettle)
+    public void BeginRun(
+        TimelineId timeline,
+        ItemGraphPolicy graph,
+        TimeSpan floor,
+        TimeSpan? end,
+        bool holdForSettle,
+        StillRun? still
+    )
     {
         // A seek builds a fresh graph topology; the loop's rewind runs the one it has again,
         // which skips the per-loop teardown and rebuild on a looping item.
@@ -502,19 +520,46 @@ internal sealed class SubstrateMedia : IItemMedia
         // The run starts at the seek floor. The sources refuse what comes before it, so a run
         // behind a closed gate decodes on to its start, and the pacer holds the same floor for the
         // destination frame it settles on.
-        _videoFloor.Arm(floor);
+        //
+        // A still run arms no video floor in any of the three places: the frame it wants starts at
+        // or before the target, and each of them would refuse it. Its selection takes their place.
+        // [[frame-step-adr/D3]]
+        var videoFloor = still is null ? floor : TimeSpan.Zero;
+        _videoFloor.Arm(videoFloor);
         _audioFloor.Arm(floor);
+        _stillFrames.Arm(still);
 
         // What the video floor refuses need not be decoded in full: up to the first frame at or
         // past the floor, the decoder skips the non-reference frames (#784).
         if (_videoDecoder is { } decoder)
-            decoder.PrerollFloor = floor;
+        {
+            decoder.PrerollFloor = videoFloor;
+
+            // A pump that no audio paces would drop video packets out of a still run, so it waits
+            // for room instead. [[frame-step-adr/D2]]
+            decoder.DropNewestWhenQueueFull = still is null && _settings.AudioSink is not null;
+
+            // Every frame of a still run is decoded and read back, from its first packet. The
+            // recovery walk sets the same as it starts, and it starts beside the decode, not before.
+            if (still is not null)
+            {
+                decoder.ReadbackEveryN = LatenessRecoveryPolicy.Path[0].ReadbackEveryN;
+                decoder.SetDiscardLevel(LatenessRecoveryPolicy.Path[0].Discard);
+            }
+        }
 
         // ADR-0057 Stage 2: reset the select-by-clock pacer's per-run drain state so a prior
         // run's "drained" signal can't satisfy this run's end of stream. Done for every run, so
         // a rewind over the retained graph re-arms it too.
-        _pacer?.BeginRun(floor, holdForSettle);
+        _pacer?.BeginRun(videoFloor, holdForSettle, still is not null);
     }
+
+    /// <inheritdoc/>
+    public void RequestStillFrame(StillFrameRequest request, Action<StillFrameLanding> answer) =>
+        _pacer?.RequestStillFrame(request, answer);
+
+    /// <inheritdoc/>
+    public void RetireStillFrame() => _pacer?.RetireStillFrame();
 
     /// <summary>
     /// Has the decoders stamp the timeline of the run about to start on everything they decode from
@@ -850,9 +895,11 @@ internal sealed class SubstrateMedia : IItemMedia
             // edges and returns its trunk open.
             WireVideo(
                 graph,
-                BeforeRunEnd(
-                    FromRunFloor(_videoDecoder!.AsSourceNode("video-source"), AdmitVideo),
-                    static frame => frame.Pts
+                _stillFrames.Over(
+                    BeforeRunEnd(
+                        FromRunFloor(_videoDecoder!.AsSourceNode("video-source"), AdmitVideo),
+                        static frame => frame.Pts
+                    )
                 ),
                 _gates.Video.AsOperator("video-gate"),
                 _settings.VideoConfigurator,

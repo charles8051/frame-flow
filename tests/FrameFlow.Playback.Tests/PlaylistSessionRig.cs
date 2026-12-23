@@ -79,7 +79,8 @@ internal sealed class PlaylistSessionRig : IAsyncDisposable
                         _loopTimelines.Add(timeline);
                 },
                 OnItemFailed: (item, failure, error) =>
-                    Record($"ctl.ItemFailed({item},{failure},{error.Message})")
+                    Record($"ctl.ItemFailed({item},{failure},{error.Message})"),
+                OnStillFrameLanded: (landing, _) => Record($"ctl.StillFrameLanded({landing.Kind})")
             ),
             new FakeItemFactory(this),
             scheduler: _scheduler,
@@ -344,13 +345,13 @@ internal sealed class PlaylistSessionRig : IAsyncDisposable
         {
             item.Follow(m => m.RunAdvanced());
             await advancing.WaitAsync(cancellationToken).ConfigureAwait(false);
-            item.Follow(m => m.Relaunched());
+            item.Follow(m => op == ItemOp.Seek ? m.RelaunchedAfterASeek() : m.Relaunched());
             return;
         }
 
         if (script?.Hold is { } hold)
             await hold.WaitAsync(cancellationToken).ConfigureAwait(false);
-        item.Follow(m => m.Repositioned());
+        item.Follow(m => op == ItemOp.Seek ? m.Sought() : m.Repositioned());
     }
 
     private Script? TakeScript(FakeItem item, ItemOp op, string line)
