@@ -90,11 +90,11 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
             true,
             false
         ),
-        new("a source that cannot seek", ItemRuntimeTranscript.AudioAndVideo, true, false, CanSeek: false),
+        new("a source that cannot seek", ItemRuntimeTranscript.AudioAndVideo, true, false, CanSeek: false, KeepsStarts: false),
         new("audio only", Media | ItemResources.AudioDecoder, true, false),
         // No sink for any stream: a run is only its end of stream.
         new("nothing to play", ItemResources.Clock | Media, true, false),
-        new("prepared ahead", ItemRuntimeTranscript.AudioAndVideo, Attached: false, LatenessRecovery: false),
+        new("prepared ahead", ItemRuntimeTranscript.AudioAndVideo, Attached: false, LatenessRecovery: false, KeepsStarts: false),
     }.ToDictionary(s => s.Name);
 
     public static TheoryData<string> Shapes
@@ -193,12 +193,18 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
 
     // ── The walk ────────────────────────────────────────────────────────────
 
+    /// <param name="KeepsStarts">
+    /// Whether a state's key has where its run started. Only a pause before the first frame reads that.
+    /// It multiplies the states, so two shapes go without: one never reads it, and in the other a pause
+    /// goes back to the source's start, the rest of what follows being the same as in the first shape.
+    /// </param>
     private sealed record Shape(
         string Name,
         ItemResources Resources,
         bool Attached,
         bool LatenessRecovery,
-        bool CanSeek = true
+        bool CanSeek = true,
+        bool KeepsStarts = true
     )
     {
         public bool HasAudio => (Resources & ItemResources.AudioDecoder) != 0;
@@ -388,7 +394,7 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
         {
             foreach (var e in Events(shape, node))
             {
-                var next = Canonical(Apply(shape, node, e, () => PathTo(seen, node)));
+                var next = Canonical(shape, Apply(shape, node, e, () => PathTo(seen, node)));
                 if (seen.TryAdd(next, (node, e)))
                     queue.Enqueue(next);
             }
@@ -409,13 +415,16 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
     // Holds the run numbers relative to the current run and the command's number as 1. Each check
     // compares them only with the current ones, so the renumbered state checks the same. The item's
     // start is left out: the core only hands it to a still run's selection.
-    private static Node Canonical(Node node)
+    private static Node Canonical(Shape shape, Node node)
     {
         var (state, model) = node;
         var shift = state.Run;
 
         // Where a run that has been stopped started is not read again.
-        var start = state.Status is ItemRunStatus.Stopping or ItemRunStatus.Stopped ? TimeSpan.Zero : state.RunStart;
+        var start =
+            !shape.KeepsStarts || state.Status is ItemRunStatus.Stopping or ItemRunStatus.Stopped
+                ? TimeSpan.Zero
+                : state.RunStart;
         return new Node(
             state with
             {
