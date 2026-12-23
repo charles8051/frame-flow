@@ -38,9 +38,10 @@ namespace FrameFlow.Playback;
 /// </para>
 /// <para>
 /// <b>One value decides.</b> What the gate does and the signal of its next change are one
-/// reference, swapped whole. An item reads it once, and again after each change, so one that waited
-/// while the gate was shut takes what the gate does now, not what woke it: a gate opened and shut
-/// again lets nothing out, and an item that a gate has begun to release never passes it.
+/// reference, swapped whole, and the signal carries the state that came next. An item that waited
+/// while the gate was shut goes through each state since: one that released drops it, whatever the
+/// gate did afterwards, and otherwise the latest decides, so a gate opened and shut again lets
+/// nothing out.
 /// </para>
 /// </remarks>
 public sealed class PausableGate<T>
@@ -57,7 +58,7 @@ public sealed class PausableGate<T>
     {
         public Mode Mode { get; } = mode;
 
-        public TaskCompletionSource Changed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<State> Changed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
     private State _state;
@@ -95,8 +96,11 @@ public sealed class PausableGate<T>
 
     private void Set(Mode mode)
     {
-        if (Volatile.Read(ref _state).Mode != mode)
-            Interlocked.Exchange(ref _state, new State(mode)).Changed.TrySetResult();
+        if (Volatile.Read(ref _state).Mode == mode)
+            return;
+
+        var next = new State(mode);
+        Interlocked.Exchange(ref _state, next).Changed.TrySetResult(next);
     }
 
     /// <summary>
@@ -116,20 +120,14 @@ public sealed class PausableGate<T>
                 // the standard 1→1 ownership protocol, also when it is
                 // dropped by returning null — we don't touch refcounts
                 // here; the item is just held until the gate changes.
-                while (true)
+                var state = Volatile.Read(ref _state);
+                while (state.Mode != Mode.Releasing)
                 {
-                    var state = Volatile.Read(ref _state);
-                    switch (state.Mode)
-                    {
-                        case Mode.Open:
-                            return item;
-                        case Mode.Releasing:
-                            return null;
-                        default:
-                            await state.Changed.Task.WaitAsync(ct).ConfigureAwait(false);
-                            break;
-                    }
+                    if (state.Mode == Mode.Open && !state.Changed.Task.IsCompleted)
+                        return item;
+                    state = await state.Changed.Task.WaitAsync(ct).ConfigureAwait(false);
                 }
+                return null;
             },
             // One item, however long the gate stays shut.
             holding: FrameHolding.InFlight,

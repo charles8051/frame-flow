@@ -96,6 +96,22 @@ public sealed class MediaGatesTests
         Assert.Null(await blocked.WaitAsync(ItemRuntimeRig.Bound));
     }
 
+    [Fact]
+    public async Task ABufferBlockedAtTheAudioGate_IsReleased_WhateverTheGateDoesNext()
+    {
+        await using var rig = new Rig();
+        rig.Gates.Set(ItemGates.Still, rig.Pacer);
+        using var buffer = Buffer();
+        var blocked = rig.Gates.Audio.AsOperator("gate").Body(buffer, CancellationToken.None).AsTask();
+        Assert.False(blocked.IsCompleted);
+
+        rig.Gates.Set(ItemGates.StillWithoutAudio, rig.Pacer);
+        rig.Gates.Set(ItemGates.Closed, rig.Pacer);
+        rig.Gates.Set(ItemGates.Open, rig.Pacer);
+
+        Assert.Null(await blocked.WaitAsync(ItemRuntimeRig.Bound));
+    }
+
     private static Parts Expected(ItemGates gates) =>
         gates switch
         {
