@@ -7,6 +7,7 @@ using Avalonia.Input;
 using Avalonia.Themes.Fluent;
 using Avalonia.Threading;
 using FrameFlow.Media;
+using FrameFlow.Playback;
 using FrameFlow.Playback.Diagnostics;
 using FrameFlow.Player;
 
@@ -278,6 +279,9 @@ public sealed class FrameFlowTransportBarLoopToggleTests
 
         public Task<Result> SeekAsync(TimeSpan position, CancellationToken ct = default) =>
             Task.FromResult(Result.Ok());
+
+        public Task<Result<FrameLanding>> SeekToFrameAsync(TimeSpan position, CancellationToken ct = default) =>
+            Task.FromResult(Result<FrameLanding>.Ok(default));
 
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }

@@ -414,11 +414,9 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
             cancellationToken
         );
 
-    /// <summary>
-    /// Seeks, and completes when the frame has landed. The wait holds neither the command queue nor a
-    /// lock: the seek's own command completes as any seek's does, and the frame's answer completes this
-    /// call's task off the thread it comes on.
-    /// </summary>
+    /// <inheritdoc />
+    // The wait holds neither the command queue nor a lock: the seek's own command completes as any seek's
+    // does, and the frame's answer completes this call's task off the thread it comes on.
     // [[frame-step-adr/D6]]
     public async Task<Result<FrameLanding>> SeekToFrameAsync(
         TimeSpan position,

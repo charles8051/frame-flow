@@ -34,6 +34,7 @@ public sealed class PlayerErrorModelTests
         Assert.True((await player.PlayAsync()).IsSuccess);
         Assert.True((await player.PauseAsync()).IsSuccess);
         Assert.True((await player.SeekAsync(TimeSpan.FromSeconds(1))).IsSuccess);
+        Assert.Equal(StubController.Landing, (await player.SeekToFrameAsync(TimeSpan.FromSeconds(1))).Value);
         Assert.True((await player.SetRepeatModeAsync(RepeatMode.One)).IsSuccess);
     }
 
@@ -65,21 +66,22 @@ public sealed class PlayerErrorModelTests
     [InlineData(nameof(IMediaTransport.PlayAsync))]
     [InlineData(nameof(IMediaTransport.PauseAsync))]
     [InlineData(nameof(IMediaTransport.SeekAsync))]
+    [InlineData(nameof(IMediaTransport.SeekToFrameAsync))]
     [InlineData(nameof(IMediaTransport.SetRepeatModeAsync))]
     public async Task EveryTransportCommand_ReportsRefusalTheSameWay(string command)
     {
         await using var player = NewPlayer(new StubController { Failure = Refusal });
 
-        var result = command switch
+        var error = command switch
         {
-            nameof(IMediaTransport.PlayAsync) => await player.PlayAsync(),
-            nameof(IMediaTransport.PauseAsync) => await player.PauseAsync(),
-            nameof(IMediaTransport.SeekAsync) => await player.SeekAsync(TimeSpan.Zero),
-            _ => await player.SetRepeatModeAsync(RepeatMode.All),
+            nameof(IMediaTransport.PlayAsync) => (await player.PlayAsync()).Error,
+            nameof(IMediaTransport.PauseAsync) => (await player.PauseAsync()).Error,
+            nameof(IMediaTransport.SeekAsync) => (await player.SeekAsync(TimeSpan.Zero)).Error,
+            nameof(IMediaTransport.SeekToFrameAsync) => (await player.SeekToFrameAsync(TimeSpan.Zero)).Error,
+            _ => (await player.SetRepeatModeAsync(RepeatMode.All)).Error,
         };
 
-        Assert.False(result.IsSuccess);
-        Assert.Same(Refusal, result.Error);
+        Assert.Same(Refusal, error);
     }
 
     [Fact]
@@ -178,6 +180,11 @@ public sealed class PlayerErrorModelTests
 
         public Task<Result> SeekAsync(TimeSpan position, CancellationToken ct = default) =>
             Answer();
+
+        public static readonly FrameLanding Landing = new(FrameLandingOutcome.Shown, TimeSpan.FromSeconds(1), TimelineId.Next());
+
+        public Task<Result<FrameLanding>> SeekToFrameAsync(TimeSpan position, CancellationToken ct = default) =>
+            Task.FromResult(Failure is null ? Result<FrameLanding>.Ok(Landing) : Result<FrameLanding>.Fail(Failure));
 
         public Task<Result> SetRepeatModeAsync(RepeatMode mode, CancellationToken ct = default) =>
             Answer();

@@ -265,8 +265,8 @@ the last picture.
 ## Decision 6: each request has one landing, which the item runtime decides
 
 **Date:** 2026-12-23
-**Status:** Accepted. Implemented (2026-12-23) for paused and playing seeks, up to the controller.
-`SeekToFrameAsync` on the public interfaces and the seek bar are not built.
+**Status:** Accepted. Implemented (2026-12-23), apart from the seek bar. `Busy` comes with the step
+(decision 9).
 
 ### Context
 

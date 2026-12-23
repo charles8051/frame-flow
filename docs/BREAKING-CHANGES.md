@@ -11,6 +11,47 @@ where it is not obvious — why the change was worth making.
 **Read the first entry of any group carefully.** Most breaks here are compile
 errors, which announce themselves. A few are not, and those are called out.
 
+## Unreleased — since `v0.19.1`
+
+### 1. `SeekAsync` on a paused player shows the frame at its target
+
+**A change in behaviour, not a compile error.**
+
+A seek on a paused item with moving video now decodes and shows one frame: the last one at or before the
+target, or the last of the item when the target is past it (#544). The player stays paused, and no sound
+is heard. It used to move the position and leave the old picture until Play. A pause that comes before a
+playing item has shown a frame shows one too.
+
+**Who hits this.**
+- An application that seeks while paused and relies on the old picture staying.
+- A video sink that expects no frame between a pause and the next play.
+
+**What to write instead.** Nothing, in most applications. To keep the old picture, hold the seek until
+Play.
+
+### 2. `IMediaTransport` and `IPlaybackController` gain `SeekToFrameAsync`
+
+**A compile error for a type of your own that implements either.**
+
+`SeekToFrameAsync` seeks as `SeekAsync` does, and completes when the frame has been handed to the video
+sink or when it is known that none will be. Its `FrameLanding` says which.
+
+**Who hits this.** A test double or a wrapper that implements `IMediaTransport`, `IMediaPlayer` or
+`IPlaybackController`.
+
+**What to write instead.** A wrapper passes the call on. A double that shows nothing answers that:
+
+```csharp
+public Task<Result<FrameLanding>> SeekToFrameAsync(TimeSpan position, CancellationToken ct = default) =>
+    Task.FromResult(Result<FrameLanding>.Ok(new(FrameLandingOutcome.NoFrame, TimeSpan.Zero, TimelineId.None)));
+```
+
+### Not breaking, but worth knowing
+
+- **A pause of a paused player no longer cancels a seek under way.** The pause is refused with
+  `ErrorCategory.InvalidOperation`, as before. It used to cancel the seek first, so the position could stay
+  where it was.
+
 ## `v0.19.0` — since `v0.18.0`
 
 ### 1. A run of failed items ends in `Ended`, and no longer in `Error`

@@ -6,8 +6,8 @@ type: feature-spec
 # Frame step: a paused player shows the frame it is on
 
 **Status:** Accepted. Phase 1 is built: a paused seek shows its frame, a pause before the first frame
-shows one, and Play goes on from it. Phases 2 and 3 are not built: see [Phases](#phases). Living
-document, rewritten as the feature changes.
+shows one, and Play goes on from it. Of phase 2, `SeekToFrameAsync` is built and the seek bar's drag is
+not. Phase 3 is not built: see [Phases](#phases). Living document, rewritten as the feature changes.
 
 **Date:** 2026-12-23.
 
@@ -30,10 +30,10 @@ can then scrub a paused video, and an application can step through it.
 A paused seek shows the frame at its target, also past the last frame. So does a pause that comes before
 a playing item has shown a frame. What is left:
 
-- **A caller cannot tell when a seek has landed.** `IMediaTransport.SeekAsync` completes when the
-  seek is accepted. `ScrubSeekDispatcher` awaits it to keep one seek in flight, so it sends the next
-  target at once, and each seek cancels the one before it. While a drag goes on, a seek whose walk
-  from the keyframe is longer than the time to the next pointer event may show no frame.
+- **A drag does not wait for its frames.** `IMediaTransport.SeekAsync` completes when the seek is
+  accepted. `ScrubSeekDispatcher` awaits it to keep one seek in flight, so it sends the next target at
+  once, and each seek cancels the one before it. While a drag goes on, a seek whose walk from the
+  keyframe is longer than the time to the next pointer event may show no frame.
 - **There is no step.** `IMediaTransport` has play, pause and seek (#544).
 - **A playing seek starts on the frame after the one asked for.** The run's floor admits the first frame
   at or after the target. This stays (decision 3).
@@ -184,8 +184,7 @@ if (step is { IsSuccess: true, Value.Outcome: FrameLandingOutcome.Shown })
 1. **A paused seek shows its frame.** The still run, its selection and delivery, the landing inside
    the runtime, a pause before the first frame, and Play from a still run (decisions 1 to 8).
    Built.
-2. **Waiting for it.** `SeekToFrameAsync`, and the seek bar's drag (decision 6). The landing of a playing
-   seek is built up to the controller. No caller can ask yet.
+2. **Waiting for it.** `SeekToFrameAsync`, and the seek bar's drag (decision 6). The first is built.
 3. **Stepping**, in both directions and from `Ended` (decision 9). Fix #680 first.
 
 Each phase is usable alone.

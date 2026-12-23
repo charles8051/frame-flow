@@ -109,6 +109,7 @@ FrameFlow.Playback.IPlaybackController.PositionTick.get -> System.IObservable<Sy
 FrameFlow.Playback.IPlaybackController.RepeatMode.get -> FrameFlow.Media.RepeatMode
 FrameFlow.Playback.IPlaybackController.RepeatModeChanged.get -> System.IObservable<FrameFlow.Media.StateTransition<FrameFlow.Media.RepeatMode>>!
 FrameFlow.Playback.IPlaybackController.SeekAsync(System.TimeSpan position, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<FrameFlow.Media.Result>!
+FrameFlow.Playback.IPlaybackController.SeekToFrameAsync(System.TimeSpan position, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<FrameFlow.Media.Result<FrameFlow.Playback.FrameLanding>>!
 FrameFlow.Playback.IPlaybackController.SeekStateChanged.get -> System.IObservable<FrameFlow.Media.StateTransition<FrameFlow.Media.SeekState>>!
 FrameFlow.Playback.IPlaybackController.SeekingState.get -> FrameFlow.Media.SeekState
 FrameFlow.Playback.IPlaybackController.SetRepeatModeAsync(FrameFlow.Media.RepeatMode mode, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<FrameFlow.Media.Result>!
