@@ -32,6 +32,10 @@ NVIDIA runtimes, whose licenses conflict with the AGPL. The text is the same as 
 combine both libraries with any of those components. A new dependency with a conflicting license needs an entry there
 first.
 
+**Amended 2026-12-24:** the list also covers Avalonia, which `FrameFlow.Avalonia` uses. Avalonia is MIT, but its calendar
+and autocomplete controls come from the Silverlight Toolkit under the Ms-PL. The FSF considers the Ms-PL incompatible with
+the GPL family.
+
 ### Decision 3: A commercial license stays available
 
 This needs one copyright holder, or a written grant from each contributor. GPL and AGPL code from other projects is still
