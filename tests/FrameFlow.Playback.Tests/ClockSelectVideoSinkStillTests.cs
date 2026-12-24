@@ -187,6 +187,115 @@ public sealed partial class ClockSelectVideoSinkTests
         Assert.Equal([At7, At7], sink.PresentedPts);
     }
 
+    [Fact]
+    public async Task AStillRunThatPlays_ShowsTheFramesAfterItsOwn_EachAtItsTime_AndNoneTwice()
+    {
+        // The clock stands on the target, inside the frame shown.
+        var clock = new FakeClock();
+        clock.Advance(At7 + TimeSpan.FromMilliseconds(10));
+        var sink = new RecordingSink();
+        await using var pacer = new ClockSelectVideoSink(sink, clock, capacity: 4);
+        pacer.Pause();
+        pacer.BeginRun(still: true);
+        foreach (var at in new[] { At7, At7 + Frame, At7 + Frame * 2 })
+            await pacer.PresentAsync(new CountedFrame(at), default);
+        await Ask(pacer, 1);
+
+        // Played while it is paused, it waits for the clock, whatever is in the ring.
+        var parked = await pacer.ParkedGenerationAsync();
+        pacer.PlayStillRun();
+        await pacer.WaitForParkAfterAsync(parked);
+        Assert.Equal([At7], sink.PresentedPts);
+        Assert.Equal(TimeSpan.Zero, pacer.PresentationLag); // the frame shown is this run's latest
+
+        parked = await pacer.ParkedGenerationAsync();
+        pacer.Resume();
+        await pacer.WaitForParkAfterAsync(parked);
+        Assert.Equal([At7], sink.PresentedPts);
+
+        clock.Advance(At7 + Frame);
+        await sink.WaitForCountAsync(2);
+        clock.Advance(At7 + Frame * 2);
+        await sink.WaitForCountAsync(3);
+        Assert.Equal([At7, At7 + Frame, At7 + Frame * 2], sink.PresentedPts);
+    }
+
+    [Fact]
+    public async Task TheLastFrameOfAStillRun_HasItsTimeOnScreen_BeforeTheRunEnds()
+    {
+        var clock = new FakeClock();
+        clock.Advance(At7);
+        var sink = new RecordingSink();
+        await using var pacer = new ClockSelectVideoSink(sink, clock, capacity: 4);
+        pacer.Pause();
+        pacer.BeginRun(still: true);
+        var last = new CountedFrame(At7);
+        await pacer.PresentAsync(last, default);
+        await Ask(pacer, 1);
+
+        var parked = await pacer.ParkedGenerationAsync();
+        pacer.SignalInputComplete();
+        var drain = pacer.WaitForDrainAsync(default);
+        await pacer.WaitForParkAfterAsync(parked);
+        Assert.False(drain.IsCompleted, "the player is paused on the frame");
+
+        parked = await pacer.ParkedGenerationAsync();
+        pacer.PlayStillRun();
+        await pacer.WaitForParkAfterAsync(parked);
+        pacer.Resume();
+        Assert.False(drain.IsCompleted, "the frame has not had its time");
+
+        clock.Advance(At7 + last.Duration);
+        await drain.WaitAsync(ItemRuntimeRig.Bound);
+        Assert.Single(sink.PresentedPts);
+    }
+
+    [Fact]
+    public async Task ARequestLeftWhenAStillRunPlays_IsNotAnswered()
+    {
+        var clock = new FakeClock();
+        var sink = new RecordingSink();
+        var pacer = new ClockSelectVideoSink(sink, clock, capacity: 4);
+        pacer.BeginRun(still: true);
+        var answers = 0;
+        pacer.RequestStillFrame(new StillFrameRequest(1, After: null), _ => Interlocked.Increment(ref answers));
+
+        pacer.PlayStillRun();
+        clock.Advance(At7);
+        await pacer.PresentAsync(new CountedFrame(At7), default);
+        await sink.WaitForCountAsync(1);
+        await pacer.DisposeAsync();
+
+        Assert.Equal(0, answers);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARunHasShownAFrame_FromTheSinksCallOn_AndTheNextRunHasNot(bool still)
+    {
+        var clock = new FakeClock();
+        clock.Advance(At7);
+        ClockSelectVideoSink? pacer = null;
+        bool? inTheCall = null;
+        var sink = new RecordingSink { OnPresent = () => inTheCall ??= pacer!.HasShownFrame };
+        await using var created = pacer = new ClockSelectVideoSink(sink, clock, capacity: 4);
+        pacer.BeginRun(still: still);
+        Assert.False(pacer.HasShownFrame);
+
+        await pacer.PresentAsync(new CountedFrame(At7), default);
+        if (still)
+            await Ask(pacer, 1);
+        else
+            await sink.WaitForCountAsync(1);
+        Assert.True(inTheCall);
+        Assert.True(pacer.HasShownFrame);
+
+        pacer.Flush();
+        pacer.BeginRun();
+        Assert.False(pacer.HasShownFrame);
+    }
+
     private static async Task<StillFrameLanding> Ask(ClockSelectVideoSink pacer, long number, TimeSpan? after = null)
     {
         var answered = new TaskCompletionSource<StillFrameLanding>(TaskCreationOptions.RunContinuationsAsynchronously);

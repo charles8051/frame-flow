@@ -1,6 +1,7 @@
 // Copyright 2026 Charles Lee
 // SPDX-License-Identifier: PolyForm-Small-Business-1.0.0
 
+using System.Collections.Concurrent;
 using FrameFlow.Playback.Core;
 using Xunit.Abstractions;
 using Action = FrameFlow.Playback.Core.ItemRuntimeAction;
@@ -26,7 +27,8 @@ namespace FrameFlow.Playback.Tests;
 /// at the end of the stream. So is the wallclock the runtime owns, which the core's actions start,
 /// pause and resume with the position clock and which the controller's freeze leaves running. Time
 /// passes between any two events, so a wallclock left running while the position clock stands still
-/// reads ahead of it until the two are seated together again (#739). In a still run the source may say
+/// reads ahead of it until the two are seated together again (#739). How far the item has got as a pause
+/// reads it, and whether its run has shown a frame, are anything at all. In a still run the source may say
 /// how its walk ended, and the pacer may answer the delivery it was asked for.
 /// </para>
 /// <para>
@@ -54,6 +56,16 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
     private static readonly TimeSpan OtherTarget = TimeSpan.FromSeconds(6);
     private static readonly TimeSpan PastTheEnd = TimeSpan.FromSeconds(12);
 
+    // What a pause may read: a clock before most runs' starts, one past the start of a run from the
+    // target, one past the item's end, and a frame already shown.
+    private static readonly ItemRunProgress[] Progresses =
+    [
+        new(Clock, FrameShown: false),
+        new(TimeSpan.FromSeconds(4), FrameShown: false),
+        new(TimeSpan.FromSeconds(7), FrameShown: false),
+        new(TimeSpan.FromSeconds(4), FrameShown: true),
+    ];
+
     private static readonly Exception Boom = new InvalidOperationException("boom");
 
     // A fault from outside the run's work: the pacer's delivery, or an immediate action that threw.
@@ -72,10 +84,17 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
         new("audio and video", ItemRuntimeTranscript.AudioAndVideo, Attached: true, LatenessRecovery: true),
         new("video only", ItemResources.Clock | Media | ItemResources.VideoDecoder | ItemResources.Pacer, true, false),
         // The audio sink masters the clock, so the open frees the wallclock.
+        new(
+            "audio masters the video",
+            Media | ItemResources.VideoDecoder | ItemResources.AudioDecoder | ItemResources.Pacer,
+            true,
+            false
+        ),
+        new("a source that cannot seek", ItemRuntimeTranscript.AudioAndVideo, true, false, CanSeek: false, KeepsStarts: false),
         new("audio only", Media | ItemResources.AudioDecoder, true, false),
         // No sink for any stream: a run is only its end of stream.
         new("nothing to play", ItemResources.Clock | Media, true, false),
-        new("prepared ahead", ItemRuntimeTranscript.AudioAndVideo, Attached: false, LatenessRecovery: false),
+        new("prepared ahead", ItemRuntimeTranscript.AudioAndVideo, Attached: false, LatenessRecovery: false, KeepsStarts: false),
     }.ToDictionary(s => s.Name);
 
     public static TheoryData<string> Shapes
@@ -144,12 +163,49 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
         Assert.Contains(walk, n => n.State.Still is { AudioDropped: true, Delivery: null }); // rests on its frame without its audio
         Assert.Contains(walk, n => n.State is { Still.Delivery: null, OpenRequest: null, Status: ItemRunStatus.Running }); // resting on its frame
         Assert.Contains(walk, n => n.State.Still is not null && !n.State.Played);
+        Assert.Contains(walk, n => n.State is { Still: null, RunEnd: ItemRunEnd.Owed, Command: { Stage: ItemCommandStage.ResumingAudio } }); // its end is raised by the resume
+        Assert.Contains(walk, n => n.State is { Still: null, RunEnd: ItemRunEnd.Held, Command: null, Status: ItemRunStatus.Running }); // the resume was cut short
         Assert.Contains(walk, n => n.State is { Still: null, WalkAction: not ItemWalkAction.None, DisposeRequested: true });
+        Assert.Contains(walk, n => n.State.Still is not null && n.Model.ForAPause);
+        Assert.Contains(walk, n => n.State.Still is { GoingBack: true } && n.Model.ForAPause);
     }
+
+    // The two rules of where a pause's still run starts are told apart by who masters the clock.
+    [Theory]
+    [InlineData("audio and video", false)]
+    [InlineData("video only", false)]
+    [InlineData("audio masters the video", true)]
+    public void AStillRunOfAPause_StartsPastItsRunsStart_OnlyWhereTheAudioMastersTheClock(string shape, bool expected)
+    {
+        var starts = Walk(ShapesByName[shape])
+            .Keys.Where(n => n.Model.ForAPause && n.State.Still is not null)
+            .Select(n => n.State.Still!.Target)
+            .Distinct()
+            .ToArray();
+
+        Assert.NotEmpty(starts);
+        Assert.Equal(expected, starts.Contains(TimeSpan.FromSeconds(4)));
+    }
+
+    [Fact]
+    public void AStillRunOfAPause_IsNeverStarted_OnASourceThatCannotSeek() =>
+        Assert.DoesNotContain(Walk(ShapesByName["a source that cannot seek"]).Keys, n => n.Model.ForAPause);
 
     // ── The walk ────────────────────────────────────────────────────────────
 
-    private sealed record Shape(string Name, ItemResources Resources, bool Attached, bool LatenessRecovery)
+    /// <param name="KeepsStarts">
+    /// Whether a state's key has where its run started. Only a pause before the first frame reads that.
+    /// It multiplies the states, so two shapes go without: one never reads it, and in the other a pause
+    /// goes back to the source's start, the rest of what follows being the same as in the first shape.
+    /// </param>
+    private sealed record Shape(
+        string Name,
+        ItemResources Resources,
+        bool Attached,
+        bool LatenessRecovery,
+        bool CanSeek = true,
+        bool KeepsStarts = true
+    )
     {
         public bool HasAudio => (Resources & ItemResources.AudioDecoder) != 0;
 
@@ -193,7 +249,7 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
     /// <summary>A command the shell owes an answer, and what it was sent with.</summary>
     /// <param name="Id">Its number.</param>
     /// <param name="Kind">Which command.</param>
-    /// <param name="Target">Where it positions, if it does: a seek's target, a rewind's position, an open's start, and where the clock stood for a play or a warm-up.</param>
+    /// <param name="Target">Where it positions, if it does: a seek's target, a rewind's position, an open's start, where the clock stood for a play or a warm-up, and where a pause's still run is due.</param>
     /// <param name="PlaysOn">Whether it was sent to a runtime that had played, with the clock running.</param>
     /// <param name="Cancelled">Whether its caller has cancelled it.</param>
     private sealed record Owed(int Id, ItemCommandKind Kind, TimeSpan? Target, bool PlaysOn, bool Cancelled);
@@ -231,8 +287,35 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
         /// <summary>The pump of the run started last has waited on the audio, if it is a still one.</summary>
         public bool AudioWaits { get; init; }
 
-        /// <summary>The run started last is a still one.</summary>
+        /// <summary>The run started last is a still one, and no play has gone on over it.</summary>
         public bool StillRun { get; init; }
+
+        /// <summary>The run started last was started still, so its pump says when it waits on the audio.</summary>
+        public bool StartedStill { get; init; }
+
+        /// <summary>The sink has the frame that run was started for.</summary>
+        public bool Shown { get; init; }
+
+        /// <summary>That run's end is not raised as it comes: no play has opened the gates over it yet.</summary>
+        public bool HoldsEnd { get; init; }
+
+        /// <summary>That run has played to its end, and the end has not been raised.</summary>
+        public bool EndHeld { get; init; }
+
+        /// <summary>The run started last, or a still run it went back from, was started by a pause.</summary>
+        public bool ForAPause { get; init; }
+
+        /// <summary>
+        /// The item is where the open or a reposition put it: no run has started from there, and no
+        /// reposition has begun to leave it.
+        /// </summary>
+        public bool Positioned { get; init; } = true;
+
+        /// <summary>Where the run started last started, or the next one will.</summary>
+        public TimeSpan RunStart { get; init; }
+
+        /// <summary>Where the item's runs stop, from the open or a rewind.</summary>
+        public TimeSpan? ItemEnd { get; init; }
 
         /// <summary>The source of that run has said how its walk ended, or has released a frame.</summary>
         public bool WalkEnded { get; init; }
@@ -292,8 +375,14 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
 
     private sealed record Node(ItemRuntimeState State, Model Model);
 
+    // One walk of each shape serves every test that reads it.
+    private static readonly ConcurrentDictionary<string, Lazy<Dictionary<Node, (Node? Parent, Event? Event)>>> Walks = new();
+
+    private static Dictionary<Node, (Node? Parent, Event? Event)> Walk(Shape shape) =>
+        Walks.GetOrAdd(shape.Name, _ => new(() => WalkOf(shape))).Value;
+
     // Breadth first, each canonical state once, keeping the event that first reached it.
-    private static Dictionary<Node, (Node? Parent, Event? Event)> Walk(Shape shape)
+    private static Dictionary<Node, (Node? Parent, Event? Event)> WalkOf(Shape shape)
     {
         var root = new Node(
             ItemRuntimeState.Initial(shape.Attached, shape.LatenessRecovery),
@@ -305,7 +394,7 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
         {
             foreach (var e in Events(shape, node))
             {
-                var next = Canonical(Apply(shape, node, e, () => PathTo(seen, node)));
+                var next = Canonical(shape, Apply(shape, node, e, () => PathTo(seen, node)));
                 if (seen.TryAdd(next, (node, e)))
                     queue.Enqueue(next);
             }
@@ -326,17 +415,29 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
     // Holds the run numbers relative to the current run and the command's number as 1. Each check
     // compares them only with the current ones, so the renumbered state checks the same. The item's
     // start is left out: the core only hands it to a still run's selection.
-    private static Node Canonical(Node node)
+    private static Node Canonical(Shape shape, Node node)
     {
         var (state, model) = node;
         var shift = state.Run;
+
+        // Where a run that has been stopped started is not read again.
+        var start =
+            !shape.KeepsStarts || state.Status is ItemRunStatus.Stopping or ItemRunStatus.Stopped
+                ? TimeSpan.Zero
+                : state.RunStart;
         return new Node(
             state with
             {
                 Run = 0,
                 ItemStart = TimeSpan.Zero,
+                RunStart = start,
                 Command = state.Command is { } c
-                    ? c with { Id = 1, Deferred = c.Deferred is { } d ? d with { Command = 1 } : null }
+                    ? c with
+                    {
+                        Id = 1,
+                        Deferred = c.Deferred is { } d ? d with { Command = 1 } : null,
+                        Progress = c.Stage == ItemCommandStage.PausingAudio ? c.Progress : default, // read nowhere else
+                    }
                     : null,
                 OpenRequest = RequestOf(state.OpenRequest),
                 LastDelivery = 1,
@@ -345,18 +446,23 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
             model with
             {
                 StillRun = model.StillRun && (model.Working != ItemWork.None || model.Live is not null),
-                AudioWaits = model.AudioWaits && model.StillRun && (model.Working != ItemWork.None || model.Live is not null),
+                StartedStill = model.StartedStill && (model.Working != ItemWork.None || model.Live is not null),
+                Shown = model.Shown && model.Live is not null,
+                HoldsEnd = model.HoldsEnd && model.Live is not null,
+                ForAPause = model.ForAPause && state.Still is not null,
+                RunStart = start,
+                AudioWaits = model.AudioWaits && model.StartedStill && (model.Working != ItemWork.None || model.Live is not null),
                 WalkEnded = model.WalkEnded && model.StillRun && (model.Working != ItemWork.None || model.Live is not null),
                 Delivery = DeliveryOf(model.Delivery),
                 Request = RequestOf(model.Request),
                 WorkRun = model.Working == ItemWork.None ? 0 : model.WorkRun - shift,
                 Live = model.Live - shift,
                 Outstanding = model.Outstanding is { } owed ? owed with { Id = owed.Id == state.Command?.Id ? 1 : -1 } : null,
-                Awaiting = model.Awaiting is Action.StartRun start
-                    ? start with
+                Awaiting = model.Awaiting is Action.StartRun starts
+                    ? starts with
                     {
-                        Run = start.Run - shift,
-                        Still = start.Still is { } selects ? selects with { ItemStart = null } : null,
+                        Run = starts.Run - shift,
+                        Still = starts.Still is { } selects ? selects with { ItemStart = null } : null,
                     }
                     : model.Awaiting,
             }
@@ -387,7 +493,8 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
         yield return new Feed(new Input.Initialize(Fresh, Start, End));
         yield return new Feed(new Input.WarmUp(Fresh, Clock));
         yield return new Feed(new Input.Play(Fresh, Clock, paused));
-        yield return new Feed(new Input.Pause(Fresh));
+        foreach (var progress in shape.HasAudio ? Progresses[..1] : Progresses)
+            yield return new Feed(new Input.Pause(Fresh, progress));
         yield return new Feed(new Input.Seek(Fresh, Target, paused));
         yield return new Feed(new Input.Seek(Fresh, OtherTarget, paused));
         yield return new Feed(new Input.Rewind(Fresh, TimeSpan.Zero, End, paused));
@@ -407,7 +514,11 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
         switch (model.Awaiting)
         {
             case Action.Open:
-                yield return new Feed(new Input.Opened(shape.Resources, Duration, shape.HasVideo));
+                yield return new Feed(new Input.Opened(shape.Resources, Duration, shape.HasVideo, shape.CanSeek));
+                break;
+            case Action.PauseAudio when state.Command is { Stage: ItemCommandStage.PausingAudio }:
+                foreach (var progress in Progresses)
+                    yield return new Feed(new Input.Performed(ItemActionOutcome.Ok) { Progress = progress });
                 break;
             case not null:
                 yield return new Feed(new Input.Performed(ItemActionOutcome.Ok));
@@ -439,8 +550,9 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
             yield return new Feed(new Input.StillWalkEnded(model.WorkRun, StillFrameOutcome.BeganTooLate, OnlyUntimed: false));
         }
 
-        // The pump may wait on the audio at any time while it runs, a stopped run's included.
-        if (model is { StillRun: true, AudioWaits: false } && shape.HasAudio && (model.Working & ItemWork.Pump) != 0)
+        // The pump may wait on the audio at any time while it runs, a stopped run's included, and so
+        // may that of a run a play has gone on over.
+        if (model is { StartedStill: true, AudioWaits: false } && shape.HasAudio && (model.Working & ItemWork.Pump) != 0)
             yield return new Feed(new Input.StillAudioWaiting(model.WorkRun));
 
         if (model.Delivery is { } delivery)
@@ -463,7 +575,7 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
         {
             Input? next = at.Model switch
             {
-                { Awaiting: Action.Open } => new Input.Opened(shape.Resources, Duration, shape.HasVideo),
+                { Awaiting: Action.Open } => new Input.Opened(shape.Resources, Duration, shape.HasVideo, shape.CanSeek),
                 { Awaiting: not null } => new Input.Performed(ItemActionOutcome.Ok),
                 { Working: not ItemWork.None } m => new Input.WorkEnded(m.WorkRun, Pieces(m.Working).First(), ItemWorkEnding.Cancelled),
                 _ => null,
@@ -564,13 +676,13 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
             case Input.WorkEnded ended:
                 // The end of stream of a live run that played to its end, which nothing has stopped,
                 // of an item that has not faulted.
-                endOfStreamDue =
+                var reachedItsEnd =
                     ended.Ending == ItemWorkEnding.Completed
                     && ended.Work is ItemWork.Graph or ItemWork.EmptyEnd
                     && m.Live == ended.Run
-                    && !m.StillRun // held: the player is paused on a frame of it
                     && !m.Faulted;
-                m = m with { Working = m.Working & ~ended.Work };
+                endOfStreamDue = reachedItsEnd && !m.HoldsEnd; // held: the player is paused on a frame of it
+                m = m with { Working = m.Working & ~ended.Work, EndHeld = m.EndHeld || (reachedItsEnd && m.HoldsEnd) };
 
                 // A recovery walk's fault is reported each time; the item's, once.
                 faultFed = ended.Ending == ItemWorkEnding.Faulted && (ended.Work == ItemWork.Recovery || !m.Faulted);
@@ -587,8 +699,8 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
             case Input.StillWalkEnded:
                 m = m with { WalkEnded = true, Delivery = null };
                 break;
-            case Input.StillFrameAnswered:
-                m = m with { WalkEnded = true, Delivery = null };
+            case Input.StillFrameAnswered answered:
+                m = m with { WalkEnded = true, Delivery = null, Shown = answered.Landing.Kind == StillFrameLandingKind.Shown };
                 break;
             case Input.StillAudioWaiting:
                 m = m with { AudioWaits = true };
@@ -598,11 +710,48 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
                 break;
         }
 
+        // The command that begins in this step: one that was accepted, or one that waited for a walk's action.
+        var beginning =
+            accepted && after.Command?.Stage != ItemCommandStage.EndingWalk ? newCommand
+            : input is Input.Performed && before is { Command.Stage: ItemCommandStage.EndingWalk, DisposeRequested: false }
+                ? before.Command.Deferred
+            : null;
+        if (beginning is Input.Initialize initialize && before.Phase == ItemRuntimePhase.New)
+            m = m with { ItemEnd = initialize.End };
+        if (beginning is Input.Rewind rewinding && before.Phase == ItemRuntimePhase.Open)
+            m = m with { ItemEnd = rewinding.End };
+
+        // A pause that finds a run which has shown no frame, or a position no run has started from, owes a
+        // still run from there. It is decided as the audio falls silent. [[frame-step-adr/D7]]
+        var keepsStill = accepted && input is Input.Pause && before.Still is not null;
+        ItemRunProgress? read =
+            // One that waited for a walk's start finds that run stopped.
+            beginning is Input.Pause pausing && !keepsStill && !shape.HasAudio && (accepted || m.Live is null) ? pausing.Progress
+            : input is Input.Performed { Outcome: ItemActionOutcome.Ok, Progress: { } then }
+            && model.Outstanding is { Cancelled: false }
+            && !before.DisposeRequested
+                ? then
+            : null;
+        if (read is { } got && StillOfAPause(shape, m, got) is { } from)
+        {
+            var pause = owed.Values.Single(c => c.Kind == ItemCommandKind.Pause);
+            owed[pause.Id] = pause with { Target = from };
+        }
+
+        // A play goes on over a still run that is complete, and over no other. [[frame-step-adr/D8]]
+        var goesOnDue =
+            accepted
+            && input is Input.Play
+            && m is { Played: true, StillRun: true, Shown: true, AudioReleased: false }
+            && m.Live is not null;
+
         var teardown = after.Phase == ItemRuntimePhase.Disposed;
+        var goesOn = false;
         var faults = 0;
         var endsOfStream = 0;
         var attached = false;
         var released = false;
+        var stillFailed = false;
         foreach (var action in step.Actions)
         {
             switch (action)
@@ -610,7 +759,8 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
                 case Action.CancelRun cancel:
                     Ensure(m.Live == cancel.Run, "Cancels only the live run, and each run once");
                     Ensure(!m.SettleOwed, "Cancels no run whose settle is owed");
-                    m = m with { Live = null, EndRaised = false };
+                    Ensure(!goesOnDue, "A play over a complete still run keeps the run, so none of it plays twice");
+                    m = m with { Live = null, EndRaised = false, EndHeld = false };
                     break;
                 case Action.SetGates { Gates: ItemGates.Closed }:
                     m = m with { Gates = false, StillGates = false, AudioReleased = false };
@@ -621,13 +771,20 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
                         input is not Input.Dispose,
                         "A dispose opens no gate: what waits there would race the cancellation to the sinks"
                     );
+                    Ensure(
+                        after.Phase is not (ItemRuntimePhase.Disposing or ItemRuntimePhase.Disposed),
+                        "Nor does the end of the action a dispose waited for"
+                    );
                     Ensure(m.Attached, "A detached runtime opens no gate: what waits there would reach the sinks it shares");
-                    Ensure(m.Live is null || !m.StillRun, "Opens the audio's gate over no still run");
+                    Ensure(!m.StillRun, "Opens the audio's gate over no still run");
+                    endOfStreamDue |= m.EndHeld && !m.Faulted;
                     m = m with
                     {
                         Gates = true,
                         StillGates = false,
                         AudioReleased = false,
+                        HoldsEnd = false,
+                        EndHeld = false,
                         Audio = m.Audio == AudioModel.Primed && m.Live is not null ? AudioModel.Playing : m.Audio,
                     };
                     break;
@@ -646,8 +803,14 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
                 case Action.RequestStillFrame { Request: var ask }:
                     Ensure(m.StillRun && m.Live == after.Run && !m.WalkEnded, "Asks for a frame only of a still run that may yet have one");
                     Ensure(m.Delivery is null && ask.Number == before.LastDelivery + 1, "Asks for one delivery at a time, each with the next number");
-                    Ensure(requests.Count == 1, "Asks for a frame only for an open request");
+                    Ensure(requests.Count == 1 || m.ForAPause, "Asks for a frame only for an open request, or for a pause");
                     m = m with { Delivery = ask.Number };
+                    break;
+                case Action.PlayStillRun:
+                    Ensure(goesOnDue && !goesOn, "Has a still run play only for a play, once, when its frame is shown and its audio is still held");
+                    Ensure(!m.Gates && !m.StillGates, "Has a still run play only behind shut gates");
+                    goesOn = true;
+                    m = m with { StillRun = false };
                     break;
                 case Action.RetireStillFrame:
                     Ensure(m.Delivery is not null, "Retires only a delivery that is outstanding");
@@ -685,6 +848,7 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
                     break;
                 case Action.FlushPacer:
                     Ensure(m.Working == ItemWork.None, "Flushes the pacer only once no work is pending");
+                    m = m with { Positioned = false }; // the first thing a reposition does once the run has ended
                     break;
                 case Action.ReleaseSettle:
                     Ensure(m.SettleOwed, "Releases only a hold a run took for its settle");
@@ -705,6 +869,8 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
                     m = m with
                     {
                         WallclockAhead = m.WallclockAhead && !seat.Shared,
+                        RunStart = seat.Target,
+                        Positioned = true,
                         DetachedSeat = seat.Shared ? m.DetachedSeat : seat.Target,
                     };
                     break;
@@ -798,6 +964,15 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
                         m = m with { Faulted = true };
                     }
                     break;
+                case Action.ReportStillFailed failed:
+                    Ensure(
+                        input is Input.Performed { Outcome: ItemActionOutcome.Failed } broke
+                            && ReferenceEquals(broke.Error, failed.Error)
+                            && model.Outstanding is { Kind: ItemCommandKind.Pause, Target: not null, Cancelled: false },
+                        "Reports a failure to show a pause's frame only as one of its actions fails"
+                    );
+                    stillFailed = true;
+                    break;
                 case Action.CutShort cut:
                     Ensure(m.Awaiting is not null && cut.Command == before.Command?.Id, "Cuts short only the action under way, of the command carrying it");
                     Ensure(after.DisposeRequested, "Cuts short an action only for a dispose");
@@ -805,8 +980,8 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
                 case Action.RaiseEndOfStream end:
                     endsOfStream++;
                     Ensure(
-                        input is Input.WorkEnded { Ending: ItemWorkEnding.Completed, Work: ItemWork.Graph or ItemWork.EmptyEnd },
-                        "Raises the end of stream only when a run's graph, or its empty end, completes"
+                        endOfStreamDue,
+                        "Raises the end of stream only when a run's graph, or its empty end, completes, or once the gates open over a run that was held at its end"
                     );
                     Ensure(end.Run == after.Run && m.Live == end.Run, "Raises the end of stream only of the current run, while it is live");
                     Ensure(!m.EndRaised, "Raises a run's end of stream once");
@@ -841,6 +1016,11 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
         }
         Ensure(faults == (faultFed ? 1 : 0), "Reports every fault once");
         Ensure(endsOfStream == (endOfStreamDue ? 1 : 0), "Raises the end of stream of a live run that played to its end, once");
+        Ensure(goesOn == goesOnDue, "A play goes on over a still run that is complete");
+        Ensure(
+            !goesOn || (shape.HasAudio ? step.Awaited is Action.ResumeAudio : step.Awaited is null && after.Command is null),
+            "A play over a complete still run is a resume from there"
+        );
         Ensure(attached == attachDue, "An attach seats the shared clocks of a detached runtime");
 
         if (step.Awaited is { } awaited)
@@ -888,8 +1068,15 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
                         EndRaised = false,
                         SettleOwed = start.HoldForSettle,
                         StillRun = start.Still is not null,
+                        StartedStill = start.Still is not null,
+                        HoldsEnd = start.Still is not null,
+                        EndHeld = false,
+                        Shown = false,
                         WalkEnded = false,
                         AudioWaits = false,
+                        ForAPause = walksBack ? m.ForAPause : start.Still is not null && carrying?.Kind == ItemCommandKind.Pause,
+                        RunStart = start.Floor,
+                        Positioned = false,
                     };
                     Ensure(!m.AudioReleased, "Starts every run with its audio");
                     break;
@@ -978,8 +1165,18 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
                     break;
                 case ItemCommandKind.Pause:
                     Ensure(
-                        !m.Gates && !m.StillGates && m.Clock != ClockModel.Running && m.Audio != AudioModel.Playing,
-                        "A pause leaves the gates shut, the clock still and the audio silent"
+                        !m.Gates && m.Clock != ClockModel.Running && m.Audio != AudioModel.Playing,
+                        "A pause leaves the audio's gate shut, the clock still and the audio silent"
+                    );
+                    Ensure(
+                        command.Target is null
+                            ? (after.Still is not null) == keepsStill && !stillFailed
+                            : (after.Still is null) == (stillFailed || m.Faulted),
+                        "A pause that owes a frame leaves a still run, unless it failed or the item faulted, and any other starts none"
+                    );
+                    Ensure(
+                        !keepsStill || (step.Awaited is null && step.Actions is [Action.CompleteCommand] && after == before),
+                        "A pause of an item that has a still run changes nothing"
                     );
                     break;
                 case ItemCommandKind.Seek or ItemCommandKind.Rewind when m.Opened:
@@ -1009,6 +1206,11 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
         m = Elapse(m);
 
         // The state and the shell agree.
+        Ensure(
+            m.Live is null && after.Status != ItemRunStatus.Idle || after.RunStart == m.RunStart,
+            "The state knows where the current run started, or the next one will"
+        );
+        Ensure(after.ItemEnd == m.ItemEnd, "The state knows where the item's runs stop");
         var starting = after.IsStartingRun ? ItemRuntimeProtocol.WorkOf(after) & ~after.EndedBeforeStart : ItemWork.None;
         Ensure(after.Resources == m.Alive, "The state names what the shell holds");
         Ensure(m.Working == ItemWork.None || m.WorkRun == after.Run, "Only the current run has work pending");
@@ -1052,6 +1254,9 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
             "The state knows whether the gates are open"
         );
         Ensure(!m.StillGates || after.Still is not null, "The video's gate alone is open only in a still run");
+        Ensure(after.Still is null || after.Still.Shown == m.Shown, "The state knows whether the still run's frame was shown");
+        Ensure(m.Live is null || (after.RunEnd != ItemRunEnd.Raised) == m.HoldsEnd, "The state knows whether the run's end would be held");
+        Ensure(m.Live is null || m.Faulted || (after.RunEnd == ItemRunEnd.Owed) == m.EndHeld, "The state knows whether the run's end is held");
         Ensure(after.Still?.Delivery == m.Delivery, "The state knows which delivery the pacer owes");
         Ensure(
             !(m.Delivery is not null && m.AudioWaits) || m.AudioReleased,
@@ -1114,6 +1319,23 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
         return new Node(after, m);
     }
 
+    // Where the still run a pause owes starts, or null when it owes none.
+    private static TimeSpan? StillOfAPause(Shape shape, Model m, ItemRunProgress progress)
+    {
+        var shows = shape is { HasVideo: true, HasPacer: true, CanSeek: true } && m is { Attached: true, Opened: true, Played: true, Faulted: false };
+        var nothingShown =
+            m.Live is null
+                ? m.Positioned
+                : !progress.FrameShown && (m.Working & ItemWork.Graph) != 0;
+        if (!shows || !nothingShown)
+            return null;
+        if ((m.Alive & ItemResources.Clock) != 0)
+            return m.RunStart; // it runs whether or not anything plays
+
+        var at = new[] { m.RunStart, progress.ClockPosition }.Max();
+        return m.ItemEnd is { } end && m.RunStart < end && at >= end ? null : at;
+    }
+
     // Time passes before the next event: a wallclock that runs while the position clock stands still
     // runs ahead of it.
     private static Model Elapse(Model m) =>
@@ -1150,6 +1372,6 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
     // What an awaited action that failed or was cancelled left: a start that fails started nothing.
     private static Model Failed(Model m, Action awaited) =>
         awaited is Action.StartRun
-            ? m with { Working = ItemWork.None, Live = null, Clean = true, SettleOwed = false }
+            ? m with { Working = ItemWork.None, Live = null, Clean = true, Positioned = true, SettleOwed = false }
             : m;
 }

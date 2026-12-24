@@ -212,6 +212,13 @@ internal sealed class SubstrateMedia : IItemMedia
         _videoDecoder is not null && _demux?.MediaInfo.VideoStreams is [{ IsAttachedPicture: false }, ..];
 
     /// <inheritdoc/>
+    // [[frame-step-adr/D9]]
+    public bool CanSeek => _demux is DemuxSession { CanSeek: true };
+
+    /// <inheritdoc/>
+    public bool HasShownFrame => _pacer?.HasShownFrame ?? false;
+
+    /// <inheritdoc/>
     public Task? FirstFrameDecoded => _videoDecoder?.FirstFrameDecoded;
 
     /// <inheritdoc/>
@@ -537,7 +544,7 @@ internal sealed class SubstrateMedia : IItemMedia
 
             // A pump that no audio paces would drop video packets out of a still run, so it waits
             // for room instead. [[frame-step-adr/D2]]
-            decoder.DropNewestWhenQueueFull = still is null && _settings.AudioSink is not null;
+            decoder.DropNewestWhenQueueFull = still is null && DropsWhenQueueFull;
 
             // Every frame of a still run is decoded and read back, from its first packet. The
             // recovery walk sets the same as it starts, and it starts beside the decode, not before.
@@ -575,6 +582,22 @@ internal sealed class SubstrateMedia : IItemMedia
 
     /// <inheritdoc/>
     public void RetireStillFrame() => _pacer?.RetireStillFrame();
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The readback rate and the discard level of a still run are those a run that plays begins with,
+    /// and the lateness-recovery walk has left them there: it reads no lateness in a still run.
+    /// </remarks>
+    // [[frame-step-adr/D8]]
+    public void PlayStillRun()
+    {
+        if (_videoDecoder is { } decoder)
+            decoder.DropNewestWhenQueueFull = DropsWhenQueueFull;
+        _pacer?.PlayStillRun();
+    }
+
+    // What a run that plays does with a video packet when its decoder's queue is full (ADR-0060).
+    private bool DropsWhenQueueFull => _settings.AudioSink is not null;
 
     /// <summary>
     /// Has the decoders stamp the timeline of the run about to start on everything they decode from

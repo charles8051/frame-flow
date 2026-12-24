@@ -5,7 +5,7 @@ namespace FrameFlow.Playback.Core;
 
 /// <summary>
 /// The still run of a paused item: a run that shows one frame, and stays behind it. It outlives the
-/// command that asked for it, and any newer command ends it.
+/// command that asked for it, and ends when a newer one is taken.
 /// </summary>
 /// <remarks>
 /// Where the clocks stand, which frame is wanted and where the demuxer is aimed are three values. A
@@ -25,6 +25,13 @@ internal sealed record ItemStillRun(TimeSpan Target, StillFrameBound Bound, Stil
     /// demuxer is seeking, or the run is starting.
     /// </summary>
     public bool GoingBack { get; init; }
+
+    /// <summary>
+    /// Its frame has been handed to the sink, so what the run has left is what comes after that frame,
+    /// and a play can go on from it.
+    /// </summary>
+    // [[frame-step-adr/D8]]
+    public bool Shown { get; init; }
 
     /// <summary>The pump has waited on the audio decoder's full queue in the current walk's run.</summary>
     public bool AudioWaits { get; init; }

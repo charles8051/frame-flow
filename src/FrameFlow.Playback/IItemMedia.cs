@@ -49,6 +49,17 @@ internal interface IItemMedia
     bool HasMovingVideo { get; }
 
     /// <summary>
+    /// Whether the opened source says it can be sought. Read once, as the item opens: a run that is
+    /// going is given up for a seek only when it is.
+    /// </summary>
+    bool CanSeek { get; }
+
+    /// <summary>
+    /// Whether the pacer has handed the sink a frame of the run begun last, or is handing it one.
+    /// </summary>
+    bool HasShownFrame { get; }
+
+    /// <summary>
     /// Completes when the video decoder decodes its first frame, once in its life; null without a
     /// video decoder.
     /// </summary>
@@ -112,6 +123,13 @@ internal interface IItemMedia
 
     /// <summary>Retires the request the pacer has not answered, if there is one.</summary>
     void RetireStillFrame();
+
+    /// <summary>
+    /// Has the current run, a still one that has shown its frame, play: its pacer goes on by the clock
+    /// from the frame after, and the video decoder waits for room in its queue, or does not, as in a run
+    /// that plays. The gates are shut when it is called.
+    /// </summary>
+    void PlayStillRun();
 
     /// <summary>
     /// The demux pump: reads the source into the decoders' queues, and at the end of the source

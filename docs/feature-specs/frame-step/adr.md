@@ -19,8 +19,7 @@ Terms used throughout:
 ## Decision 1: a paused item can have a still run
 
 **Date:** 2026-12-23
-**Status:** Accepted. Implemented (2026-12-23) for a paused seek, except that the end of the stream is
-not kept: every Play after a still run starts a new run, which raises its own.
+**Status:** Accepted. Implemented (2026-12-23) for a paused seek.
 **Amends:** ADR-0076's item model and ADR-0084 decision 2, which both said a paused seek starts no run
 until Play.
 
@@ -311,7 +310,12 @@ its frame landed, a Play sent after it would wait for the whole walk.
 ## Decision 7: a pause before the first frame shows that frame
 
 **Date:** 2026-12-23
-**Status:** Proposed
+**Status:** Accepted. Implemented (2026-12-23), but for moving an open request, which waits for the playing
+seek's requests of decision 6.
+**Amended:** 2026-12-23, while it was built. The still run starts at the position clock where the audio
+masters it. The decision as first written had it start at the run's start on every item.
+**Amends:** ADR-0076's item model and ADR-0084 decision 2, by a pause that starts a run, and decision 4,
+which has a pause retire the number. A pause over a still run leaves the request open.
 
 ### Context
 
@@ -321,27 +325,71 @@ gate, the old picture stays, and a request waiting on it is never answered.
 ### Decision
 
 When a pause finds a committed run that has shown no frame, on a source that can seek, the item gets a
-still run at that run's start. An open request moves to it. This covers a pause after a seek and a pause
-just after Play.
+still run. An open request moves to it. This covers a pause after a seek and a pause just after Play.
+
+Where that run starts depends on what masters the item's clock:
+
+- **The wallclock masters it: at the run's start.** The clock ran on through the walk to a frame nobody
+  has seen, and the settle that corrects it had not come.
+- **The audio masters it: at the position clock,** and never before the run's start. The clock moved
+  because sound was heard. The frame shown is the one that covers the position.
+
+An open request is answered `Shown` with the time of the frame shown, which in the second case can be later
+than the frame at its target.
 
 A seek that the pause cancels before its reposition has committed is superseded. The item keeps its old
 position and its old picture, which agree.
 
+As implemented:
+
+- **The item is paused first, as by any pause.** The audio sink, the gates and the clocks stop, and then the
+  item takes the steps of a paused seek. The position clock and whether a frame has been shown are read again
+  once the audio sink has paused, since the item plays on until then. The position a caller reads after the
+  pause is the one the clock had reached.
+- **"Masters" is the condition the settle uses.** The runtime owns a wallclock only for an item whose clock
+  the audio sink does not give. An item whose audio nobody consumes, or whose sink is not a clock source,
+  takes the wallclock case.
+- **"Shown" is the pacer's answer for this run.** It is true from before the call to the sink, so a frame on
+  its way there counts.
+- **A second pause changes nothing** while the still run is under way or resting on its frame.
+- **A run whose graph has ended is left as it is,** and so is one that stops at the item's end when the
+  position is there already. The still run would have no end to stop at, and Play over it would leave the
+  clip.
+- **The pause completes when the still run has started.** A failure on the way there is reported as a
+  recoverable error, the pause succeeds, and the next Play repositions.
+- **"Can seek" is read from the opened container,** as decision 9 describes: its unseekable flag, and whether
+  its byte stream can seek. It answers false for some segmented network streams that can seek, and a pause
+  on those keeps the old picture.
+
 ### Consequences
 
 - The walk under way is thrown away and started again.
-- `Position` returns to the run's start. On an item with audio, sound that was heard during the walk is
-  heard again on Play.
+- **`Position` returns to the run's start where the wallclock masters.** The part of the walk it goes back
+  over had no picture. An item whose audio plays through a sink that is not a clock source is in this case
+  too, so sound heard during its walk is heard again on Play.
+- **`Position` stays where the audio masters,** and Play repeats no sound. The position clock is wall time
+  from its last seat, and can lead the sound by the time the sink took to start. Play then leaves out that
+  much.
+- Where the video has a gap or has ended, a pause after a seek there shows the frame before the gap, or the
+  last one, as a paused seek to that position does.
+- The pause starts a new timeline, and no event names it, as with a paused seek (#761).
+- The pause takes as long as a paused seek does to be accepted: the run's stop, the demuxer's seek and the
+  start of a run. It does not wait for the frame.
+- An item skipped at the end of the queue before its first frame shows that frame, since the skip pauses it.
 
 ### Alternatives considered
 
+- **The run's start on every item,** as first written. In a file with a frame every 5 s, or with sound past
+  its last frame, a seek can play for seconds and show nothing. A pause there would send `Position` back by
+  all of it, and Play would repeat the sound.
 - **Turn the run into a still run in place.** It saves the second walk. The run has selected by the
   playing rule, and its clock may have run on without the settle that corrects it.
 
 ## Decision 8: Play resumes a still run when it is complete, and repositions otherwise
 
 **Date:** 2026-12-23
-**Status:** Proposed
+**Status:** Accepted. Implemented (2026-12-23). The condition on steps comes with decision 9.
+**Amends:** decision 4, which has Play retire the number. A Play that resumes finds none to retire.
 
 ### Decision
 
@@ -358,9 +406,30 @@ and raises an end of stream that was held.
 In every other case Play supersedes an open request, repositions at the position clock and starts a
 playing run. A play after a seek that was cut short already takes this route (#714).
 
+As implemented:
+
+- **The still run becomes a paused run as the Play is accepted,** before anything of the Play can fail.
+  In one step the gates shut, dropping goes back on, the pacer goes back to the clock, and the state
+  holds no still run. What is left is what a pause leaves, and the Play resumes it by the route a Play
+  after a pause takes. A resume that fails or is cancelled, and a pause, seek or dispose that comes during
+  it, meet a paused run and need no rules of their own.
+- **"Landed" means shown.** A run whose request was answered with none, or with the sink's failure,
+  has no frame on screen to go on from, and Play repositions.
+- **The frame shown counts as presented.** Its end goes into the pacer's end-of-content test as the frame
+  is taken, so a last frame has its time on screen before the run ends. The pacer's lateness and its
+  underrun timer count from it once the run plays.
+- **The held end follows the gates.** A run that reached its end while it was still raises it as soon as
+  the resume has opened them. A resume that fails leaves it held for the next Play.
+- **The clocks need nothing.** The paused seek seated them on the target and left the audio sink
+  activated and paused, as a paused seek always has. Resuming the sink starts its clock at the target,
+  and the audio floor has cut what waits at the gate at the target.
+
 ### Consequences
 
 - The usual paused seek then Play costs one walk, as it does today, and the walk happens at the seek.
+- The frames after the one shown come at their own times and stay on its timeline.
+- A Play sent as soon as the frame reaches the sink can arrive before the sink's call has returned. The
+  frame has not landed then, and Play repositions.
 - The first Play of an item takes a walk after a paused seek. Its start-up also seats and starts clocks
   that have never run, which resuming does not do.
 - After a step on an item with audio, the sink holds sound from before the frame shown, so Play costs a
@@ -389,7 +458,7 @@ playing run. A play after a seek that was cut short already takes this route (#7
 - **A step needs a source that can seek**, and is refused before the run is stopped. A failed seek leaves
   the demuxer refusing reads, and the item could not play on. `IMediaSource.IsSeekable` is false for every
   URI that is not a file, so the test reads the opened container instead: its unseekable flag, and whether
-  its byte stream can seek. Nothing exposes those today.
+  its byte stream can seek. *Amended 2026-12-23: `DemuxSession.CanSeek` exposes both, for decision 7.*
 - **A step that finds nothing leaves the clocks and the frame shown as they were.** The still run ends,
   and the next step or Play starts from the same place.
 - **From `Ended`** a backward step goes to `Paused` by the route a seek from `Ended` takes. That move

@@ -52,7 +52,7 @@ internal sealed class ItemRuntimeRig : IAsyncDisposable
         Log = new RigLog();
         Media = new FakeItemMedia(shape, Log);
         Opener = new FakeMediaOpener(Media, Log);
-        Audio = new RecordingAudioSink(Log);
+        Audio = shape.AudioMasters ? new RecordingClockAudioSink(Log) : new RecordingAudioSink(Log);
         Clock = new RigClock(clockTime);
         Session = new SubstrateSession(
             videoSink: null,
@@ -420,6 +420,9 @@ internal sealed record MediaShape(bool Video, bool Audio, bool Pacer)
     /// <summary>The video is an attached picture, as an audio file's cover is.</summary>
     public bool Picture { get; init; }
 
+    /// <summary>The audio sink is a clock source, so it masters the item's clock.</summary>
+    public bool AudioMasters { get; init; }
+
     public static readonly MediaShape AudioAndVideo = new(Video: true, Audio: true, Pacer: true);
     public static readonly MediaShape VideoOnly = new(Video: true, Audio: false, Pacer: true);
     public static readonly MediaShape AudioOnly = new(Video: false, Audio: true, Pacer: false);
@@ -722,6 +725,11 @@ internal sealed class FakeItemMedia : IItemMedia
 
     public bool HasMovingVideo => _shape is { Video: true, Picture: false };
 
+    public bool CanSeek { get; set; } = true;
+
+    /// <summary>Whether the run begun last has shown a frame, as the test sets it. True by default.</summary>
+    public bool HasShownFrame { get; set; } = true;
+
     /// <summary>The shared device the video decoder decodes on, as the test set it. Null by default.</summary>
     public HardwareDevice? BoundDevice { get; set; }
 
@@ -911,6 +919,8 @@ internal sealed class FakeItemMedia : IItemMedia
     }
 
     public void RetireStillFrame() => _log.Add("RetireStillFrame");
+
+    public void PlayStillRun() => _log.Add("PlayStillRun");
 
     /// <summary>Completes with what answers the <paramref name="count"/>-th delivery asked of the pacer.</summary>
     public Task<Action<StillFrameLanding>> StillFrameAsked(int count = 1)
@@ -1104,10 +1114,13 @@ internal sealed class FakeMediaOpener(FakeItemMedia media, RigLog log) : IItemMe
 }
 
 /// <summary>An audio sink that records each call into the rig's log.</summary>
-internal sealed class RecordingAudioSink(RigLog log) : IAudioSink
+internal class RecordingAudioSink(RigLog log) : IAudioSink
 {
     /// <summary>The call that throws: "Activate", "Pause", "Resume" or "Deactivate".</summary>
     public string? Fail { get; set; }
+
+    /// <summary>Runs once inside the next pause, as what goes on while the sink pauses.</summary>
+    public Action? WhilePausing { get; set; }
 
     public ValueTask PresentAsync(IAudioBuffer buffer, CancellationToken ct)
     {
@@ -1126,12 +1139,27 @@ internal sealed class RecordingAudioSink(RigLog log) : IAudioSink
     private ValueTask Call(string what, CancellationToken cancellationToken)
     {
         log.Add($"Audio.{what}");
+        if (what == "Pause" && WhilePausing is { } during)
+        {
+            WhilePausing = null;
+            during();
+        }
         if (Fail == what)
             return ValueTask.FromException(new InvalidOperationException($"The audio sink's {what} failed."));
         return ValueTask.CompletedTask;
     }
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+}
+
+/// <summary>One that is a clock source too, so the session paces the item by it.</summary>
+internal sealed class RecordingClockAudioSink(RigLog log) : RecordingAudioSink(log), IClockSource
+{
+    public TimeSpan Latest => TimeSpan.Zero;
+
+    // Nothing in the rig waits on it: the fake media paces no frames.
+    public ValueTask WaitUntilAsync(TimeSpan target, CancellationToken cancellationToken = default) =>
+        new(new TaskCompletionSource().Task.WaitAsync(cancellationToken));
 }
 
 /// <summary>The position clock, whose position read can be made to throw, as an app's clock may.</summary>

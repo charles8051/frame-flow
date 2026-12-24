@@ -19,10 +19,13 @@ steps of the migration are implemented** (decision 8, *As implemented*).
 
 > **Amended 2026-12-23.** A paused seek on an item with moving video now starts a run, which shows the
 > frame at the target ([decision 1 of the frame-step record](../feature-specs/frame-step/adr.md)). It
-> amends decision 5's paused seek and decision 7's item model: such a run raises no end of stream, can
-> take another run number by itself after the seek has completed, and is replaced by a new run at the
-> next Play. The core is unchanged. An outcome still carries the run number the operation left, and no
-> end of stream is raised from a run it has not heard of.
+> amends decision 5's paused seek and decision 7's item model: such a run raises no end of stream while
+> the item is paused, and can take another run number by itself after the seek has completed. The next
+> Play goes on over it if its frame has landed, and raises the end the run reached meanwhile, and
+> otherwise replaces it with a new run. A pause that comes before the item has shown a frame starts such a
+> run too ([decision 7](../feature-specs/frame-step/adr.md)), so a pause can also take a new run number. The
+> core is unchanged. An outcome still carries the run number the operation left, and no end of stream is
+> raised from a run it has not heard of.
 
 This record moves the playlist player's decision logic into a pure core. ADR-0055 did the same for
 the codec loop, and `PlaybackProtocol` for the controller's main state machine. The record:
@@ -866,5 +869,7 @@ handlers.
   rewind of an unplayed item while not playing, described that gap. It is retired: `PlaylistItemModel`
   now holds an unplayed runtime, and a new invariant says a run launches only while playing.
 - **Amendment (2026-12-23), a paused seek's still run.** The amendment at the top. `PlaylistItemModel`
-  has the still run, and the explorer lets it go further back at any point, with nobody asking. The
-  invariant that a run launches only while playing is about runs that play.
+  has the still run, and the explorer lets it go further back, or its frame land, at any point, with
+  nobody asking. A run whose frame has landed can reach its end, which the next Play raises. A pause
+  that succeeds leaves the run it found, or a still run in its place. The invariant that a run launches
+  only while playing is about runs that play.

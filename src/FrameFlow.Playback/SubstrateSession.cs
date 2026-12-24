@@ -619,6 +619,10 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
             _actionUnderWay = null;
             _walk?.Action?.Dispose();
             _walk = null;
+
+            // The item has played on while its audio sink paused, so what a pause leaves is read again.
+            if (input is Input.Performed performed && state.Command is { Stage: ItemCommandStage.PausingAudio })
+                input = performed with { Progress = ProgressOf(state) };
         }
 
         var (next, step) = ItemRuntimeProtocol.Step(state, input);
@@ -687,7 +691,7 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
             ItemCommandKind.Initialize => new Input.Initialize(call.Id, call.Position, call.End),
             ItemCommandKind.WarmUp => new Input.WarmUp(call.Id, ClockPosition(state)),
             ItemCommandKind.Play => new Input.Play(call.Id, ClockPosition(state), ClockPaused(state)),
-            ItemCommandKind.Pause => new Input.Pause(call.Id),
+            ItemCommandKind.Pause => new Input.Pause(call.Id, ProgressOf(state)),
             ItemCommandKind.Seek => new Input.Seek(call.Id, call.Position, ClockPaused(state)),
             ItemCommandKind.Rewind => new Input.Rewind(
                 call.Id,
@@ -697,6 +701,10 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
             ),
             _ => throw new ArgumentOutOfRangeException(nameof(call), call.Kind, "Not a command."),
         };
+
+    // How far the item has got. The media answers for the run it began last.
+    private ItemRunProgress ProgressOf(ItemRuntimeState state) =>
+        new(ClockPosition(state), _media?.HasShownFrame ?? false);
 
     // Where the position clock stands as a command arrives. A runtime prepared ahead leaves the
     // shared clock alone: it stands where the runtime was positioned.
@@ -757,7 +765,13 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
             Perform(action);
         }
         catch (Exception ex)
-            when (action is RuntimeAction.ReportFault or RuntimeAction.RaiseEndOfStream or RuntimeAction.LandStillFrame)
+            when (
+                action
+                    is RuntimeAction.ReportFault
+                        or RuntimeAction.ReportStillFailed
+                        or RuntimeAction.RaiseEndOfStream
+                        or RuntimeAction.LandStillFrame
+            )
         {
             // A callback of the item's owner threw. What it was told stands, and it is not told again.
             _logger.LogError(ex, "The item runtime's {Action} callback threw.", action);
@@ -863,12 +877,18 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
             case RuntimeAction.RetireStillFrame:
                 _media?.RetireStillFrame();
                 break;
+            case RuntimeAction.PlayStillRun:
+                _media!.PlayStillRun();
+                break;
             case RuntimeAction.LandStillFrame land:
                 // The run that answers is the current one, so the timeline is the frame's.
                 _callbacks.OnStillFrameLanded(land.Landing, Timeline);
                 break;
             case RuntimeAction.ReportFault fault:
                 ReportFault(fault);
+                break;
+            case RuntimeAction.ReportStillFailed failed:
+                ReportStillFailed(failed.Error);
                 break;
             case RuntimeAction.RaiseEndOfStream:
                 // In step order, so RunNumber read in the callback is the run's.
@@ -1127,7 +1147,8 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
         return new Input.Opened(
             media.Resources | (_ownedClock is null ? ItemResources.None : ItemResources.Clock),
             media.Duration,
-            media.HasMovingVideo
+            media.HasMovingVideo,
+            media.CanSeek
         );
     }
 
@@ -1368,6 +1389,19 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
         }
 
         ReportWorkerFault(error);
+    }
+
+    // The pause it followed stands, and the next play repositions, so playback carries on.
+    private void ReportStillFailed(Exception? error)
+    {
+        error ??= new InvalidOperationException("The paused item could not show its frame.");
+        _callbacks.OnRecoverableError(
+            new PlaybackError(
+                MediaErrorClassification.Categorize(error, ErrorCategory.Source),
+                $"The item is paused, and showing its frame failed: {error.Message}",
+                error
+            )
+        );
     }
 
     /// <summary>
