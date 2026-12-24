@@ -621,6 +621,7 @@ internal sealed class FakeItemMedia : IItemMedia
     private readonly List<(ItemWork Kind, int Index, TaskCompletionSource<FakeWork> Started)> _awaited = [];
     private readonly TaskCompletionSource _firstFrame = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private ItemResources _resources;
+    private bool _releasedAll;
     private int _runs;
     private TimeSpan _floor;
     private TaskCompletionSource? _seekHold;
@@ -847,12 +848,19 @@ internal sealed class FakeItemMedia : IItemMedia
         hold?.TrySetResult();
     }
 
-    /// <summary>Lets every piece of work end, and releases a held seek, gate close or settle.</summary>
+    /// <summary>
+    /// Lets every piece of work end, and releases a held seek, gate close or settle. Work that
+    /// starts later is let go as it starts: a run's work reaches the pool after the command that
+    /// began the run has completed, so a teardown can come before it (#872).
+    /// </summary>
     public void ReleaseAll()
     {
         FakeWork[] works;
         lock (_gate)
+        {
+            _releasedAll = true;
             works = [.. _works];
+        }
         foreach (var work in works)
             work.Release();
         ReleaseSeek();
@@ -1050,6 +1058,8 @@ internal sealed class FakeItemMedia : IItemMedia
             work = new FakeWork(kind, _runs, token, (IgnoresCancellation & kind) != 0);
             if ((FaultOnStart & kind) != 0)
                 work.Fault(StartFault);
+            if (_releasedAll)
+                work.Release();
             if ((ThrowOnCancel & kind) != 0)
             {
                 var fault = CancelFault;
