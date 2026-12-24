@@ -47,6 +47,8 @@
     <RepositoryUrl>https://github.com/charles8051/frame-flow</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageProjectUrl>https://github.com/charles8051/frame-flow</PackageProjectUrl>
+    <!-- FrameFlow code, plus the FFmpeg binaries the tool package carries. -->
+    <PackageLicenseExpression>AGPL-3.0-only AND LGPL-3.0-or-later AND Apache-2.0</PackageLicenseExpression>
   </PropertyGroup>
 
   <ItemGroup>
@@ -66,8 +68,8 @@
     <PackageReference Include="Avalonia" Version="$(FrameFlowAvaloniaVersion)" />
     <PackageReference Include="Avalonia.Desktop" Version="$(FrameFlowAvaloniaVersion)" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="$(FrameFlowAvaloniaVersion)" />
-    <PackageReference Include="Periphery" Version="4.1.0-alpha.*" />
-    <PackageReference Include="Periphery.Camera" Version="4.1.0-alpha.*" />
+    <PackageReference Include="Periphery" Version="6.0.0-alpha.*" />
+    <PackageReference Include="Periphery.Camera" Version="6.0.0-alpha.*" />
     <!--
       Ships FFmpeg natives (avutil/avcodec/avformat/swscale/...) as runtime
       assets so an installed tool / published exe carries them. Without this, a
@@ -102,20 +104,10 @@
   </ItemGroup>
 
   <!--
-    This package packs no native binaries. It ships the licence texts anyway
-    because it pulls FFmpeg's natives in transitively at publish time, so a
-    recipient of a published application gets the terms with the bits.
-
-    All four texts, not just LGPL-2.1: the natives it receives are the same
-    `enable-version3` FFmpeg build the other two packages ship, so LGPL-3 plus
-    the GPL-3 it references are the operative terms, and the OpenCORE codecs
-    inside avcodec are Apache-2.0. Shipping only the 2.1 text here would hand a
-    recipient terms that do not govern what they received.
-
-    An earlier version of this comment claimed the set had been "determined
-    empirically by unpacking every nupkg" and named four packages as carrying
-    natives. Re-checked by reading the pack items: only FrameFlow.Native and
-    FrameFlow.Native.Runtime do. The claim was wrong for this project.
+    This is a tool package, so it carries its whole publish output, including
+    FFmpeg's natives. They are the same `enable-version3` build the other two
+    packages ship. LGPL-3 and the GPL-3 it references are the operative terms,
+    and the OpenCORE codecs inside avcodec are Apache-2.0.
   -->
   <ItemGroup>
     <None Include="$(MSBuildThisFileDirectory)../../licenses/LICENSE-LGPL-3.0.txt" Pack="true" PackagePath="/" />

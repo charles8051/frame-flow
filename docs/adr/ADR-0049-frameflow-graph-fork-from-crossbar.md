@@ -28,6 +28,9 @@ type: adr
 > The Crossbar repository is not published, which is why the `crossbar` ADRs cited
 > below cannot be opened. They are cited as the record of the decision, not as
 > reachable documents.
+>
+> **Addendum, 2026-12-23.** FrameFlow is now AGPL-3.0-only with a commercial license
+> ([decision record](agpl-and-commercial-license.md)). The question above is unchanged.
 **Supersedes:** None directly; restructures the consumption side of
 several prior ADRs (see §"Consequences for prior ADRs").
 **Related:**

@@ -1,7 +1,8 @@
 # Third-party notices
 
-FrameFlow itself is licensed under the PolyForm Small Business License 1.0.0
-(`LICENSE.md`). That license does not extend to the third-party components
+FrameFlow itself is licensed under the GNU Affero General Public License, version 3
+only (`LICENSE.md`), with an additional permission (`LICENSE-EXCEPTION.md`). That
+license does not extend to the third-party components
 below, which keep their own terms.
 
 This file is informational. Each component's own license text is authoritative,
@@ -214,7 +215,8 @@ NuGet dependency of `FrameFlow.Audio.OpenAL` via `Silk.NET.OpenAL.Soft.Native`
 
 Referenced as NuGet packages under their vendors' terms; consult each package.
 `FrameFlow.Inference.Dml` also carries an unmodified `DirectML.dll` from
-`Microsoft.AI.DirectML`, under the Microsoft software license terms in that package.
+`Microsoft.AI.DirectML`, under the Microsoft software license terms in that package. The FrameFlow package
+ships those terms as `LICENSE-DirectML.txt`.
 `FrameFlow.Inference.OpenVino` references `Intel.ML.OnnxRuntime.OpenVino`, which
 carries ONNX Runtime, OpenVINO and oneTBB; NuGet delivers it from upstream.
 CUDA and cuDNN redistributables are marked `CopyToPublishDirectory="Never"` and
@@ -246,13 +248,10 @@ that documents SDL while omitting an entire shipped subsystem is not one.
 | `Vortice.Direct3D11`, `.DXGI`, `.D3DCompiler` | MIT | Windows zero-copy presenter. |
 | `Stateless` | Apache-2.0 | Playback state machine. |
 | `Velopack` | MIT | MotionClip updater. |
-| `Periphery`, `Periphery.Camera` | **PolyForm Small Business 1.0.0** | See below. |
+| `Periphery`, `Periphery.Camera` | **AGPL-3.0-only**, with a linking exception | See below. |
 
-**`Periphery` deserves its own note.** It is licensed under the same PolyForm
-Small Business terms as FrameFlow itself, by the same licensor — and it is a
-hard dependency of `FrameFlow.Camera` and `FrameFlow.MotionClip`. A consumer of
-either package therefore takes on a *second* source-available dependency, with
-the same company-size restriction, rather than only FrameFlow's. That is worth
-knowing before adopting those two packages specifically; the other 20 `src/`
+**`Periphery` needs its own note.** From version 6 it has the same license, the same
+additional permission and the same licensor as FrameFlow. It is a hard dependency of
+`FrameFlow.Camera` and `FrameFlow.MotionClip`. The other `src/`
 packages have no such dependency.
 

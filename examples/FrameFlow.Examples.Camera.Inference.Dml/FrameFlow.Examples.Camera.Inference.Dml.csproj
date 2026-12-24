@@ -25,8 +25,8 @@
     <PackageReference Include="Avalonia" Version="$(FrameFlowAvaloniaVersion)" />
     <PackageReference Include="Avalonia.Desktop" Version="$(FrameFlowAvaloniaVersion)" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="$(FrameFlowAvaloniaVersion)" />
-    <PackageReference Include="Periphery" Version="4.1.0-alpha.*" />
-    <PackageReference Include="Periphery.Camera" Version="4.1.0-alpha.*" />
+    <PackageReference Include="Periphery" Version="6.0.0-alpha.*" />
+    <PackageReference Include="Periphery.Camera" Version="6.0.0-alpha.*" />
     <!-- The FFmpeg libraries the BGRA convert runs on. DirectML.dll comes with FrameFlow.Inference.Dml. -->
     <PackageReference Include="FrameFlow.Native.Runtime" Version="$(FrameFlowNativeRuntimeVersion)" />
   </ItemGroup>

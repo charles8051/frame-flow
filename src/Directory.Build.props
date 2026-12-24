@@ -5,35 +5,16 @@
     <Authors>Charles Lee</Authors>
     <Copyright>Copyright 2026 Charles Lee</Copyright>
     <!--
-      The file form, not PackageLicenseExpression. This is a nuget.org
-      constraint and it is not reachable locally.
+      nuget.org accepts a license expression only for OSI or FSF approved
+      licenses, and checks on push, so a local pack cannot catch a rejection.
+      AGPL-3.0-only is approved by both. The additional permission in
+      LICENSE-EXCEPTION.md has no SPDX id, so it is packed as a file.
 
-      PolyForm-Small-Business-1.0.0 is a real SPDX identifier — current, not
-      deprecated, isOsiApproved: false — and `dotnet pack` accepts it, emitting
-      a nuspec with <license type="expression">. nuget.org then refuses the
-      push:
-
-        error: Response status code does not indicate success: 400 (License
-        expression must only contain licenses that are approved by Open Source
-        Initiative or Free Software Foundation. Unsupported licenses:
-        PolyForm-Small-Business-1.0.0.)
-
-      The approval check runs server-side, on push. Packing passes, and a
-      publish dry run passes too, because skipping the push is what makes it a
-      dry run. So neither can catch this; the expression form was only ever
-      going to fail on a real release tag.
-
-      What is lost is real. An SPDX identifier classifies automatically, and a
-      licence that restricts commercial use by company size is exactly the kind
-      a consumer's scanner most needs to flag; type="file" reads as "custom" to
-      most tooling. nuget.org does not offer the option. The per-file SPDX
-      headers across src/ are what carries that signal instead.
-
-      PackageLicenseFile and PackageLicenseExpression are mutually exclusive —
-      a project setting both fails to pack. The None/Pack item below is what
-      actually places LICENSE.md in the nupkg; this property names it.
+      A package that carries other people's binaries overrides this:
+      FrameFlow.Native, .MotionClip and .Whisper with a compound expression,
+      FrameFlow.Inference.Dml with a license file.
     -->
-    <PackageLicenseFile>LICENSE.md</PackageLicenseFile>
+    <PackageLicenseExpression>AGPL-3.0-only</PackageLicenseExpression>
     <PackageProjectUrl>https://github.com/charles8051/frame-flow</PackageProjectUrl>
     <RepositoryUrl>https://github.com/charles8051/frame-flow</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
@@ -189,8 +170,8 @@
   <ItemGroup>
     <None Include="$(MSBuildThisFileDirectory)../README.md" Pack="true" PackagePath="/" />
     <None Include="$(MSBuildThisFileDirectory)../assets/icon.png" Pack="true" PackagePath="/" />
-    <!-- PackageLicenseFile names the file; this is what puts it in the nupkg. -->
     <None Include="$(MSBuildThisFileDirectory)../LICENSE.md" Pack="true" PackagePath="/" />
+    <None Include="$(MSBuildThisFileDirectory)../LICENSE-EXCEPTION.md" Pack="true" PackagePath="/" />
     <None Include="$(MSBuildThisFileDirectory)../THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="/" />
   </ItemGroup>
 

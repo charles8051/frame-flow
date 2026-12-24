@@ -20,7 +20,7 @@
   <ItemGroup>
     <PackageReference Include="Avalonia" Version="$(FrameFlowAvaloniaVersion)" />
     <!-- DeviceSessionHost, which keeps a session open on one camera. -->
-    <PackageReference Include="Periphery" Version="4.1.0-alpha.*" />
-    <PackageReference Include="Periphery.Camera" Version="4.1.0-alpha.*" />
+    <PackageReference Include="Periphery" Version="6.0.0-alpha.*" />
+    <PackageReference Include="Periphery.Camera" Version="6.0.0-alpha.*" />
   </ItemGroup>
 </Project>

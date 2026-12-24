@@ -11,9 +11,7 @@
     <Copyright>Copyright 2026 Charles Lee</Copyright>
     <!--
       This package contains FFmpeg's shared libraries and no FrameFlow code, so
-      its licence is FFmpeg's, not this project's PolyForm licence. An SPDX
-      expression rather than the file form the src/ packages use; NuGet permits
-      only one licence form per package.
+      its licence is FFmpeg's, not this project's AGPL licence.
 
       Version 3, not 2.1, and that is a property of this BUILD rather than of
       FFmpeg's source.

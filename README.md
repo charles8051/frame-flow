@@ -340,18 +340,13 @@ not the issue tracker — see [SECURITY.md](SECURITY.md).
 
 ## License
 
-FrameFlow is released under the [PolyForm Small Business License 1.0.0](LICENSE.md).
+Copyright 2026 Charles Lee. Licensed under the [GNU Affero General Public License, version 3 only](LICENSE.md), with an
+[additional permission](LICENSE-EXCEPTION.md) to combine it with a few proprietary and Ms-PL components.
 
-It is **source-available, not open source**: the license is not OSI-approved,
-though it does carry the SPDX identifier `PolyForm-Small-Business-1.0.0`. In
-short, you may use, modify and distribute FrameFlow for any purpose *provided*
-your company has fewer than 100 people and less than USD 1,000,000 (2019,
-inflation-adjusted) in prior-year revenue. Personal, noncommercial, educational
-and evaluation use are permitted regardless of company size. `LICENSE.md` is
-the authority; this paragraph is not.
+To use FrameFlow in a product that can't meet the AGPL's terms, ask for a commercial license by opening a
+[GitHub issue](https://github.com/charles8051/frame-flow/issues).
 
-If your company is over those thresholds, contact the maintainer about a
-commercial license.
+Packages released before this change keep the PolyForm Small Business 1.0.0 license they shipped with.
 
 ### Third-party components
 
@@ -372,10 +367,9 @@ See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for the full reasoning,
 the pinned build identity, and where to obtain its corresponding source. It
 ships inside every package.
 
-Two packages pack FFmpeg's binaries — `FrameFlow.Native` and
-`FrameFlow.Native.Runtime` — and both ship the operative licence texts
+Three packages pack FFmpeg's binaries — `FrameFlow.Native`,
+`FrameFlow.Native.Runtime` and the `FrameFlow.MotionClip` tool — and all ship the operative licence texts
 alongside: LGPL-3.0, the GPL-3.0 it incorporates by reference, Apache-2.0 for
 the OpenCORE codecs inside `avcodec`, and LGPL-2.1 as the record of the
-upstream grant. `FrameFlow.MotionClip` packs no natives but receives them at
-publish time, so it ships the same texts. `FrameFlow.Audio.OpenAL` receives
-OpenAL Soft the same way and ships the LGPL-2.1 text that governs it.
+upstream grant. `FrameFlow.Audio.OpenAL` packs no natives but receives OpenAL Soft
+at publish time, and ships the LGPL-2.1 text that governs it.

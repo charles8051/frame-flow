@@ -19,9 +19,10 @@ instead — never a public issue.
 
 ## Licence
 
-FrameFlow is **source-available, not open source**, under the
-[PolyForm Small Business License 1.0.0](LICENSE.md). Read it before building on
-top of this: it restricts commercial use by company size.
+FrameFlow is under the [AGPL, version 3 only](LICENSE.md), with an
+[additional permission](LICENSE-EXCEPTION.md). It is also offered under a commercial
+licence, so code from anyone else could be merged only with a written grant that
+allows both.
 
 If you open a pull request anyway,
 [GitHub's Terms of Service §D.6](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service#6-contributions-under-repository-license)
@@ -40,7 +41,7 @@ fork should keep it:
 
 ```csharp
 // Copyright <year> <copyright holder>
-// SPDX-License-Identifier: PolyForm-Small-Business-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 ```
 
 The SPDX line is fixed. The copyright line names whoever holds copyright in that
@@ -50,8 +51,9 @@ maintainer wrote them.
 The header is a C# convention only. Project, props and targets files under `src/`
 do not carry one, and neither do tests, examples or spikes.
 
-The dependency rule, for anyone working from a fork: anything GPL or AGPL is a
-hard no. The FFmpeg build is pinned to LGPL for exactly this reason, and the YOLO
+The dependency rule: no GPL or AGPL code from another project. The AGPL would allow
+some of it, but it could not be offered under the commercial licence. Periphery is the
+exception, because it has the same licensor. The FFmpeg build is pinned to LGPL for exactly this reason, and the YOLO
 weights are fetched at runtime rather than redistributed.
 `THIRD-PARTY-NOTICES.md` records what ships.
 

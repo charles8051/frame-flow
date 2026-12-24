@@ -5,6 +5,9 @@
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <PackageTags>$(PackageTags);native;interop;bindings;ffmpeg-binaries</PackageTags>
+    <!-- FrameFlow code, plus the FFmpeg binaries. FrameFlow.Native.Runtime declares the same terms for FFmpeg. -->
+    <!-- See Decision 4 in docs/adr/agpl-and-commercial-license.md. -->
+    <PackageLicenseExpression>AGPL-3.0-only AND LGPL-3.0-or-later AND Apache-2.0</PackageLicenseExpression>
   </PropertyGroup>
 
   <ItemGroup>
@@ -116,11 +119,9 @@
     operative wording lives; LGPL-2.1 stays because it documents the upstream
     grant these binaries were built from.
 
-    Which packages actually carry natives was re-checked by reading the pack
-    items rather than trusting this comment's previous claim, which named four
-    packages when only two pack FFmpeg: this one and FrameFlow.Native.Runtime.
-    FrameFlow.MotionClip and FrameFlow.Audio.OpenAL pack no natives at all -
-    they receive them transitively at publish time.
+    FrameFlow.Native.Runtime and the FrameFlow.MotionClip tool package carry
+    these natives too. FrameFlow.Audio.OpenAL packs none and receives its own
+    transitively at publish time.
   -->
   <ItemGroup>
     <None Include="$(MSBuildThisFileDirectory)../../licenses/LICENSE-LGPL-3.0.txt" Pack="true" PackagePath="/" />
