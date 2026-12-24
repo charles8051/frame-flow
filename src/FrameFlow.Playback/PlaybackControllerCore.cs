@@ -427,10 +427,7 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
             cancellationToken
         );
 
-    /// <summary>
-    /// Shows the next frame of a paused player, or the one before, and completes when it has been handed
-    /// to the video sink.
-    /// </summary>
+    /// <inheritdoc />
     public Task<Result<FrameLanding>> StepAsync(
         StepDirection direction,
         CancellationToken cancellationToken = default

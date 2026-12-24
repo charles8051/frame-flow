@@ -4,7 +4,7 @@
 namespace FrameFlow.Playback;
 
 /// <summary>Which way a step moves a paused player.</summary>
-internal enum StepDirection
+public enum StepDirection
 {
     /// <summary>To the first frame with a later time than the one shown.</summary>
     Forward,

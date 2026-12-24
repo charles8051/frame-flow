@@ -521,6 +521,27 @@ public sealed class ControllerFrameLandingTests
         Assert.Contains(rig.Log.Calls, c => c.Contains("still Before 3 from", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task ABackwardStepFromEnded_CountsFromTheLastFrameShown_AndLeavingEndedStartsNoRun()
+    {
+        // The sound went on to 8 s, long after the last frame.
+        await using var rig = await Rig.EndedAsync(playFor: TimeSpan.FromSeconds(8));
+        rig.Media.ShownAt = At3;
+        Assert.True(rig.Controller.Position > At6, rig.Controller.Position.ToString());
+        var runs = rig.Media.Runs;
+        var calls = rig.Log.Calls.Length;
+
+        var step = rig.Controller.StepAsync(StepDirection.Backward);
+        (await rig.Media.StillFrameAsked().WaitAsync(Bound))(StillFrameLanding.Shown(At2));
+        await step.WaitAsync(Bound);
+
+        Assert.Equal(runs + 1, rig.Media.Runs); // the step's own
+        var seek = Assert.Single(rig.Log.Calls[calls..], c => c.StartsWith("Seek(", StringComparison.Ordinal));
+        Assert.Equal("Seek(3)", seek); // one tick below 3 s, as the log rounds it
+        Assert.Contains(rig.Log.Calls, c => c.Contains("still Before 3 from", StringComparison.Ordinal));
+        Assert.Equal(At2, rig.Controller.Position);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -698,14 +719,15 @@ public sealed class ControllerFrameLandingTests
             _canSeek = canSeek;
             Audio = new RecordingAudioSink(Log);
             Coordinator = new PlaylistCoordinator(Enumerable.Range(0, sources).Select(_ => new FakeSource()), RepeatMode.Off);
-            var time = new FakeTimeProvider();
             Controller = new PlaybackControllerCore(
                 NullLogger<PlaybackControllerCore>.Instance,
                 this,
-                new PlaybackClock(time),
-                timeProvider: time
+                new PlaybackClock(Time),
+                timeProvider: Time
             );
         }
+
+        public FakeTimeProvider Time { get; } = new();
 
         public PlaybackControllerCore Controller { get; }
 
@@ -748,10 +770,11 @@ public sealed class ControllerFrameLandingTests
             return rig;
         }
 
-        /// <summary>One whose only item has played to its end.</summary>
-        public static async Task<Rig> EndedAsync(MediaShape? shape = null, bool canSeek = true)
+        /// <summary>One whose only item has played to its end, <paramref name="playFor"/> after its start.</summary>
+        public static async Task<Rig> EndedAsync(MediaShape? shape = null, bool canSeek = true, TimeSpan playFor = default)
         {
             var rig = await PlayingAsync(shape, canSeek: canSeek);
+            rig.Time.Advance(playFor);
             var ended = rig.WhenState(PlaybackState.Ended);
             foreach (var work in new[] { ItemWork.Pump, ItemWork.Graph })
                 (await rig.Media.Started(work).WaitAsync(Bound)).Complete();

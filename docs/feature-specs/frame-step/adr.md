@@ -481,7 +481,7 @@ As implemented:
 ## Decision 9: a step is a still seek from the frame shown
 
 **Date:** 2026-12-23
-**Status:** Accepted. Implemented (2026-12-23) up to the controller. No public member reaches it yet.
+**Status:** Accepted. Implemented (2026-12-23).
 
 ### Decision
 
@@ -527,6 +527,8 @@ As implemented:
   player there. While paused the session decides, because a skip may be replacing the item.
 - **A step the controller sends just before it learns that the queue has ended** is answered `Superseded`,
   as a seek is.
+- **Leaving `Ended` starts no run.** Its warm-up has nothing to do for an item that has played, so the pacer
+  still has the time of the last frame shown, and the step counts from that and not from `Position`.
 - **`SeekingState` does not change for a step.** A newer seek cancels a step that is still being carried
   out, as it cancels a seek.
 

@@ -183,6 +183,9 @@ public sealed class FrameFlowSeekBarDragTests
             return seek.Landed;
         }
 
+        public Task<Result<FrameLanding>> StepAsync(StepDirection direction, CancellationToken cancellationToken = default) =>
+            Task.FromResult(Result<FrameLanding>.Ok(default));
+
         public PlaybackState State => PlaybackState.Paused;
         public RepeatMode RepeatMode => RepeatMode.Off;
         public MediaInfo? MediaInfo => null;

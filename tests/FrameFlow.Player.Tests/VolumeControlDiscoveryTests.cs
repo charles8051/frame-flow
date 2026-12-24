@@ -197,6 +197,9 @@ public sealed class VolumeControlDiscoveryTests
         public Task<Result<FrameLanding>> SeekToFrameAsync(TimeSpan position, CancellationToken ct = default) =>
             Task.FromResult(Result<FrameLanding>.Ok(default));
 
+        public Task<Result<FrameLanding>> StepAsync(StepDirection direction, CancellationToken ct = default) =>
+            Task.FromResult(Result<FrameLanding>.Ok(default));
+
         public Task<Result> SetRepeatModeAsync(RepeatMode mode, CancellationToken ct = default) =>
             Task.FromResult(Result.Ok());
 

@@ -35,6 +35,7 @@ public sealed class PlayerErrorModelTests
         Assert.True((await player.PauseAsync()).IsSuccess);
         Assert.True((await player.SeekAsync(TimeSpan.FromSeconds(1))).IsSuccess);
         Assert.Equal(StubController.Landing, (await player.SeekToFrameAsync(TimeSpan.FromSeconds(1))).Value);
+        Assert.Equal(StubController.Landing, (await player.StepAsync(StepDirection.Backward)).Value);
         Assert.True((await player.SetRepeatModeAsync(RepeatMode.One)).IsSuccess);
     }
 
@@ -67,6 +68,7 @@ public sealed class PlayerErrorModelTests
     [InlineData(nameof(IMediaTransport.PauseAsync))]
     [InlineData(nameof(IMediaTransport.SeekAsync))]
     [InlineData(nameof(IMediaTransport.SeekToFrameAsync))]
+    [InlineData(nameof(IMediaTransport.StepAsync))]
     [InlineData(nameof(IMediaTransport.SetRepeatModeAsync))]
     public async Task EveryTransportCommand_ReportsRefusalTheSameWay(string command)
     {
@@ -78,6 +80,7 @@ public sealed class PlayerErrorModelTests
             nameof(IMediaTransport.PauseAsync) => (await player.PauseAsync()).Error,
             nameof(IMediaTransport.SeekAsync) => (await player.SeekAsync(TimeSpan.Zero)).Error,
             nameof(IMediaTransport.SeekToFrameAsync) => (await player.SeekToFrameAsync(TimeSpan.Zero)).Error,
+            nameof(IMediaTransport.StepAsync) => (await player.StepAsync(StepDirection.Forward)).Error,
             _ => (await player.SetRepeatModeAsync(RepeatMode.All)).Error,
         };
 
@@ -185,6 +188,9 @@ public sealed class PlayerErrorModelTests
 
         public Task<Result<FrameLanding>> SeekToFrameAsync(TimeSpan position, CancellationToken ct = default) =>
             Task.FromResult(Failure is null ? Result<FrameLanding>.Ok(Landing) : Result<FrameLanding>.Fail(Failure));
+
+        public Task<Result<FrameLanding>> StepAsync(StepDirection direction, CancellationToken ct = default) =>
+            SeekToFrameAsync(TimeSpan.Zero, ct);
 
         public Task<Result> SetRepeatModeAsync(RepeatMode mode, CancellationToken ct = default) =>
             Answer();
