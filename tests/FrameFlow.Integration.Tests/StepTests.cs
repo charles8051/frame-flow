@@ -254,6 +254,11 @@ public sealed class StepTests : IClassFixture<FfmpegBootstrapFixture>
         var frames = await PausedSeekFrameTests.FramesOfAsync(BFrames);
         var video = new TimelineRecordingVideoSink();
         await using var player = await BuildAsync(BFrames, video, new TimelineRecordingAudioSink());
+
+        // The first play of an item always starts a run of its own, so this one has played.
+        Assert.True((await player.PlayAsync()).IsSuccess);
+        await video.Recorder.WhenDelivered(static _ => true).WaitAsync(Bound);
+        Assert.True((await player.PauseAsync()).IsSuccess);
         await SeekAsync(player, frames[29]);
         await StepAsync(player, StepDirection.Forward);
         var shown = video.Recorder.Count;
