@@ -47,8 +47,12 @@
     <RepositoryUrl>https://github.com/charles8051/frame-flow</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageProjectUrl>https://github.com/charles8051/frame-flow</PackageProjectUrl>
-    <!-- FrameFlow code, plus the FFmpeg binaries the tool package carries. -->
-    <PackageLicenseExpression>AGPL-3.0-only AND LGPL-3.0-or-later AND Apache-2.0</PackageLicenseExpression>
+    <!--
+      FrameFlow code, plus the FFmpeg binaries and the managed and native packages the
+      tool package carries. The expression names the main licenses. MOTIONCLIP-BUNDLED.txt
+      has every component's terms.
+    -->
+    <PackageLicenseExpression>AGPL-3.0-only AND LGPL-3.0-or-later AND Apache-2.0 AND MIT AND BSD-3-Clause</PackageLicenseExpression>
   </PropertyGroup>
 
   <ItemGroup>
@@ -114,5 +118,25 @@
     <None Include="$(MSBuildThisFileDirectory)../../licenses/LICENSE-GPL-3.0.txt" Pack="true" PackagePath="/" />
     <None Include="$(MSBuildThisFileDirectory)../../licenses/LICENSE-Apache-2.0.txt" Pack="true" PackagePath="/" />
     <None Include="$(MSBuildThisFileDirectory)../../licenses/LICENSE-LGPL-2.1.txt" Pack="true" PackagePath="/" />
+    <!-- Every other package in the publish output. BundledNoticesTests fails when one is missing. -->
+    <None Include="$(MSBuildThisFileDirectory)../../licenses/MOTIONCLIP-BUNDLED.txt" Pack="true" PackagePath="/" />
   </ItemGroup>
+
+  <!--
+    A self-contained publish also carries the .NET runtime. Its license and notices come
+    from the runtime pack being published, so they match its version.
+  -->
+  <Target
+    Name="PublishDotNetRuntimeNotices"
+    AfterTargets="Publish"
+    Condition="'$(SelfContained)' == 'true'"
+  >
+    <PropertyGroup>
+      <_RuntimePackDir>@(ResolvedRuntimePack->WithMetadataValue('FrameworkName', 'Microsoft.NETCore.App')->'%(PackageDirectory)')</_RuntimePackDir>
+    </PropertyGroup>
+    <Copy
+      SourceFiles="$(_RuntimePackDir)/LICENSE.TXT;$(_RuntimePackDir)/THIRD-PARTY-NOTICES.TXT"
+      DestinationFiles="$(PublishDir)LICENSE-dotnet-runtime.txt;$(PublishDir)THIRD-PARTY-NOTICES-dotnet-runtime.txt"
+    />
+  </Target>
 </Project>

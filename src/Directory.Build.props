@@ -11,7 +11,7 @@
       LICENSE-EXCEPTION.md has no SPDX id, so it is packed as a file.
 
       A package that carries other people's binaries overrides this:
-      FrameFlow.Native, .MotionClip and .Whisper with a compound expression,
+      FrameFlow.Native and .MotionClip with a compound expression,
       FrameFlow.Inference.Dml with a license file.
     -->
     <PackageLicenseExpression>AGPL-3.0-only</PackageLicenseExpression>

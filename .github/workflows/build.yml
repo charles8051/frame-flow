@@ -215,10 +215,11 @@ jobs:
         run: git config --system --add safe.directory '*'
 
       # Container only: the SDK image has no xz, which the linux-x64 FFmpeg
-      # .tar.xz needs.
+      # .tar.xz needs, and no libgomp, which whisper.cpp's natives link and
+      # the whisper package smoke app loads.
       - name: Install packages (container)
         if: matrix.container != ''
-        run: apt-get update && apt-get install -y --no-install-recommends xz-utils
+        run: apt-get update && apt-get install -y --no-install-recommends xz-utils libgomp1
 
       # Hosted only. The self-hosted Windows box has .NET 8/10 installed on the
       # host, and the SDK container ships .NET 10.

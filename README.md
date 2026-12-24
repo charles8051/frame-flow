@@ -259,6 +259,9 @@ at `dotnet publish`, and only for projects built inside this repository; it
 does not ship in any package. To use an FFmpeg 9 build of your own instead, set
 `FrameFlowNativeOptions.CustomFfmpegPath` to its directory.
 
+`FrameFlow.Whisper` needs the OpenMP runtime on Linux (`libgomp1` on Debian and Ubuntu).
+Slim container images often lack it, and Whisper.net then fails to load its native library.
+
 An app references one of `FrameFlow.Inference.Cpu`, `.Dml`, `.Cuda`, `.WinML`
 and `.OpenVino`. Each carries its own ONNX Runtime native library, and two in one
 process conflict. All five run `CpuInferenceSession`; `.Cpu` is the one for an app

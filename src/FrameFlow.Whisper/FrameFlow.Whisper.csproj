@@ -3,18 +3,9 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <!--
-      NU5118 / NU5100: Whisper.net.Runtime ships its native DLLs in BOTH
-      `build/<rid>/` and `content/` (plus `contentFiles/`), so when this
-      project gets packed the publisher emits "file already in package"
-      duplicates and "assembly not inside lib/" warnings — both purely
-      cosmetic and entirely upstream. Suppress at the project level.
-      NU1903: pre-existing security advisory on a transitive dependency.
-    -->
-    <NoWarn>$(NoWarn);NU1903;NU5118;NU5100</NoWarn>
+    <!-- NU1903: pre-existing security advisory on a transitive dependency. -->
+    <NoWarn>$(NoWarn);NU1903</NoWarn>
     <PackageTags>whisper;speech-to-text;transcription;onnx;inference;audio;dotnet</PackageTags>
-    <!-- FrameFlow code, plus the whisper.cpp binaries this package carries. -->
-    <PackageLicenseExpression>AGPL-3.0-only AND MIT</PackageLicenseExpression>
   </PropertyGroup>
 
   <ItemGroup>
@@ -27,9 +18,13 @@
   <ItemGroup>
     <!-- Whisper.net wraps whisper.cpp; .Runtime brings the native libs.
          Pulled in for the multi-RID developer-friendly experience the
-         live-captioning example uses today. -->
+         live-captioning example uses today.
+
+         .Runtime copies its natives from its build targets, and NuGet's default
+         PrivateAssets keeps build targets from a package's consumers. Naming only
+         analyzers lets them through, so a consumer gets the natives from upstream. -->
     <PackageReference Include="Whisper.net" Version="1.*" />
-    <PackageReference Include="Whisper.net.Runtime" Version="1.*" />
+    <PackageReference Include="Whisper.net.Runtime" Version="1.*" PrivateAssets="analyzers" />
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="9.*" />
   </ItemGroup>
 
@@ -42,4 +37,21 @@
   <ItemGroup>
     <ProjectReference Include="../FrameFlow.Graph/FrameFlow.Graph.csproj" />
   </ItemGroup>
+
+  <!--
+    Whisper.net.Runtime marks its natives and Metal sources Pack="true", so they
+    would be packed here too: flattened into one folder where win-x64, win-x86 and
+    win-arm64 overwrite each other, and without upstream's license. The dependency
+    delivers them.
+
+    Inside a target, an item with no Include changes the metadata of the items that
+    already exist. The whisper app in scripts/package-smoke.cs checks the packed result.
+  -->
+  <Target Name="ExcludeWhisperRuntimeFromPackage" BeforeTargets="_GetPackageFiles">
+    <ItemGroup>
+      <None Condition="'%(None.PackageCopyToOutput)' == 'true'">
+        <Pack>false</Pack>
+      </None>
+    </ItemGroup>
+  </Target>
 </Project>
