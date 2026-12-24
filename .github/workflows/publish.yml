@@ -702,9 +702,14 @@ jobs:
             "licenses/LICENSE-GPL-3.0.txt",
             "licenses/LICENSE-Apache-2.0.txt",
             "licenses/LICENSE-LGPL-2.1.txt",
+            "licenses/MOTIONCLIP-BUNDLED.txt",
             "THIRD-PARTY-NOTICES.md")) {
             if (-not (Test-Path $f)) { throw "Licence text '$f' is missing; the release zip must not ship without it." }
             Copy-Item -Path $f -Destination (Join-Path $dest (Split-Path $f -Leaf))
+          }
+          # The csproj copies these from the runtime pack on a self-contained publish.
+          foreach ($f in @("LICENSE-dotnet-runtime.txt", "THIRD-PARTY-NOTICES-dotnet-runtime.txt")) {
+            if (-not (Test-Path (Join-Path $dest $f))) { throw "'$f' is missing; the zip carries the .NET runtime and must carry its notices." }
           }
           Get-ChildItem $dest -Filter "LICENSE*" | ForEach-Object { "staged: $($_.Name)" }
 

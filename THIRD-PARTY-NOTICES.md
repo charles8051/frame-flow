@@ -236,10 +236,15 @@ license.
 
 ## Other dependencies
 
-FrameFlow does not redistribute these — NuGet delivers them from upstream and
-nothing is bundled — so no attribution obligation attaches to this repository.
-They are listed because this file claims to be an inventory, and an inventory
-that documents SDL while omitting an entire shipped subsystem is not one.
+FrameFlow's library packages reference these and do not carry them. NuGet delivers
+them from upstream.
+
+MotionClip is the exception. The `FrameFlow.MotionClip` tool package and the MotionClip
+release zip carry their dependencies: Avalonia, ANGLE, SkiaSharp, HarfBuzzSharp,
+MicroCom, Tmds.DBus.Protocol, Velopack, Stateless, FFmpeg.AutoGen and the
+Microsoft.Extensions libraries. Their license texts and notices ship beside them in
+`MOTIONCLIP-BUNDLED.txt`. The zip is self-contained, so it also carries the .NET
+runtime, with `LICENSE-dotnet-runtime.txt` and `THIRD-PARTY-NOTICES-dotnet-runtime.txt`.
 
 | Package | Licence | Notes |
 |---|---|---|

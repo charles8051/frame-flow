@@ -33,6 +33,9 @@
 //     framework-dependent `dotnet publish -r <host rid>`, which flattens them into
 //     the app folder. Not on macOS: the osx-arm64 FFmpeg FrameFlow ships carries
 //     no software H.264 encoder, only VideoToolbox.
+//   - FrameFlow.Whisper, on Windows and Linux x64: whisper.cpp's natives reach the
+//     app from Whisper.net.Runtime's build targets, where Whisper.net looks for them,
+//     and load. The package itself must carry none (#891).
 //
 // The script packs what the apps need itself, not the whole solution. It packs
 // FrameFlow.Native.Runtime with whichever RIDs scripts/fetch-ffmpeg.cs staged,
@@ -42,11 +45,12 @@
 //
 //   dotnet run scripts/package-smoke.cs                  # builds Release
 //   dotnet run scripts/package-smoke.cs -- --no-build    # after a Release build, as CI does
-//   dotnet run scripts/package-smoke.cs -- --only media  # one app: cpu, dml, openvino or media
+//   dotnet run scripts/package-smoke.cs -- --only media  # one app: cpu, dml, openvino, media or whisper
 //
 // Exits non-zero, naming the app, when any check fails.
 
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 
@@ -76,6 +80,7 @@ bool cpu = Wants("cpu");
 bool dml = OperatingSystem.IsWindows() && Wants("dml");
 bool openVino = windowsX64 && Wants("openvino");
 bool media = !OperatingSystem.IsMacOS() && Wants("media");
+bool whisper = !OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture == Architecture.X64 && Wants("whisper");
 
 // The apps' packages and the FrameFlow packages they depend on.
 var projects = new List<string>();
@@ -89,6 +94,8 @@ if (openVino)
     projects.Add("FrameFlow.Inference.OpenVino");
 if (media)
     projects.AddRange(["FrameFlow.Graph", "FrameFlow.Media", "FrameFlow.Native", "FrameFlow.Decoding", "FrameFlow.Encoding"]);
+if (whisper)
+    projects.AddRange(["FrameFlow.Graph", "FrameFlow.Media", "FrameFlow.Whisper"]);
 if (projects.Count == 0)
 {
     Console.Error.WriteLine($"package smoke: no app named '{only}' runs on this OS");
@@ -149,6 +156,20 @@ if (media)
         ("FrameFlow.Native.Runtime", VersionOf(packages, "FrameFlow.Native.Runtime")),
     ];
     failures += Run("media", references, MediaProgram, publish: true);
+}
+
+if (whisper)
+{
+    using (var package = ZipFile.OpenRead(Path.Combine(packages, $"FrameFlow.Whisper.{version}.nupkg")))
+    {
+        string[] carried = [.. package.Entries.Select(e => e.FullName).Where(n => n.StartsWith("content", StringComparison.OrdinalIgnoreCase))];
+        if (carried.Length > 0)
+        {
+            Console.Error.WriteLine($"whisper: the package carries {carried.Length} of Whisper.net.Runtime's files, such as {carried[0]}");
+            failures++;
+        }
+    }
+    failures += Run("whisper", [("FrameFlow.Whisper", version)], WhisperProgram);
 }
 
 Console.WriteLine(failures == 0 ? "package smoke: all apps passed" : $"package smoke: {failures} app(s) failed");
@@ -398,6 +419,13 @@ partial class Program
         float[] result = MemoryMarshal.Cast<byte, float>(output.Bytes.Span).ToArray();
         Console.WriteLine($"OpenVINO CPU: negate [{string.Join(", ", values)}] = [{string.Join(", ", result)}]");
         return result.SequenceEqual(values.Select(v => -v)) ? 0 : 1;
+        """;
+
+    // Reading the runtime info loads the native library, and throws when it is not found. No model needed.
+    const string WhisperProgram = """
+        string? info = Whisper.net.WhisperFactory.GetRuntimeInfo();
+        Console.WriteLine($"whisper.cpp: {info}");
+        return string.IsNullOrEmpty(info) ? 1 : 0;
         """;
 
     // Software only: no hardware probe, hardware decode disabled, the encoder pinned to
