@@ -348,6 +348,19 @@
     "hasAudio": true
   },
   {
+    "filename": "test-av-long-gop.mp4",
+    "durationSeconds": 12,
+    "durationToleranceMs": 350,
+    "width": 320,
+    "height": 240,
+    "fps": 30,
+    "expectedVideoFrames": 360,
+    "audioSampleRate": 48000,
+    "audioChannels": 2,
+    "hasVideo": true,
+    "hasAudio": true
+  },
+  {
     "filename": "test-audio-cover.m4a",
     "durationSeconds": 3,
     "durationToleranceMs": 350,

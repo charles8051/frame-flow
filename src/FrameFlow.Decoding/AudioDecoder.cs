@@ -448,18 +448,29 @@ public sealed partial class AudioDecoder : IAudioDecoder, IDecodeCodec<PcmAudioB
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var send = _packetQueue.Writer.WriteAsync((packetPtr, isFlush: false), cancellationToken);
-        if (!send.IsCompleted)
-            SendWaiting?.Invoke();
-        return send;
+        return send.IsCompleted || SendWaiting is not { } tell ? send : WaitForRoomAsync(send, tell);
+    }
+
+    private static async ValueTask WaitForRoomAsync(ValueTask send, Action<bool> tell)
+    {
+        tell(true);
+        try
+        {
+            await send.ConfigureAwait(false);
+        }
+        finally
+        {
+            tell(false);
+        }
     }
 
     /// <summary>
-    /// Called each time <see cref="SendPacketAsync"/> begins to wait on the full queue, on the
-    /// sender's thread. The one demux pump is that sender, so no other stream's packets are read until
-    /// the wait ends. Not called for the flush, which the pump sends once it has read everything. Set
-    /// between runs.
+    /// Called with true as <see cref="SendPacketAsync"/> begins to wait on the full queue, on the sender's
+    /// own call, and with false once that wait has ended, before the sender goes on. The one demux pump is
+    /// that sender, so no other stream's packets are read in between. Not called for the flush, which the
+    /// pump sends once it has read everything. Set between runs.
     /// </summary>
-    internal Action? SendWaiting { get; set; }
+    internal Action<bool>? SendWaiting { get; set; }
 
     /// <summary>
     /// Signals end-of-stream, causing the decoder to flush any buffered frames and then

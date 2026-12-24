@@ -159,6 +159,7 @@ internal enum ItemCommandKind
     Play,
     Pause,
     Seek,
+    Step,
     Rewind,
 }
 
@@ -183,7 +184,10 @@ internal enum ItemCommandStage
     /// <summary>A resume: the audio sink is resuming, or activating if it was left inactive.</summary>
     ResumingAudio,
 
-    /// <summary>A warm-up: waiting for the first frame, or for the run's pump or graph to end.</summary>
+    /// <summary>
+    /// A warm-up: waiting for the first frame, or for the held audio to block it, or for the run's pump or
+    /// graph to end.
+    /// </summary>
     WaitingForFirstFrame,
 
     /// <summary>A reposition: the audio sink is pausing before the run is stopped.</summary>
@@ -191,6 +195,9 @@ internal enum ItemCommandStage
 
     /// <summary>A reposition: waiting for the work of the stopped run to end.</summary>
     Stopping,
+
+    /// <summary>A step's reposition: which frame the stopped run left on screen is being read.</summary>
+    RepositionReadingFrame,
 
     /// <summary>A reposition: the audio sink is deactivating.</summary>
     RepositionDeactivatingAudio,
@@ -213,7 +220,7 @@ internal enum ItemCommandStage
     /// <summary>A reposition that relaunches: the clocks are settling on the destination frame.</summary>
     RepositionSettling,
 
-    /// <summary>A paused seek that shows its frame: its still run is starting.</summary>
+    /// <summary>A paused seek that shows its frame, or a step: its still run is starting.</summary>
     RepositionStartingStill,
 
     /// <summary>
@@ -224,7 +231,11 @@ internal enum ItemCommandStage
 }
 
 /// <summary>A reposition a command is carrying out.</summary>
-/// <param name="Target">Where the demuxer seeks to and the clocks are seated.</param>
+/// <param name="Target">
+/// Where the demuxer seeks to and the clocks are seated. A step's, which is known once its
+/// <paramref name="Bound"/> is, is the time of the frame it counts from: the demuxer seeks to the aim of
+/// the walk to its frame, and the clocks stay where they are until that lands.
+/// </param>
 /// <param name="Graph">How the run it relaunches brings its graph up.</param>
 /// <param name="Relaunch">
 /// Whether it starts the next run and plays on, as a seek or a rewind of an item that is playing
@@ -234,11 +245,18 @@ internal enum ItemCommandStage
 /// Whether one that holds then starts a still run, to show the frame at the target, on an item that
 /// can (<see cref="ItemRuntimeState.ShowsStills"/>).
 /// </param>
+/// <param name="Step">Which way, for a step's.</param>
+/// <param name="Bound">
+/// The frame a step's still run is to show, once the step knows which frame it counts from. Null for any
+/// other reposition, whose still run shows the frame at the target.
+/// </param>
 internal readonly record struct ItemReposition(
     TimeSpan Target,
     ItemGraphPolicy Graph,
     bool Relaunch,
-    bool Still = false
+    bool Still = false,
+    StepDirection? Step = null,
+    StillFrameBound? Bound = null
 );
 
 /// <summary>The command an item runtime is carrying out, and where it is.</summary>
@@ -251,8 +269,9 @@ internal sealed record ItemCommand(int Id, ItemCommandKind Kind, ItemCommandStag
     public TimeSpan Start { get; init; }
 
     /// <summary>
-    /// A play or a warm-up: where the position clock stood when it arrived. A first play starts
-    /// the clocks there, and a run that was stopped is repositioned there.
+    /// A play, a warm-up or a step: where the position clock stood when it arrived. A first play starts
+    /// the clocks there, a run that was stopped is repositioned there, and a step with no frame to count
+    /// from shows the frame there.
     /// </summary>
     public TimeSpan ClockPosition { get; init; }
 
@@ -381,6 +400,13 @@ internal sealed record ItemRuntimeState
     /// <summary>Whether the video decoder has decoded its first frame. It does so once in its life.</summary>
     public bool FirstFrameSeen { get; init; }
 
+    /// <summary>
+    /// Whether the current run's held audio has kept its next frame from being decoded
+    /// (<see cref="HeldAudioBlock"/>), and the gates have not opened since. No more video is read while it is
+    /// held.
+    /// </summary>
+    public bool AudioBlocks { get; init; }
+
     /// <summary>Whether a run has built a graph that a rewind can run again.</summary>
     public bool GraphBuilt { get; init; }
 
@@ -421,6 +447,14 @@ internal sealed record ItemRuntimeState
     /// <summary>The command being carried out, or null.</summary>
     public ItemCommand? Command { get; init; }
 
+    /// <summary>
+    /// The time of the last frame a still run showed, or the frame a step counted from, since a reposition
+    /// that was not a step's last committed. Null when there is none. A run that has played since then may
+    /// have shown a later one, which only the shell can say.
+    /// </summary>
+    // [[frame-step-adr/D5]]
+    public TimeSpan? ShownFrame { get; init; }
+
     /// <summary>The still run, or null when the item has none. An item that is playing never has one.</summary>
     public ItemStillRun? Still { get; init; }
 
@@ -431,9 +465,9 @@ internal sealed record ItemRuntimeState
     public ItemWalkAction WalkAction { get; init; }
 
     /// <summary>
-    /// The seek whose request for a frame has not been answered, or null. There is at most one, and it
-    /// is answered once. It opens with the seek, before any run of it starts. Every paused seek makes
-    /// one, and a seek that plays on makes one only when its caller waits for the frame.
+    /// The seek or step whose request for a frame has not been answered, or null. There is at most one, and
+    /// it is answered once. It opens with the command, before any run of it starts. Every step and every
+    /// paused seek makes one, and a seek that plays on makes one only when its caller waits for the frame.
     /// </summary>
     // [[frame-step-adr/D6]]
     public int? OpenRequest { get; init; }
@@ -494,4 +528,11 @@ internal sealed record ItemRuntimeState
     // [[frame-step-adr/D1]]
     public bool ShowsStills =>
         Attached && !Faulted && HasVideo && HasMovingVideo && (Resources & ItemResources.Pacer) != 0;
+
+    /// <summary>What keeps the item from being stepped, whether it is playing or not.</summary>
+    // [[frame-step-adr/D9]]
+    public ItemRefusal StepRefusal =>
+        Phase != ItemRuntimePhase.Open || !ShowsStills ? ItemRefusal.CannotStep
+        : !CanSeek ? ItemRefusal.CannotSeek
+        : ItemRefusal.None;
 }

@@ -620,6 +620,7 @@ internal sealed class FakeItemMedia : IItemMedia
     private TimeSpan _floor;
     private TaskCompletionSource? _seekHold;
     private readonly List<StillRun> _stillRuns = [];
+    private readonly List<Action> _audioBlocks = [];
     private readonly List<Action<StillFrameLanding>> _stillRequests = [];
     private readonly List<(int Count, TaskCompletionSource<Action<StillFrameLanding>> Asked)> _awaitedRequests = [];
     private readonly List<Action<StillFrameLanding>> _firstFrameRequests = [];
@@ -741,8 +742,17 @@ internal sealed class FakeItemMedia : IItemMedia
 
     public bool CanSeek { get; set; } = true;
 
-    /// <summary>Whether the run begun last has shown a frame, as the test sets it. True by default.</summary>
+    /// <summary>
+    /// Whether the run begun last has shown a frame, if it plays, as the test sets it. True by default.
+    /// </summary>
     public bool HasShownFrame { get; set; } = true;
+
+    /// <summary>The time of that frame, as the test sets it.</summary>
+    public TimeSpan ShownAt { get; set; } = TimeSpan.FromSeconds(1);
+
+    private volatile bool _stillRun;
+
+    public TimeSpan? LastShownFrame => HasShownFrame && !_stillRun ? ShownAt : null;
 
     /// <summary>The shared device the video decoder decodes on, as the test set it. Null by default.</summary>
     public HardwareDevice? BoundDevice { get; set; }
@@ -883,10 +893,12 @@ internal sealed class FakeItemMedia : IItemMedia
         TimeSpan floor,
         TimeSpan? end,
         bool holdForSettle,
-        StillRun? still
+        StillRun? still,
+        Action onAudioBlocks
     )
     {
-        var selects = still is null ? "" : $", still from {(still.Start.FromSourceStart ? "the start" : "the target or before")}";
+        var wanted = still?.Start.Bound is { Kind: not StillFrameBoundKind.Covering } step ? $" {step.Kind} {step.Time.TotalSeconds:0.###}" : "";
+        var selects = still is null ? "" : $", still{wanted} from {(still.Start.FromSourceStart ? "the start" : "the target or before")}";
         Native($"BeginRun({graph}, floor {floor.TotalSeconds:0.###}, end {end?.TotalSeconds.ToString("0.###") ?? "none"}, hold {holdForSettle}{selects})");
         if (FailBeginRun is { } failure)
         {
@@ -898,9 +910,20 @@ internal sealed class FakeItemMedia : IItemMedia
             _runs++;
             _floor = floor;
             _timelines.Add(timeline);
+            _audioBlocks.Add(onAudioBlocks);
+            _stillRun = still is not null;
             if (still is not null)
                 _stillRuns.Add(still);
         }
+    }
+
+    /// <summary>Has the <paramref name="run"/>-th run, counted from one, say that its audio blocks its video.</summary>
+    public void BlockOnTheAudio(int run)
+    {
+        Action waiting;
+        lock (_gate)
+            waiting = _audioBlocks[run - 1];
+        waiting();
     }
 
     /// <summary>The still runs started, in order. A test ends the walk of one through its callback.</summary>
@@ -915,7 +938,8 @@ internal sealed class FakeItemMedia : IItemMedia
 
     public void RequestStillFrame(StillFrameRequest request, Action<StillFrameLanding> answer)
     {
-        _log.Add($"RequestStillFrame({request.Number})");
+        var after = request.After is { } shown ? $", after {shown.TotalSeconds:0.###}" : "";
+        _log.Add($"RequestStillFrame({request.Number}{after})");
         List<TaskCompletionSource<Action<StillFrameLanding>>> asked = [];
         lock (_gate)
         {
@@ -967,7 +991,11 @@ internal sealed class FakeItemMedia : IItemMedia
 
     public void RetireStillFrame() => _log.Add("RetireStillFrame");
 
-    public void PlayStillRun() => _log.Add("PlayStillRun");
+    public void PlayStillRun()
+    {
+        _log.Add("PlayStillRun");
+        _stillRun = false;
+    }
 
     /// <summary>Completes with what answers the <paramref name="count"/>-th delivery asked of the pacer.</summary>
     public Task<Action<StillFrameLanding>> StillFrameAsked(int count = 1)
@@ -1059,7 +1087,12 @@ internal sealed class FakeItemMedia : IItemMedia
         if (hold is not null)
             await hold.ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
+        if (FailSeek is { } ex)
+            throw ex;
     }
+
+    /// <summary>Set, a demuxer seek throws it.</summary>
+    public Exception? FailSeek { get; set; }
 
     public void ResetForSeek() => Native("ResetForSeek");
 

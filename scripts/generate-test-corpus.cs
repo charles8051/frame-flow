@@ -435,6 +435,24 @@ Gen(
     )
 );
 
+// Several seconds of sound past a target well inside the file (#544), and a keyframe every 10 s, so the
+// walk to that target decodes many frames. The pump fills the audio decoder's queue long before the video
+// decoder has reached the frame, which a 3 s file cannot show.
+Gen(
+    "test-av-long-gop.mp4",
+    "-f lavfi -i testsrc2=size=320x240:rate=30:duration=12 -f lavfi -i sine=frequency=440:sample_rate=48000:duration=12",
+    "-c:v libopenh264 -preset fast -pix_fmt yuv420p -g 300 -c:a aac -b:a 64k -ac 2",
+    new(
+        Width: 320,
+        Height: 240,
+        Fps: 30,
+        DurationSec: 12.0,
+        AudioSampleRate: 48000,
+        AudioChannels: 2,
+        VideoFrames: 360
+    )
+);
+
 // Audio with a cover image (#544). The container lists the picture as a video stream of one
 // packet with the attached_pic disposition, and that is all that tells it from a video.
 Gen(

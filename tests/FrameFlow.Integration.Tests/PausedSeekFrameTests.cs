@@ -44,6 +44,9 @@ public sealed class PausedSeekFrameTests : IClassFixture<FfmpegBootstrapFixture>
     /// <summary>A frame every 5 s under 20 s of audio.</summary>
     private const string SparseVideo = "test-av-sparse-video.mp4";
 
+    /// <summary>12 s at 30 fps with audio, and a keyframe every 10 s.</summary>
+    private const string LongGop = "test-av-long-gop.mp4";
+
     /// <summary>3 s at 30 fps with audio.</summary>
     private const string AudioAndVideo = "test-av-h264-aac.mp4";
 
@@ -235,11 +238,13 @@ public sealed class PausedSeekFrameTests : IClassFixture<FfmpegBootstrapFixture>
         AssertPlaysOnFrom(target, frames, video.PresentedPts.Skip(shown));
     }
 
-    [RequiresCorpusFilesTheory(HowToGenerate, Plain, BFrames, VariableRate, AudioAndVideo, SparseVideo)]
+    [RequiresCorpusFilesTheory(HowToGenerate, Plain, BFrames, VariableRate, AudioAndVideo, SparseVideo, LongGop)]
     [InlineData(Plain, 50, true)]
     [InlineData(BFrames, 50, true)]
     [InlineData(VariableRate, 30, true)]
     [InlineData(AudioAndVideo, 50, true)]
+    // More sound past the target than the pump can queue while the video decoder walks to it.
+    [InlineData(LongGop, 135, true)]
     // Its audio was dropped for the frame to land, so the play starts a run from the target.
     [InlineData(SparseVideo, 1, false)]
     public async Task APlayAfterThePausedSeeksFrame_ShowsTheFramesAfterIt_AndNoneTwice(string file, int shown, bool goesOn)

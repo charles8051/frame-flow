@@ -71,6 +71,7 @@ public sealed class FrameFlowSeekBarDragTests
         Assert.Equal(held, scene.Bar.Value);
 
         scene.Release(500);
+        scene.Transport.Position = TimeSpan.FromSeconds(99);
         scene.Bar.RefreshFromTransport();
         Assert.Equal(99, scene.Bar.Value);
     }
@@ -157,7 +158,10 @@ public sealed class FrameFlowSeekBarDragTests
             _landed.SetResult(Result<FrameLanding>.Ok(new(FrameLandingOutcome.Shown, Target, default)));
     }
 
-    /// <summary>Accepts every seek at once.</summary>
+    /// <summary>
+    /// Accepts every seek at once and moves to its target, as a player does. The bar reads the position on a
+    /// timer of its own whenever no drag holds the thumb, so one left behind could move the thumb mid-test.
+    /// </summary>
     private sealed class FakeTransport : IMediaTransport
     {
         private static readonly Task<Result> Done = Task.FromResult(Result.Ok());
@@ -173,6 +177,7 @@ public sealed class FrameFlowSeekBarDragTests
         public Task<Result> SeekAsync(TimeSpan position, CancellationToken cancellationToken = default)
         {
             Seeks.Add(position);
+            Position = position;
             return Done;
         }
 
@@ -180,8 +185,12 @@ public sealed class FrameFlowSeekBarDragTests
         {
             var seek = new FrameSeek(position, cancellationToken);
             FrameSeeks.Add(seek);
+            Position = position;
             return seek.Landed;
         }
+
+        public Task<Result<FrameLanding>> StepAsync(StepDirection direction, CancellationToken cancellationToken = default) =>
+            Task.FromResult(Result<FrameLanding>.Ok(default));
 
         public PlaybackState State => PlaybackState.Paused;
         public RepeatMode RepeatMode => RepeatMode.Off;

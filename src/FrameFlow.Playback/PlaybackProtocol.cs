@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: PolyForm-Small-Business-1.0.0
 
 using FrameFlow.Media;
+using FrameFlow.Playback.Core;
 
 namespace FrameFlow.Playback;
 
@@ -485,6 +486,30 @@ internal static class PlaybackProtocol
             : TriggerFreshness.Current;
     }
 
+    /// <summary>What becomes of a step the controller takes in <paramref name="state"/>.</summary>
+    /// <param name="state">The controller's state.</param>
+    /// <param name="direction">Which way.</param>
+    /// <param name="hasSession">Whether there is a session.</param>
+    /// <param name="refusal">
+    /// What the session says keeps its media from being stepped, or that it holds none.
+    /// </param>
+    // [[frame-step-adr/D9]]
+    internal static StepRoute RouteStep(
+        InternalPlaybackState state,
+        StepDirection direction,
+        bool hasSession,
+        ItemRefusal refusal
+    ) =>
+        state switch
+        {
+            // Paused can be on its way to another item, so the session decides once it gets there.
+            InternalPlaybackState.Paused when hasSession => StepRoute.Session,
+            InternalPlaybackState.Ended when hasSession => refusal != ItemRefusal.None ? StepRoute.Refused
+                : direction == StepDirection.Forward ? StepRoute.NoFrame
+                : StepRoute.SessionOutOfEnded,
+            _ => StepRoute.InvalidState,
+        };
+
     /// <summary>
     /// Whether <see cref="PlaybackTrigger.FatalError"/> is permitted from
     /// <paramref name="state"/>. Permitted from the loading substates, the Ready substates,
@@ -500,4 +525,23 @@ internal static class PlaybackProtocol
                 or InternalPlaybackState.Playing
                 or InternalPlaybackState.Rebuffering
                 or InternalPlaybackState.Ended;
+}
+
+/// <summary>What the controller does with a step.</summary>
+internal enum StepRoute
+{
+    /// <summary>It cannot be taken in this state, or there is nothing to step.</summary>
+    InvalidState,
+
+    /// <summary>The media cannot be stepped. The player stays where it is.</summary>
+    Refused,
+
+    /// <summary>There is no later frame. The player stays at its end.</summary>
+    NoFrame,
+
+    /// <summary>The session carries it out, or says why it does not.</summary>
+    Session,
+
+    /// <summary>The player leaves its end for Paused first, and then the session carries it out.</summary>
+    SessionOutOfEnded,
 }

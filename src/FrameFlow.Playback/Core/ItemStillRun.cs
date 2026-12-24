@@ -8,10 +8,13 @@ namespace FrameFlow.Playback.Core;
 /// command that asked for it, and ends when a newer one is taken.
 /// </summary>
 /// <remarks>
-/// Where the clocks stand, which frame is wanted and where the demuxer is aimed are three values. A
+/// Where the run starts, which frame is wanted and where the demuxer is aimed are three values. A
 /// walk further back changes the last alone.
 /// </remarks>
-/// <param name="Target">Where the clocks were seated, and where the audio of the run starts.</param>
+/// <param name="Target">
+/// Where the audio of the run starts. A seek seats the clocks there too. A step does not: it is the time
+/// of the frame it counts from.
+/// </param>
 /// <param name="Bound">The frame wanted.</param>
 /// <param name="Walk">Where the walk under way aims, and where the next one would.</param>
 // [[frame-step-adr/D1]] [[frame-step-adr/D3]]
@@ -33,8 +36,12 @@ internal sealed record ItemStillRun(TimeSpan Target, StillFrameBound Bound, Stil
     // [[frame-step-adr/D8]]
     public bool Shown { get; init; }
 
-    /// <summary>The pump has waited on the audio decoder's full queue in the current walk's run.</summary>
-    public bool AudioWaits { get; init; }
+    /// <summary>
+    /// A step started the run, or has asked it for another frame. Its landing moves the clocks to the
+    /// frame, it ends when a step finds nothing, and its audio is not kept.
+    /// </summary>
+    // [[frame-step-adr/D5]] [[frame-step-adr/D9]]
+    public bool Stepped { get; init; }
 
     /// <summary>
     /// The current walk's run releases its audio, so nothing can play on from it with sound.
@@ -68,7 +75,7 @@ internal enum ItemWalkAction
 /// <param name="FromSourceStart">Whether the demuxer is at the source's start.</param>
 internal readonly record struct StillRunStart(StillFrameBound Bound, TimeSpan? ItemStart, bool FromSourceStart);
 
-/// <summary>How the request a seek makes for its frame was answered.</summary>
+/// <summary>How the request a seek or a step makes for its frame was answered.</summary>
 internal enum StillFrameLandingKind
 {
     /// <summary>The frame was handed to the sink.</summary>
@@ -80,15 +87,27 @@ internal enum StillFrameLandingKind
     /// <summary>A newer command, the caller's cancellation or a dispose took its place.</summary>
     Superseded,
 
-    /// <summary>The seek, the item or the sink failed.</summary>
+    /// <summary>The seek, the step, the item or the sink failed.</summary>
     Failed,
+
+    /// <summary>A step came while a frame asked for before it had not landed. It did nothing.</summary>
+    Busy,
+
+    /// <summary>The step cannot be done, as <see cref="StillFrameLanding.Refusal"/> says. It did nothing.</summary>
+    Refused,
 }
 
 /// <summary>The one answer a request for a frame gets.</summary>
 /// <param name="Kind">Which answer.</param>
 /// <param name="Time">The frame's own time, when it was shown.</param>
 /// <param name="Error">The failure, when there is one to name.</param>
-internal readonly record struct StillFrameLanding(StillFrameLandingKind Kind, TimeSpan Time, Exception? Error)
+/// <param name="Refusal">Why a step was refused.</param>
+internal readonly record struct StillFrameLanding(
+    StillFrameLandingKind Kind,
+    TimeSpan Time,
+    Exception? Error,
+    ItemRefusal Refusal = default
+)
 {
     public static StillFrameLanding Shown(TimeSpan time) => new(StillFrameLandingKind.Shown, time, null);
 
@@ -97,4 +116,9 @@ internal readonly record struct StillFrameLanding(StillFrameLandingKind Kind, Ti
     public static StillFrameLanding Superseded { get; } = new(StillFrameLandingKind.Superseded, TimeSpan.Zero, null);
 
     public static StillFrameLanding Failed(Exception? error) => new(StillFrameLandingKind.Failed, TimeSpan.Zero, error);
+
+    public static StillFrameLanding Busy { get; } = new(StillFrameLandingKind.Busy, TimeSpan.Zero, null);
+
+    public static StillFrameLanding Refused(ItemRefusal refusal) =>
+        new(StillFrameLandingKind.Refused, TimeSpan.Zero, null, refusal);
 }

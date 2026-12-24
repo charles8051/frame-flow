@@ -366,6 +366,10 @@ public sealed class ControllerDisposeTests
         public ValueTask SeekToFrameAsync(TimeSpan position, long request, CancellationToken cancellationToken) =>
             SeekAsync(position, cancellationToken);
 
+        // Held as a seek is.
+        public ValueTask StepAsync(StepDirection direction, long request, CancellationToken cancellationToken) =>
+            SeekAsync(TimeSpan.Zero, cancellationToken);
+
         public ValueTask DisposeAsync()
         {
             _log.Enqueue("session disposed");

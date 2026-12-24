@@ -5,9 +5,9 @@ type: feature-spec
 
 # Frame step: a paused player shows the frame it is on
 
-**Status:** Accepted. Phases 1 and 2 are built: a paused seek shows its frame, a pause before the first
-frame shows one, Play goes on from it, and a caller can wait for the frame, as the seek bar's drag does.
-Phase 3, the step, is not built: see [Phases](#phases). Living document, rewritten as the feature changes.
+**Status:** Accepted. Implemented: a paused seek shows its frame, a pause before the first frame shows one,
+Play goes on from it, a caller can wait for the frame, as the seek bar's drag does, and a paused player
+steps by one frame. See [Phases](#phases). Living document, rewritten as the feature changes.
 
 **Date:** 2026-12-23.
 
@@ -29,15 +29,13 @@ can then scrub a paused video, and an application can step through it.
 
 A paused seek shows the frame at its target, also past the last frame. So does a pause that comes before
 a playing item has shown a frame. `SeekToFrameAsync` completes when the frame has been shown, and a drag on
-the seek bar waits for it before it sends the next target. What is left:
+the seek bar waits for it before it sends the next target. `StepAsync` moves by one frame either way.
+What is left:
 
-- **There is no step.** `IMediaTransport` has play, pause and seek (#544).
 - **A playing seek starts on the frame after the one asked for.** The run's floor admits the first frame
   at or after the target. This stays (decision 3).
 - **On a source that cannot seek, a pause before the first frame shows nothing.** The old picture stays
   until Play. Some segmented network streams count as such a source (decision 7).
-- **Nothing identifies the previous frame.** The only rate is `VideoStreamInfo.FrameRate`, one number
-  for the stream. Subtracting its interval is wrong for a variable frame rate.
 
 ## Requirements
 
@@ -127,12 +125,13 @@ if (step is { IsSuccess: true, Value.Outcome: FrameLandingOutcome.Shown })
 
 | Case | Result |
 |---|---|
-| Step while `Playing` or `Rebuffering` | Fails, `InvalidOperation`. The caller pauses first. |
-| Step with nothing loaded, in `Error`, on an item with no video, or on a player with no video sink | Fails, `InvalidOperation`. |
-| Step on a source that cannot seek | Fails, `Source`, before anything is stopped (decision 9). |
+| Step while `Playing` or `Rebuffering` | Fails, `InvalidOperation`. The caller pauses first, and awaits the pause: a step sent while the pause still waits its turn, behind a playing seek for example, finds the player playing. |
+| Step with nothing loaded, in `Error`, on an item with no video, or on a player with no video sink | Fails, `InvalidOperation`. A player at `Ended` stays there. |
+| Step on a source that cannot seek | Fails, `Source`, before anything is stopped (decision 9). A player at `Ended` stays there. |
 | Forward on the last frame, or from `Ended` | `NoFrame`. |
 | Forward past the item's end, or backward past its start | `NoFrame`. A step stays in the clip (decision 9). |
 | Backward from `Ended` | Shows the frame before the last one shown. The player is `Paused`, also when there is none. |
+| A step sent as the queue ends, before the player has reached `Ended` | `Superseded`, as a seek is. The next one is a step from `Ended`. |
 | Either step when no frame has been shown since the last seek, load or jump | Shows the frame at `Position`. |
 | A step while another frame has not landed | `Busy`. |
 | A newer seek or play before the frame lands, or a skip or unload that takes effect | The older call completes `Superseded`. A skip that ends the queue keeps its last item, which still shows its frame. A skip before the first play only records itself and supersedes nothing. |
@@ -158,6 +157,9 @@ if (step is { IsSuccess: true, Value.Outcome: FrameLandingOutcome.Shown })
 - **`PositionTick` stays silent while paused.** `FrameFlowPositionLabel` polls, so it follows a step.
 - **Timelines.** Each still run has a timeline, and its frames carry it. A forward step that continues
   a still run stays on its timeline.
+- **A refusal comes before `Busy`.** A step that could not be done anyway is told so, also when another
+  frame has not landed.
+- **"Has not landed"** covers a frame that a pause asked for, and a seek that is still being carried out.
 
 ## Cost
 
@@ -182,7 +184,8 @@ if (step is { IsSuccess: true, Value.Outcome: FrameLandingOutcome.Shown })
    the runtime, a pause before the first frame, and Play from a still run (decisions 1 to 8).
    Built.
 2. **Waiting for it.** `SeekToFrameAsync`, and the seek bar's drag (decision 6). Built.
-3. **Stepping**, in both directions and from `Ended` (decision 9). Fix #680 first.
+3. **Stepping**, in both directions and from `Ended` (decision 9). Built. #680, a warning
+   after a pause, is still open.
 
 Each phase is usable alone.
 

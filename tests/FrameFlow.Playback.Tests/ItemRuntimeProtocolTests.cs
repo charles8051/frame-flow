@@ -142,7 +142,7 @@ public sealed class ItemRuntimeProtocolTests
                 t.Answers(StillFrameLanding.Failed(Boom));
                 break;
             case "its audio is gone":
-                t.Send(new Input.StillAudioWaiting(t.State.Run));
+                t.Send(new Input.AudioBlocks(t.State.Run));
                 t.Answers(StillFrameLanding.Shown(At3));
                 break;
         }
@@ -176,7 +176,7 @@ public sealed class ItemRuntimeProtocolTests
             ],
             t.Since(mark).Where(a => a is not (Action.LandStillFrame or Action.RetireStillFrame))
         );
-        Assert.Equal(seek, Assert.Single(t.Landings).Seek);
+        Assert.Equal(seek, Assert.Single(t.Landings).Command);
     }
 
     [Fact]
@@ -738,7 +738,7 @@ public sealed class ItemRuntimeProtocolTests
         Assert.Equal(new Action.PauseAudio(), t.Last.Awaited);
 
         var mark = t.Mark();
-        t.Send(new Input.Performed(ItemActionOutcome.Ok) { Progress = new ItemRunProgress(At6, FrameShown: false) });
+        t.Send(new Input.Performed(ItemActionOutcome.Ok) { Progress = new ItemRunProgress(At6, ShownAt: null) });
         t.RunEnds();
         t.OkUntilIdle();
 
@@ -772,7 +772,7 @@ public sealed class ItemRuntimeProtocolTests
     {
         var t = PlayingFrom(At3, AudioMasters);
         var pause = t.Pause(clock: At3, frameShown: false);
-        t.Send(new Input.Performed(ItemActionOutcome.Ok) { Progress = new ItemRunProgress(At3, FrameShown: true) });
+        t.Send(new Input.Performed(ItemActionOutcome.Ok) { Progress = new ItemRunProgress(At3, ShownAt: At3) });
         AssertPausedOverItsRun(t, pause);
     }
 
@@ -1913,6 +1913,136 @@ public sealed class ItemRuntimeProtocolTests
             t.Since(mark)
         );
         Assert.Equal(1, t.Count<Action.StartRun>());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // while the run's start is still under way
+    public void AWarmUpThatTheHeldAudioBlocks_EndsWithoutAFrame_AndThePlayGoesOnFromItsRun(bool beforeTheWait)
+    {
+        var t = new ItemRuntimeTranscript();
+        t.Initialize();
+        t.Opened();
+        var warm = t.WarmUp();
+        if (!beforeTheWait)
+            t.Ok();
+
+        t.Send(new Input.AudioBlocks(0));
+        if (beforeTheWait)
+        {
+            Assert.Empty(t.ResultsOf(warm));
+            t.Ok();
+        }
+
+        // Nothing was stopped, and the gates have stayed shut over all of the audio.
+        Assert.Equal([new Action.CompleteCommand(warm, ItemCommandResult.Ok)], t.Actions);
+        Assert.Equal(ItemRunStatus.Running, t.State.Status);
+        Assert.Equal(ItemGates.Closed, t.State.Gates);
+        Assert.False(t.State.FirstFrameSeen);
+
+        // Another does not wait for the frame either.
+        Assert.Equal([ItemCommandResult.Ok], t.ResultsOf(t.WarmUp()));
+
+        var mark = t.Mark();
+        var play = t.Play();
+        t.OkUntilIdle();
+        Assert.Equal(
+            [
+                new Action.SeatBaseline(TimeSpan.Zero),
+                new Action.ActivateAudio(),
+                new Action.StartClocks(TimeSpan.Zero),
+                new Action.SetGates(ItemGates.Open),
+                new Action.CompleteCommand(play, ItemCommandResult.Ok),
+            ],
+            t.Since(mark)
+        );
+        Assert.Equal(1, t.Count<Action.StartRun>());
+    }
+
+    [Fact]
+    public void AudioThatBlockedARunSinceReplaced_DoesNotEndTheWarmUpOfTheNext()
+    {
+        var t = new ItemRuntimeTranscript();
+        t.Initialize();
+        t.Opened();
+        t.WarmUp();
+        t.Ok();
+        t.Send(new Input.AudioBlocks(0));
+        t.Rewind();
+        t.RunEnds();
+        t.OkUntilIdle();
+        var warm = t.WarmUp();
+        t.OkUntilIdle();
+
+        t.Send(new Input.AudioBlocks(0));
+        Assert.Empty(t.ResultsOf(warm));
+
+        t.Send(new Input.AudioBlocks(t.State.Run));
+        Assert.Equal([ItemCommandResult.Ok], t.ResultsOf(warm));
+    }
+
+    [Fact]
+    public void APauseAfterAWarmUpThatEndedOnTheHeldAudio_LeavesTheRunForThePlay()
+    {
+        var t = new ItemRuntimeTranscript();
+        t.Initialize();
+        t.Opened();
+        t.WarmUp();
+        t.Ok();
+        t.Send(new Input.AudioBlocks(0));
+
+        var pause = t.Pause(frameShown: false);
+        t.OkUntilIdle();
+        var play = t.Play();
+        t.OkUntilIdle();
+
+        Assert.Equal([ItemCommandResult.Ok], t.ResultsOf(pause));
+        Assert.Equal([ItemCommandResult.Ok], t.ResultsOf(play));
+        Assert.Equal(1, t.Count<Action.StartRun>());
+        Assert.Equal(0, t.Count<Action.CancelRun>());
+        Assert.Equal(ItemGates.Open, t.State.Gates);
+    }
+
+    [Theory]
+    [InlineData("a seek")]
+    [InlineData("a step")]
+    [InlineData("a dispose")]
+    public void AfterAWarmUpThatEndedOnTheHeldAudio_TheRunIsStoppedAsAnyOther(string by)
+    {
+        var t = new ItemRuntimeTranscript();
+        t.Initialize();
+        t.Opened();
+        t.WarmUp();
+        t.Ok();
+        t.Send(new Input.AudioBlocks(0));
+
+        switch (by)
+        {
+            case "a seek":
+                t.Seek(At3);
+                break;
+            case "a step":
+                t.Step(StepDirection.Forward, clock: TimeSpan.Zero, clockPaused: false);
+                break;
+            default:
+                t.Dispose();
+                break;
+        }
+        t.OkUntilIdle();
+        Assert.Contains(new Action.CancelRun(0), t.All);
+        t.RunEnds();
+        t.OkUntilIdle();
+
+        if (by == "a dispose")
+        {
+            Assert.Equal(ItemRuntimePhase.Disposed, t.State.Phase);
+            return;
+        }
+
+        // What the audio of the run before blocked is not carried over.
+        Assert.Equal(ItemRunStatus.Running, t.State.Status);
+        Assert.False(t.State.AudioBlocks);
+        Assert.NotNull(t.State.Still);
     }
 
     [Fact]

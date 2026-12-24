@@ -384,6 +384,46 @@ public sealed class SubstrateSessionRigTests
         Assert.Equal(2, rig.Media.Runs);
     }
 
+    // ── #885: a warm-up whose frame the held audio keeps from being read ────
+
+    [Fact]
+    public async Task AWarmUpThatTheHeldAudioBlocks_Ends_AndThePlayGoesOnFromItsRun()
+    {
+        await using var rig = ItemRuntimeRig.Create();
+        rig.Media.FirstFrameOnGraphStart = false;
+        await rig.OpenAsync();
+        var warm = rig.Session.WarmUpAsync().AsTask();
+        await rig.Media.Started(ItemWork.Graph).WaitAsync(Bound);
+        Assert.False(warm.IsCompleted);
+
+        rig.Media.BlockOnTheAudio(run: 1);
+        await warm.WaitAsync(Bound);
+        await rig.Session.PlayAsync().AsTask().WaitAsync(Bound);
+
+        Assert.Equal(1, rig.Media.Runs);
+        Assert.Empty(rig.Log.Violations);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AWarmUpThatWaits_EndsWithADispose_AndWithItsToken(bool disposes)
+    {
+        await using var rig = ItemRuntimeRig.Create();
+        rig.Media.FirstFrameOnGraphStart = false;
+        await rig.OpenAsync();
+        using var cancel = new CancellationTokenSource();
+        var warm = rig.Session.WarmUpAsync(cancel.Token).AsTask();
+        await rig.Media.Started(ItemWork.Graph).WaitAsync(Bound);
+
+        if (disposes)
+            await rig.Session.DisposeAsync().AsTask().WaitAsync(Bound);
+        else
+            await cancel.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => warm.WaitAsync(Bound));
+    }
+
     // ── #714: a warm-up after a cut-short seek ──────────────────────────────
 
     [Fact]

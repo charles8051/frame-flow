@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: PolyForm-Small-Business-1.0.0
 
 using FrameFlow.Media;
+using FrameFlow.Playback.Core;
 using FrameFlow.Playback.Diagnostics;
 
 namespace FrameFlow.Playback;
@@ -120,7 +121,9 @@ internal interface IPlaybackSession : IAsyncDisposable
     /// </summary>
     /// <remarks>
     /// Idempotent. Audio-only sources return immediately. Implementations that
-    /// do no warmup work may return synchronously.
+    /// do no warmup work may return synchronously. It returns without a frame
+    /// when none can come before the first play, as when the audio held behind
+    /// the gates keeps the next video packet from being read (#885).
     /// </remarks>
     ValueTask WarmUpAsync(CancellationToken cancellationToken = default);
 
@@ -162,6 +165,26 @@ internal interface IPlaybackSession : IAsyncDisposable
     /// <param name="cancellationToken">Cancels the seek, and not only the wait for it.</param>
     // [[frame-step-adr/D6]]
     ValueTask SeekToFrameAsync(TimeSpan position, long request, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// What keeps the media this session holds from being stepped, at <c>Ended</c>, where nothing
+    /// replaces it. The controller answers a step there without asking for one: forward shows nothing,
+    /// and backward leaves <c>Ended</c>, which one that is refused must not do.
+    /// </summary>
+    // [[frame-step-adr/D9]]
+    ItemRefusal StepRefusal => ItemRefusal.None;
+
+    /// <summary>
+    /// Shows the next frame of the paused item, or the one before, without waiting for it. The session
+    /// answers <paramref name="request"/> once, on <see cref="SessionCallbacks.OnStillFrameLanded"/>, as
+    /// for <see cref="SeekToFrameAsync"/>. A step that is refused, or that comes before the last frame
+    /// has landed, succeeds, and its answer says so. One that fails may leave media that cannot play on.
+    /// </summary>
+    /// <param name="direction">Which way.</param>
+    /// <param name="request">The caller's number for the request, which the answer carries back.</param>
+    /// <param name="cancellationToken">Cancels the step, and not only the wait for it.</param>
+    // [[frame-step-adr/D9]]
+    ValueTask StepAsync(StepDirection direction, long request, CancellationToken cancellationToken);
 
     /// <summary>
     /// Rewinds a single-source loop back to its start (<see cref="TimeSpan.Zero"/>) for a

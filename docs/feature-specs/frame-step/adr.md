@@ -81,32 +81,44 @@ target and never reach that. Sparse video, audio muxed far ahead, and a series o
 
 - **The audio is held at the gate.** The audio floor has already trimmed it to the target, so Play can
   start from it.
-- **It is dropped when it blocks.** When the pump waits on the audio queue while a delivery is
-  outstanding, the core has the audio gate release what reaches it, for the rest of the run. The run is
-  marked as having no audio, and Play repositions (decision 8).
-- **Only a wait on held audio counts.** The pump reads faster than the audio decoder decodes, so on a
-  long walk the queue also fills while the audio before the target is being thrown away. That wait ends by
-  itself. The media reports a wait once the audio at the target has been decoded, and each wait is reported
-  as it begins, so one that outlasts the trimming is reported by the send after it.
+- **It is dropped when it blocks.** When the audio blocks the picture while a delivery is outstanding, the
+  core has the audio gate release what reaches it, for the rest of the run. The run is marked as having no
+  audio, and Play repositions (decision 8).
+- **It blocks when the pump waits on the audio queue and the video decoder has no packet left.** *Amended
+  2026-12-23.* The pump's wait alone was the signal at first. The pump reads far faster than the video
+  decoder decodes, so on a file longer than a few seconds it has queued the 2.7 s of audio past the target
+  while most of the packets that lead to the frame still wait for the video decoder. Nearly every paused
+  seek then lost its audio, and the Play after it repositioned. The two waits begin on two threads in
+  either order, so a pure state takes in both and answers once, whichever comes last (`HeldAudioBlock`).
+- **Only held audio counts.** On a long walk the audio queue also fills while the audio before the target is
+  being thrown away, and that wait ends by itself. So the state takes in a third thing, that the audio at
+  the target has been decoded, and that too can come last.
+- **In doubt it answers early.** Each wait counts until its own thread says that it has ended, so a wait
+  that is just ending can count beside one that has just begun. An early answer costs the resume. A missed
+  one would leave the landing waiting for good.
+- **Every run says so, once.** *Amended 2026-12-23, for #885.* A warm-up decodes behind the same shut gates, so
+  the same audio can keep its first frame from being read. The warm-up ends on this answer without the frame,
+  and the first play goes on from its run, with all its audio.
 - **A walk further back has its audio again.** It is a new run, and the gate holds its audio from the
   first of it.
+- **A step lets its run's audio go at once.** *Amended 2026-12-23, with decision 9.* Play repositions after
+  a step whatever became of the audio (decision 8). Held audio would also keep the graph from ending, and
+  the pacer learns that its input is complete only from that end, so a forward step from the last frame
+  would never be answered (decision 4).
 - **The pump blocks on video for the whole still run.** `DropNewestWhenQueueFull` is off from before the
   run starts until playback resumes. A pump that no audio paces would otherwise drop video packets.
 
 ### Consequences
 
 - The common paused seek keeps its audio, and Play after it is immediate.
-- The audio decoder has to report that a send is waiting. That is a new signal.
+- The audio decoder has to report that a send is waiting, and the video decoder that it waits for a packet.
+  Those are new signals.
 - **The video decoder's delay counts too.** The frame that settles the choice comes out of the decoder
   later than its packet goes in. A software decoder on n threads gives its first frame n - 1 packets late
   (#788), eight threads being the most it chooses by itself. The pump reads on for that many more video
   packets, and the audio beside them is held as well. At an ordinary frame rate that is a fraction of a
   second. On a file with a frame every 5 s it is the rest of the file, so such a seek drops its audio
   however close the target is to the next frame.
-- **A codec with several buffers to a packet** can fill the graph from the packet that reaches the target,
-  so that the wait under way as the trimming ends never ends and is not reported again. The landing then
-  waits for a newer command, if the frame lies past the audio queued by then. AAC, MP3, AC-3 and Opus have
-  one buffer to a packet.
 
 ### Alternatives considered
 
@@ -192,8 +204,7 @@ pacer. Any one of them would refuse the frame wanted here.
 ## Decision 4: the pacer presents one frame per numbered request
 
 **Date:** 2026-12-23
-**Status:** Accepted. Implemented (2026-12-23) for a paused seek. A request for a forward step is
-understood by the choice, and nothing makes one yet.
+**Status:** Accepted. Implemented (2026-12-23).
 **Amends:** the draft [video pacer as a pure core](../../adr/video-pacer-as-a-pure-core.md),
 invariant 6, which has nothing presented while paused that the master has not reached.
 
@@ -235,7 +246,7 @@ both belong to the same run.
 ## Decision 5: a seek sets `Position` to its target, and a step to its frame
 
 **Date:** 2026-12-23
-**Status:** Accepted. Implemented (2026-12-23) for a seek. There is no step yet.
+**Status:** Accepted. Implemented (2026-12-23).
 
 ### Context
 
@@ -265,7 +276,7 @@ the last picture.
 ## Decision 6: each request has one landing, which the item runtime decides
 
 **Date:** 2026-12-23
-**Status:** Accepted. Implemented (2026-12-23). `Busy` comes with the step (decision 9).
+**Status:** Accepted. Implemented (2026-12-23).
 
 ### Context
 
@@ -417,7 +428,7 @@ As implemented:
 ## Decision 8: Play resumes a still run when it is complete, and repositions otherwise
 
 **Date:** 2026-12-23
-**Status:** Accepted. Implemented (2026-12-23). The condition on steps comes with decision 9.
+**Status:** Accepted. Implemented (2026-12-23).
 **Amends:** decision 4, which has Play retire the number. A Play that resumes finds none to retire.
 
 ### Decision
@@ -447,6 +458,11 @@ As implemented:
 - **The frame shown counts as presented.** Its end goes into the pacer's end-of-content test as the frame
   is taken, so a last frame has its time on screen before the run ends. The pacer's lateness and its
   underrun timer count from it once the run plays.
+- **The condition on steps is the one on audio.** A step lets its run's audio go (decision 2), so the run
+  no longer has it.
+- **A step's run has to stop where a run from its frame would.** A step back into the clip from a frame
+  past its end leaves a run that reads to the end of the source. Play repositions then, on an item without
+  audio too.
 - **The held end follows the gates.** A run that reached its end while it was still raises it as soon as
   the resume has opened them. A resume that fails leaves it held for the next Play.
 - **The clocks need nothing.** The paused seek seated them on the target and left the audio sink
@@ -473,7 +489,7 @@ As implemented:
 ## Decision 9: a step is a still seek from the frame shown
 
 **Date:** 2026-12-23
-**Status:** Proposed
+**Status:** Accepted. Implemented (2026-12-23).
 
 ### Decision
 
@@ -496,6 +512,33 @@ As implemented:
   over in both directions. A step that told them apart would need a frame's place in the stream, which a
   walk from a keyframe does not give.
 - **One frame per call.** A step sent before the last one has landed is answered `Busy`, and does nothing.
+
+As implemented:
+
+- **The frame shown is read once the run that showed it has ended** and the pacer is flushed. The sink can
+  still be taking a frame as the step arrives, and that frame is the one on screen afterwards.
+- **The clocks move only at the landing.** The step's reposition leaves them, so a step that is superseded,
+  fails or finds nothing has nothing to put back. If it ends before its run has started, the item counts
+  as stopped, and the next Play or step repositions.
+- **A step with no frame to count from also takes `Position` to the frame it shows** (requirement 4).
+- **"Not landed" covers every frame on its way,** also one that a pause asked for, and a command that has
+  not finished. A warm-up that waits for the first decoded frame is not one: a step takes its place, as a
+  seek does.
+- **A refusal comes before `Busy`.**
+- **A forward step goes on in the still run only when a run from the frame shown would end where that one
+  does.** A seek past the clip's end can show a frame from inside the clip, over a run with no end.
+- **A step that is refused is answered, and its command completes.** The controller can then tell it from a
+  step whose seek failed, which leaves the source refusing reads and so fails the player, as a seek's
+  failure does.
+- **At `Ended` the controller settles a forward step, and a step the item cannot take, by itself.** It asks
+  what keeps the item from being stepped before it leaves `Ended`, so a step that is refused leaves the
+  player there. While paused the session decides, because a skip may be replacing the item.
+- **A step the controller sends just before it learns that the queue has ended** is answered `Superseded`,
+  as a seek is.
+- **Leaving `Ended` starts no run.** Its warm-up has nothing to do for an item that has played, so the pacer
+  still has the time of the last frame shown, and the step counts from that and not from `Position`.
+- **`SeekingState` does not change for a step.** A newer seek cancels a step that is still being carried
+  out, as it cancels a seek.
 
 ### Consequences
 

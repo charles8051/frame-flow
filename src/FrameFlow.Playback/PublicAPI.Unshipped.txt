@@ -80,6 +80,7 @@ FrameFlow.Playback.FrameLanding.PresentationTime.init -> void
 FrameFlow.Playback.FrameLanding.Timeline.get -> FrameFlow.Graph.TimelineId
 FrameFlow.Playback.FrameLanding.Timeline.init -> void
 FrameFlow.Playback.FrameLandingOutcome
+FrameFlow.Playback.FrameLandingOutcome.Busy = 3 -> FrameFlow.Playback.FrameLandingOutcome
 FrameFlow.Playback.FrameLandingOutcome.NoFrame = 1 -> FrameFlow.Playback.FrameLandingOutcome
 FrameFlow.Playback.FrameLandingOutcome.Shown = 0 -> FrameFlow.Playback.FrameLandingOutcome
 FrameFlow.Playback.FrameLandingOutcome.Superseded = 2 -> FrameFlow.Playback.FrameLandingOutcome
@@ -114,6 +115,7 @@ FrameFlow.Playback.IPlaybackController.SeekStateChanged.get -> System.IObservabl
 FrameFlow.Playback.IPlaybackController.SeekingState.get -> FrameFlow.Media.SeekState
 FrameFlow.Playback.IPlaybackController.SetRepeatModeAsync(FrameFlow.Media.RepeatMode mode, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<FrameFlow.Media.Result>!
 FrameFlow.Playback.IPlaybackController.State.get -> FrameFlow.Media.PlaybackState
+FrameFlow.Playback.IPlaybackController.StepAsync(FrameFlow.Playback.StepDirection direction, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<FrameFlow.Media.Result<FrameFlow.Playback.FrameLanding>>!
 FrameFlow.Playback.IPlaybackController.UnloadAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<FrameFlow.Media.Result>!
 FrameFlow.Playback.IReadOnlyPlaybackClock
 FrameFlow.Playback.IReadOnlyPlaybackClock.IsPaused.get -> bool
@@ -213,6 +215,9 @@ FrameFlow.Playback.PlaylistTransitionReason.ItemFailed = 4 -> FrameFlow.Playback
 FrameFlow.Playback.PlaylistTransitionReason.Jumped = 3 -> FrameFlow.Playback.PlaylistTransitionReason
 FrameFlow.Playback.PlaylistTransitionReason.Loop = 5 -> FrameFlow.Playback.PlaylistTransitionReason
 FrameFlow.Playback.PlaylistTransitionReason.Skipped = 2 -> FrameFlow.Playback.PlaylistTransitionReason
+FrameFlow.Playback.StepDirection
+FrameFlow.Playback.StepDirection.Backward = 1 -> FrameFlow.Playback.StepDirection
+FrameFlow.Playback.StepDirection.Forward = 0 -> FrameFlow.Playback.StepDirection
 FrameFlow.Playback.WallClockSource
 FrameFlow.Playback.WallClockSource.DisposeAsync() -> System.Threading.Tasks.ValueTask
 FrameFlow.Playback.WallClockSource.IsRunning.get -> bool

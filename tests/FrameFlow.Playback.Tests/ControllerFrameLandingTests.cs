@@ -8,7 +8,7 @@ using Microsoft.Extensions.Time.Testing;
 namespace FrameFlow.Playback.Tests;
 
 /// <summary>
-/// The rows of the frame-step spec's semantics table that concern a seek, asked of the real
+/// The rows of the frame-step spec's semantics table, asked of the real
 /// controller over the real playlist session and item runtime, with <see cref="FakeItemMedia"/> under
 /// them. The media stands in for the pacer: a test answers for it.
 /// </summary>
@@ -102,11 +102,7 @@ public sealed class ControllerFrameLandingTests
     [Fact]
     public async Task ASeekFromEnded_CompletesWithItsFrame_AndLeavesThePlayerPaused()
     {
-        await using var rig = await Rig.PlayingAsync();
-        var ended = rig.WhenState(PlaybackState.Ended);
-        foreach (var work in new[] { ItemWork.Pump, ItemWork.Graph })
-            (await rig.Media.Started(work).WaitAsync(Bound)).Complete();
-        await ended.WaitAsync(Bound);
+        await using var rig = await Rig.EndedAsync();
 
         var landing = rig.Controller.SeekToFrameAsync(At3);
         (await rig.Media.StillFrameAsked().WaitAsync(Bound))(StillFrameLanding.Shown(At3));
@@ -381,6 +377,323 @@ public sealed class ControllerFrameLandingTests
         Assert.True(await paused.WaitAsync(Bound * 2), "The pause waited for the loop it ran on.");
     }
 
+    // ── A step ──────────────────────────────────────────────────────────────
+
+    private static readonly TimeSpan At2 = TimeSpan.FromSeconds(2);
+    private static readonly FrameLanding NoFrame = new(FrameLandingOutcome.NoFrame, TimeSpan.Zero, TimelineId.None);
+
+    [Fact]
+    public async Task AStep_CompletesWithItsFrame_WithThePositionOnIt_AndHoldsNoCommandMeanwhile()
+    {
+        await using var rig = await Rig.PausedAsync();
+        rig.Media.ShownAt = At3;
+        var step = rig.Controller.StepAsync(StepDirection.Backward);
+        var answer = await rig.Media.StillFrameAsked().WaitAsync(Bound);
+
+        Assert.True((await rig.Controller.SetRepeatModeAsync(RepeatMode.One).WaitAsync(Bound)).IsSuccess);
+        Assert.False(step.IsCompleted);
+        Assert.Equal(SeekState.NotSeeking, rig.Controller.SeekingState);
+        answer(StillFrameLanding.Shown(At2));
+
+        AssertShown(await step.WaitAsync(Bound), At2, rig.Media.RunTimelines[^1]);
+        Assert.Equal(At2, rig.Controller.Position);
+        Assert.Equal(PlaybackState.Paused, rig.Controller.State);
+        Assert.Contains(rig.Log.Calls, c => c.Contains("still Before 3 from", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ForwardSteps_OneAfterTheOther_StayInOneRun_OnItsTimeline()
+    {
+        await using var rig = await Rig.PausedAsync();
+        var timelines = new HashSet<TimelineId>();
+        for (var n = 1; n <= 3; n++)
+        {
+            var step = rig.Controller.StepAsync(StepDirection.Forward);
+            (await rig.Media.StillFrameAsked(n).WaitAsync(Bound))(StillFrameLanding.Shown(TimeSpan.FromSeconds(1 + n)));
+            timelines.Add((await step.WaitAsync(Bound)).Value.Timeline);
+            Assert.Equal(TimeSpan.FromSeconds(1 + n), rig.Controller.Position);
+        }
+
+        Assert.Single(timelines);
+        Assert.Single(rig.Log.Of("Seek("));
+    }
+
+    [Fact]
+    public async Task AStepOfAnItemThatHasNotPlayed_ShowsTheFrameAtThePosition()
+    {
+        await using var rig = await Rig.LoadedAsync();
+        var step = rig.Controller.StepAsync(StepDirection.Forward);
+        (await rig.Media.StillFrameAsked().WaitAsync(Bound))(StillFrameLanding.Shown(TimeSpan.Zero));
+
+        AssertShown(await step.WaitAsync(Bound), TimeSpan.Zero, rig.Media.RunTimelines[^1]);
+        Assert.Equal(PlaybackState.Paused, rig.Controller.State);
+    }
+
+    [Theory]
+    [InlineData("nothing is loaded")]
+    [InlineData("it is unloaded")]
+    [InlineData("it plays")]
+    [InlineData("it has no video")]
+    [InlineData("its video is a cover image")]
+    [InlineData("it has ended and has no video")]
+    public async Task AStepThatCannotBeTaken_IsAnInvalidOperation_AndChangesNothing(string because)
+    {
+        await using var rig = because switch
+        {
+            "nothing is loaded" => new Rig(MediaShape.AudioAndVideo, sources: 1),
+            "it is unloaded" => await Rig.LoadedAsync(),
+            "it plays" => await Rig.PlayingAsync(),
+            "it has no video" => await Rig.PausedAsync(MediaShape.AudioOnly),
+            "it has ended and has no video" => await Rig.EndedAsync(MediaShape.AudioOnly),
+            _ => await Rig.PausedAsync(MediaShape.AudioAndVideo with { Picture = true }),
+        };
+        if (because == "it is unloaded")
+            await rig.Controller.UnloadAsync().WaitAsync(Bound);
+        var state = rig.Controller.State;
+        var calls = rig.Log.Calls.Length;
+
+        foreach (var direction in Enum.GetValues<StepDirection>())
+        {
+            var step = await rig.Controller.StepAsync(direction).WaitAsync(Bound);
+            Assert.Equal(ErrorCategory.InvalidOperation, step.Error?.Category);
+        }
+
+        Assert.Equal(state, rig.Controller.State);
+        Assert.Equal(calls, rig.Log.Calls.Length);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AStepOfASourceThatCannotSeek_FailsAsTheSources_BeforeAnythingIsStopped(bool ended)
+    {
+        await using var rig = ended ? await Rig.EndedAsync(canSeek: false) : await Rig.PausedAsync(canSeek: false);
+        var state = rig.Controller.State;
+        var calls = rig.Log.Calls.Length;
+
+        foreach (var direction in Enum.GetValues<StepDirection>())
+            Assert.Equal(ErrorCategory.Source, (await rig.Controller.StepAsync(direction).WaitAsync(Bound)).Error?.Category);
+
+        Assert.Equal(state, rig.Controller.State);
+        Assert.Equal(calls, rig.Log.Calls.Length);
+        if (!ended)
+            Assert.True((await rig.Controller.PlayAsync().WaitAsync(Bound)).IsSuccess);
+    }
+
+    [Fact]
+    public async Task AStepWithNoFrameThatWay_HasNoFrame_AndMovesNothing()
+    {
+        await using var rig = await Rig.PausedAsync();
+        var position = rig.Controller.Position;
+        var step = rig.Controller.StepAsync(StepDirection.Backward);
+        (await rig.Media.StillFrameAsked().WaitAsync(Bound))(StillFrameLanding.None);
+
+        Assert.Equal(NoFrame, (await step.WaitAsync(Bound)).Value);
+        Assert.Equal(position, rig.Controller.Position);
+        Assert.Equal(PlaybackState.Paused, rig.Controller.State);
+    }
+
+    [Fact]
+    public async Task AForwardStepFromEnded_HasNoFrame_AndThePlayerStaysAtItsEnd()
+    {
+        await using var rig = await Rig.EndedAsync();
+        var calls = rig.Log.Calls.Length;
+
+        Assert.Equal(NoFrame, (await rig.Controller.StepAsync(StepDirection.Forward).WaitAsync(Bound)).Value);
+
+        Assert.Equal(PlaybackState.Ended, rig.Controller.State);
+        Assert.Equal(calls, rig.Log.Calls.Length);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ABackwardStepFromEnded_LeavesThePlayerPaused_AlsoWhenThereIsNoEarlierFrame(bool found)
+    {
+        await using var rig = await Rig.EndedAsync();
+        rig.Media.ShownAt = At3;
+        var step = rig.Controller.StepAsync(StepDirection.Backward);
+        (await rig.Media.StillFrameAsked().WaitAsync(Bound))(found ? StillFrameLanding.Shown(At2) : StillFrameLanding.None);
+
+        var landing = await step.WaitAsync(Bound);
+        Assert.Equal(found ? FrameLandingOutcome.Shown : FrameLandingOutcome.NoFrame, landing.Value.Outcome);
+        Assert.Equal(PlaybackState.Paused, rig.Controller.State);
+        Assert.Contains(rig.Log.Calls, c => c.Contains("still Before 3 from", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ABackwardStepFromEnded_CountsFromTheLastFrameShown_AndLeavingEndedStartsNoRun()
+    {
+        // The sound went on to 8 s, long after the last frame.
+        await using var rig = await Rig.EndedAsync(playFor: TimeSpan.FromSeconds(8));
+        rig.Media.ShownAt = At3;
+        Assert.True(rig.Controller.Position > At6, rig.Controller.Position.ToString());
+        var runs = rig.Media.Runs;
+        var calls = rig.Log.Calls.Length;
+
+        var step = rig.Controller.StepAsync(StepDirection.Backward);
+        (await rig.Media.StillFrameAsked().WaitAsync(Bound))(StillFrameLanding.Shown(At2));
+        await step.WaitAsync(Bound);
+
+        Assert.Equal(runs + 1, rig.Media.Runs); // the step's own
+        var seek = Assert.Single(rig.Log.Calls[calls..], c => c.StartsWith("Seek(", StringComparison.Ordinal));
+        Assert.Equal("Seek(3)", seek); // one tick below 3 s, as the log rounds it
+        Assert.Contains(rig.Log.Calls, c => c.Contains("still Before 3 from", StringComparison.Ordinal));
+        Assert.Equal(At2, rig.Controller.Position);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AStepBeforeTheLastFrameHasLanded_IsBusy_AndTheFrameStillComes(bool behindASeek)
+    {
+        await using var rig = await Rig.PausedAsync();
+        var first = behindASeek ? rig.Controller.SeekToFrameAsync(At3) : rig.Controller.StepAsync(StepDirection.Forward);
+        var answer = await rig.Media.StillFrameAsked().WaitAsync(Bound);
+
+        var second = await rig.Controller.StepAsync(StepDirection.Forward).WaitAsync(Bound);
+        Assert.Equal(new FrameLanding(FrameLandingOutcome.Busy, TimeSpan.Zero, TimelineId.None), second.Value);
+        Assert.False(first.IsCompleted);
+        answer(StillFrameLanding.Shown(At3));
+
+        AssertShown(await first.WaitAsync(Bound), At3, rig.Media.RunTimelines[^1]);
+    }
+
+    [Theory]
+    [InlineData("a play")]
+    [InlineData("a seek")]
+    [InlineData("a skip")]
+    [InlineData("a skip that ends the queue")]
+    [InlineData("an unload")]
+    [InlineData("a dispose")]
+    public async Task ANewerCommand_SupersedesAStepWhoseFrameHasNotLanded(string newer)
+    {
+        await using var rig = await Rig.PausedAsync(sources: newer == "a skip" ? 2 : 1);
+        var step = rig.Controller.StepAsync(StepDirection.Forward);
+        await rig.Media.StillFrameAsked().WaitAsync(Bound);
+
+        switch (newer)
+        {
+            case "a play":
+                Assert.True((await rig.Controller.PlayAsync().WaitAsync(Bound)).IsSuccess);
+                break;
+            case "a seek":
+                Assert.True((await rig.Controller.SeekAsync(At6).WaitAsync(Bound)).IsSuccess);
+                break;
+            case "an unload":
+                Assert.True((await rig.Controller.UnloadAsync().WaitAsync(Bound)).IsSuccess);
+                break;
+            case "a dispose":
+                await rig.DisposeAsync();
+                break;
+            default:
+                rig.Coordinator.RequestSkip();
+                break;
+        }
+
+        AssertSuperseded(await step.WaitAsync(Bound));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ACommandThatFindsAStepStillSeeking_CancelsIt_SoItAsksForNoFrame(bool disposes)
+    {
+        await using var rig = await Rig.PausedAsync();
+        rig.Media.HoldSeeks();
+        var seeking = rig.Next(SubstrateSession.Step.SeekingDemux);
+        var step = rig.Controller.StepAsync(StepDirection.Forward);
+        await seeking.WaitAsync(Bound);
+
+        if (disposes)
+        {
+            var disposing = rig.Controller.DisposeAsync().AsTask();
+            rig.Media.ReleaseSeek();
+            AssertSuperseded(await step.WaitAsync(Bound));
+            await disposing.WaitAsync(Bound);
+            return;
+        }
+
+        var newer = rig.Controller.SeekToFrameAsync(At6);
+        await rig.Controller.SetRepeatModeAsync(RepeatMode.One).WaitAsync(Bound); // behind it in the queue
+        rig.Media.ReleaseSeek();
+        AssertSuperseded(await step.WaitAsync(Bound));
+
+        // The first frame asked for is the seek's.
+        (await rig.Media.StillFrameAsked().WaitAsync(Bound))(StillFrameLanding.Shown(At6));
+        AssertShown(await newer.WaitAsync(Bound), At6, rig.Media.RunTimelines[^1]);
+        Assert.Single(rig.Log.Of("RequestStillFrame("));
+    }
+
+    [Fact]
+    public async Task AStepWhoseSourceFailsToSeek_FailsItsCall_AndThePlayer_AsASeekDoes()
+    {
+        await using var rig = await Rig.PausedAsync();
+        var failed = rig.WhenState(PlaybackState.Error);
+        var fault = new IOException("The source is gone.");
+        rig.Media.FailSeek = fault;
+
+        var step = await rig.Controller.StepAsync(StepDirection.Backward).WaitAsync(Bound);
+
+        Assert.Same(fault, step.Error?.Inner);
+        await failed.WaitAsync(Bound);
+    }
+
+    [Fact]
+    public async Task AStepWhoseFrameTheSinkThrowsOn_FailsAsTheSinks_AndThePlayerStaysPaused()
+    {
+        await using var rig = await Rig.PausedAsync();
+        var step = rig.Controller.StepAsync(StepDirection.Forward);
+        var thrown = new InvalidOperationException("The device is gone.");
+        (await rig.Media.StillFrameAsked().WaitAsync(Bound))(
+            StillFrameLanding.Failed(new SinkFailedException("The video sink threw on the frame.", thrown))
+        );
+
+        var error = (await step.WaitAsync(Bound)).Error;
+        Assert.Equal(ErrorCategory.Sink, error?.Category);
+        Assert.Same(thrown, error?.Inner);
+        Assert.Equal(PlaybackState.Paused, rig.Controller.State);
+    }
+
+    [Fact]
+    public async Task ATokenCancelledOnceAStepHasStarted_CancelsTheTask_AndTheStepGoesOn()
+    {
+        await using var rig = await Rig.PausedAsync();
+        using var cancel = new CancellationTokenSource();
+        var step = rig.Controller.StepAsync(StepDirection.Forward, cancel.Token);
+        var answer = await rig.Media.StillFrameAsked().WaitAsync(Bound);
+        await cancel.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => step.WaitAsync(Bound));
+        Assert.True(step.IsCanceled);
+
+        // Its frame has not landed, so the next step finds it still on its way.
+        Assert.Equal(FrameLandingOutcome.Busy, (await rig.Controller.StepAsync(StepDirection.Forward).WaitAsync(Bound)).Value.Outcome);
+        answer(StillFrameLanding.Shown(At2));
+        var next = rig.Controller.StepAsync(StepDirection.Forward);
+        (await rig.Media.StillFrameAsked(2).WaitAsync(Bound))(StillFrameLanding.Shown(At3));
+
+        AssertShown(await next.WaitAsync(Bound), At3, rig.Media.RunTimelines[^1]);
+        Assert.Contains("RequestStillFrame(2, after 2)", rig.Log.Calls);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task APlayAfterAStep_StartsTheSoundAtItsFrame_AndGoesOnOverItsRunWhenThereIsNone(bool audio)
+    {
+        await using var rig = await Rig.PausedAsync(audio ? MediaShape.AudioAndVideo : MediaShape.VideoOnly);
+        var step = rig.Controller.StepAsync(StepDirection.Forward);
+        (await rig.Media.StillFrameAsked().WaitAsync(Bound))(StillFrameLanding.Shown(At3));
+        await step.WaitAsync(Bound);
+        var seeks = rig.Log.Of("Seek(").Length;
+
+        Assert.True((await rig.Controller.PlayAsync().WaitAsync(Bound)).IsSuccess);
+
+        Assert.Equal(audio ? ["Seek(3)"] : [], rig.Log.Of("Seek(")[seeks..]);
+        Assert.Equal(audio ? 0 : 1, rig.Log.Count("PlayStillRun"));
+        Assert.Equal(At3, rig.Controller.Position);
+    }
+
     private static void AssertShown(Result<FrameLanding> landing, TimeSpan time, TimelineId timeline) =>
         Assert.Equal(new FrameLanding(FrameLandingOutcome.Shown, time, timeline), landing.Value);
 
@@ -398,19 +711,23 @@ public sealed class ControllerFrameLandingTests
         private readonly List<FakeItemMedia> _media = [];
         private readonly List<(SubstrateSession.Step Step, TaskCompletionSource Taken)> _awaitedSteps = [];
 
-        public Rig(MediaShape shape, int sources)
+        private readonly bool _canSeek;
+
+        public Rig(MediaShape shape, int sources, bool canSeek = true)
         {
             _shape = shape;
+            _canSeek = canSeek;
             Audio = new RecordingAudioSink(Log);
             Coordinator = new PlaylistCoordinator(Enumerable.Range(0, sources).Select(_ => new FakeSource()), RepeatMode.Off);
-            var time = new FakeTimeProvider();
             Controller = new PlaybackControllerCore(
                 NullLogger<PlaybackControllerCore>.Instance,
                 this,
-                new PlaybackClock(time),
-                timeProvider: time
+                new PlaybackClock(Time),
+                timeProvider: Time
             );
         }
+
+        public FakeTimeProvider Time { get; } = new();
 
         public PlaybackControllerCore Controller { get; }
 
@@ -431,25 +748,37 @@ public sealed class ControllerFrameLandingTests
             }
         }
 
-        public static async Task<Rig> LoadedAsync(MediaShape? shape = null, int sources = 1)
+        public static async Task<Rig> LoadedAsync(MediaShape? shape = null, int sources = 1, bool canSeek = true)
         {
-            var rig = new Rig(shape ?? MediaShape.AudioAndVideo, sources);
+            var rig = new Rig(shape ?? MediaShape.AudioAndVideo, sources, canSeek);
             var source = rig.Coordinator.Snapshot().Playlist[0].Source;
             Assert.True((await rig.Controller.LoadAsync(source).WaitAsync(Bound)).IsSuccess);
             return rig;
         }
 
-        public static async Task<Rig> PlayingAsync(MediaShape? shape = null, int sources = 1)
+        public static async Task<Rig> PlayingAsync(MediaShape? shape = null, int sources = 1, bool canSeek = true)
         {
-            var rig = await LoadedAsync(shape, sources);
+            var rig = await LoadedAsync(shape, sources, canSeek);
             Assert.True((await rig.Controller.PlayAsync().WaitAsync(Bound)).IsSuccess);
             return rig;
         }
 
-        public static async Task<Rig> PausedAsync(MediaShape? shape = null, int sources = 1)
+        public static async Task<Rig> PausedAsync(MediaShape? shape = null, int sources = 1, bool canSeek = true)
         {
-            var rig = await PlayingAsync(shape, sources);
+            var rig = await PlayingAsync(shape, sources, canSeek);
             Assert.True((await rig.Controller.PauseAsync().WaitAsync(Bound)).IsSuccess);
+            return rig;
+        }
+
+        /// <summary>One whose only item has played to its end, <paramref name="playFor"/> after its start.</summary>
+        public static async Task<Rig> EndedAsync(MediaShape? shape = null, bool canSeek = true, TimeSpan playFor = default)
+        {
+            var rig = await PlayingAsync(shape, canSeek: canSeek);
+            rig.Time.Advance(playFor);
+            var ended = rig.WhenState(PlaybackState.Ended);
+            foreach (var work in new[] { ItemWork.Pump, ItemWork.Graph })
+                (await rig.Media.Started(work).WaitAsync(Bound)).Complete();
+            await ended.WaitAsync(Bound);
             return rig;
         }
 
@@ -482,7 +811,7 @@ public sealed class ControllerFrameLandingTests
 
         public IPlaylistItemRuntime CreateItem(IPlaybackClock clock, SessionCallbacks callbacks)
         {
-            var media = new FakeItemMedia(_shape, Log);
+            var media = new FakeItemMedia(_shape, Log) { CanSeek = _canSeek };
             lock (_gate)
                 _media.Add(media);
             return new SubstrateSession(

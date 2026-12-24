@@ -29,21 +29,26 @@ playing item has shown a frame shows one too.
 **What to write instead.** Nothing, in most applications. To keep the old picture, hold the seek until
 Play.
 
-### 2. `IMediaTransport` and `IPlaybackController` gain `SeekToFrameAsync`
+### 2. `IMediaTransport` and `IPlaybackController` gain `SeekToFrameAsync` and `StepAsync`
 
 **A compile error for a type of your own that implements either.**
 
 `SeekToFrameAsync` seeks as `SeekAsync` does, and completes when the frame has been handed to the video
-sink or when it is known that none will be. Its `FrameLanding` says which.
+sink or when it is known that none will be. Its `FrameLanding` says which. `StepAsync` moves a paused
+player by one frame, forward or back, and completes the same way (#544).
 
 **Who hits this.** A test double or a wrapper that implements `IMediaTransport`, `IMediaPlayer` or
 `IPlaybackController`. `FrameFlowSeekBar` calls it for each target of a drag, and `SeekAsync` for a click,
-a key and where a drag ends, so a double that counts seeks sees both.
+a key and where a drag ends, so a double that counts seeks sees both. No control in the library calls
+`StepAsync`.
 
-**What to write instead.** A wrapper passes the call on. A double that shows nothing answers that:
+**What to write instead.** A wrapper passes both calls on. A double that shows nothing answers that:
 
 ```csharp
 public Task<Result<FrameLanding>> SeekToFrameAsync(TimeSpan position, CancellationToken ct = default) =>
+    Task.FromResult(Result<FrameLanding>.Ok(new(FrameLandingOutcome.NoFrame, TimeSpan.Zero, TimelineId.None)));
+
+public Task<Result<FrameLanding>> StepAsync(StepDirection direction, CancellationToken ct = default) =>
     Task.FromResult(Result<FrameLanding>.Ok(new(FrameLandingOutcome.NoFrame, TimeSpan.Zero, TimelineId.None)));
 ```
 
@@ -52,6 +57,9 @@ public Task<Result<FrameLanding>> SeekToFrameAsync(TimeSpan position, Cancellati
 - **A pause of a paused player no longer cancels a seek under way.** The pause is refused with
   `ErrorCategory.InvalidOperation`, as before. It used to cancel the seek first, so the position could stay
   where it was.
+- **A load can complete before the first video frame is decoded.** It does when the frame needs packets that
+  lie behind more audio than the decoder queues, as with a frame every few seconds. Such a load used to
+  hang (#885).
 - **`FrameFlowSeekBar` keeps the thumb under the pointer during a drag.** Its refresh moved the thumb to the
   player's position while the pointer held it.
 

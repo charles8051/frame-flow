@@ -863,6 +863,9 @@ public sealed class ChromeReattachTests
         public Task<Result<FrameLanding>> SeekToFrameAsync(TimeSpan position, CancellationToken ct = default) =>
             Task.FromResult(Result<FrameLanding>.Ok(default));
 
+        public Task<Result<FrameLanding>> StepAsync(StepDirection direction, CancellationToken ct = default) =>
+            Task.FromResult(Result<FrameLanding>.Ok(default));
+
         public ValueTask DisposeAsync()
         {
             Dispose();

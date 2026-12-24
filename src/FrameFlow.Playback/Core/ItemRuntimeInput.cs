@@ -57,6 +57,21 @@ internal abstract record ItemRuntimeInput
     public sealed record Seek(int Command, TimeSpan Target, bool ClockPaused, bool WantsFrame = false)
         : CommandInput(Command);
 
+    /// <summary>
+    /// Show the next frame, or the one before, of an item that is paused. It gets one
+    /// <see cref="ItemRuntimeAction.LandStillFrame"/>, however it ends, one that is refused included.
+    /// </summary>
+    /// <param name="Command">The shell's number for the command.</param>
+    /// <param name="Direction">Which way.</param>
+    /// <param name="ClockPosition">
+    /// Where the position clock stands, read when the step arrived. It counts only when no frame has been
+    /// shown since the item was last positioned: the step then shows the frame there.
+    /// </param>
+    /// <param name="ClockPaused">Whether the position clock is paused, read when the step arrived.</param>
+    // [[frame-step-adr/D9]]
+    public sealed record Step(int Command, StepDirection Direction, TimeSpan ClockPosition, bool ClockPaused)
+        : CommandInput(Command);
+
     /// <summary>Rewind in place to the start of the item the runtime now plays.</summary>
     /// <param name="Command">The shell's number for the command.</param>
     /// <param name="Position">The item's start, in the source's time.</param>
@@ -103,8 +118,8 @@ internal abstract record ItemRuntimeInput
     public sealed record Performed(ItemActionOutcome Outcome, Exception? Error = null) : ItemRuntimeInput
     {
         /// <summary>
-        /// How far the item had got by then, for the audio pause of a <see cref="Pause"/>, and null for
-        /// any other action.
+        /// How far the item had got by then, for the audio pause of a <see cref="Pause"/> and for
+        /// <see cref="ItemRuntimeAction.ReadShownFrame"/>, and null for any other action.
         /// </summary>
         public ItemRunProgress? Progress { get; init; }
     }
@@ -137,10 +152,10 @@ internal abstract record ItemRuntimeInput
     public sealed record StillWalkEnded(int Run, StillFrameOutcome Outcome, bool OnlyUntimed) : ItemRuntimeInput;
 
     /// <summary>
-    /// The pump of still run <paramref name="Run"/> has begun to wait on the audio decoder's full
-    /// queue, with the audio at the run's start already decoded: what it waits for is the audio gate.
+    /// Behind a shut audio gate, the audio of run <paramref name="Run"/> keeps its next frame from being
+    /// decoded (<see cref="HeldAudioBlock"/>). It comes once a run at most, whatever the gates are.
     /// </summary>
-    public sealed record StillAudioWaiting(int Run) : ItemRuntimeInput;
+    public sealed record AudioBlocks(int Run) : ItemRuntimeInput;
 
     /// <summary>The pacer's answer to the delivery numbered <paramref name="Number"/>.</summary>
     /// <param name="Number">The number asked with.</param>
@@ -148,13 +163,18 @@ internal abstract record ItemRuntimeInput
     public sealed record StillFrameAnswered(long Number, StillFrameLanding Landing) : ItemRuntimeInput;
 }
 
-/// <summary>How far an item has got, as the shell reads it for a pause.</summary>
+/// <summary>How far an item has got, as the shell reads it for a pause or a step.</summary>
 /// <param name="ClockPosition">Where the position clock stands.</param>
-/// <param name="FrameShown">
-/// Whether the run begun last has handed the sink a frame, or is handing it one.
+/// <param name="ShownAt">
+/// The time of the last frame that the run begun last has handed the sink, or is handing it, or null
+/// when there is none. A still run counts none until it plays.
 /// </param>
-// [[frame-step-adr/D7]]
-internal readonly record struct ItemRunProgress(TimeSpan ClockPosition, bool FrameShown);
+// [[frame-step-adr/D7]] [[frame-step-adr/D9]]
+internal readonly record struct ItemRunProgress(TimeSpan ClockPosition, TimeSpan? ShownAt)
+{
+    /// <summary>Whether that run has shown a frame.</summary>
+    public bool FrameShown => ShownAt is not null;
+}
 
 /// <summary>How an awaited action finished.</summary>
 internal enum ItemActionOutcome
@@ -203,6 +223,18 @@ internal enum ItemRefusal
 
     /// <summary>The start is at or past the source's known duration.</summary>
     PastTheEnd,
+
+    /// <summary>
+    /// A step of an item that is playing, is not open or has faulted, has no moving video, or is not the
+    /// player's current one.
+    /// </summary>
+    CannotStep,
+
+    /// <summary>
+    /// A step of a source that cannot seek. The seek would fail and leave the source refusing reads, and
+    /// the item could not play on.
+    /// </summary>
+    CannotSeek,
 }
 
 /// <summary>How a command finished.</summary>
@@ -274,6 +306,13 @@ internal abstract record ItemRuntimeAction
         bool HoldForSettle,
         StillRunStart? Still = null
     ) : ItemRuntimeAction;
+
+    /// <summary>
+    /// Read which frame the last run left on screen. Asked for once the pacer is flushed, so no frame can
+    /// follow the one that is read.
+    /// </summary>
+    // [[frame-step-adr/D9]]
+    public sealed record ReadShownFrame : ItemRuntimeAction;
 
     /// <summary>Seek the demuxer to <paramref name="Target"/>.</summary>
     public sealed record SeekDemux(TimeSpan Target) : ItemRuntimeAction;
@@ -382,8 +421,8 @@ internal abstract record ItemRuntimeAction
     /// </summary>
     public sealed record PlayStillRun : ItemRuntimeAction;
 
-    /// <summary>Answer the request that seek <paramref name="Seek"/> made for its frame.</summary>
-    public sealed record LandStillFrame(int Seek, StillFrameLanding Landing) : ItemRuntimeAction;
+    /// <summary>Answer the request that <paramref name="Command"/>, a seek or a step, made for its frame.</summary>
+    public sealed record LandStillFrame(int Command, StillFrameLanding Landing) : ItemRuntimeAction;
 
     /// <summary>
     /// The dispose has let go of everything the runtime shares with the playlist: its pacer is

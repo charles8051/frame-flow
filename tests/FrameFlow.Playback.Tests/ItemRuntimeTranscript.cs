@@ -70,14 +70,18 @@ internal sealed class ItemRuntimeTranscript(ItemRuntimeState initial)
         Command(id => new Input.Play(id, clock, clockPaused));
 
     /// <summary>
-    /// Pauses. The run has shown a frame unless <paramref name="frameShown"/> is false, and the clock
-    /// stands at <paramref name="clock"/>.
+    /// Pauses. The run has shown the frame at <paramref name="clock"/>, where the clock stands, unless
+    /// <paramref name="frameShown"/> is false.
     /// </summary>
     public int Pause(TimeSpan clock = default, bool frameShown = true) =>
-        Command(id => new Input.Pause(id, new ItemRunProgress(clock, frameShown)));
+        Command(id => new Input.Pause(id, new ItemRunProgress(clock, frameShown ? clock : null)));
 
     public int Seek(TimeSpan target, bool clockPaused = false, bool wantsFrame = false) =>
         Command(id => new Input.Seek(id, target, clockPaused, wantsFrame));
+
+    /// <summary>Steps, with the clock at <paramref name="clock"/>, paused unless told otherwise.</summary>
+    public int Step(StepDirection direction, TimeSpan clock = default, bool clockPaused = true) =>
+        Command(id => new Input.Step(id, direction, clock, clockPaused));
 
     public int Rewind(TimeSpan position = default, TimeSpan? end = null, bool clockPaused = false) =>
         Command(id => new Input.Rewind(id, position, end, clockPaused));
@@ -113,6 +117,21 @@ internal sealed class ItemRuntimeTranscript(ItemRuntimeState initial)
 
     public ItemRuntimeStep Ok() => Send(new Input.Performed(ItemActionOutcome.Ok));
 
+    /// <summary>
+    /// Feeds Ok to each awaited action, and says that the run left the frame at <paramref name="shown"/> on
+    /// screen when a step asks, until a step awaits nothing.
+    /// </summary>
+    public void OkUntilIdle(TimeSpan? shown)
+    {
+        while (Last.Awaited is { } awaited)
+            Send(
+                new Input.Performed(ItemActionOutcome.Ok)
+                {
+                    Progress = awaited is Action.ReadShownFrame ? new ItemRunProgress(default, shown) : null,
+                }
+            );
+    }
+
     public ItemRuntimeStep Fails(Exception error) => Send(new Input.Performed(ItemActionOutcome.Failed, error));
 
     public ItemRuntimeStep Cancelled() => Send(new Input.Performed(ItemActionOutcome.Cancelled));
@@ -137,9 +156,9 @@ internal sealed class ItemRuntimeTranscript(ItemRuntimeState initial)
     public ItemRuntimeStep Answers(StillFrameLanding landing, long? number = null) =>
         Send(new Input.StillFrameAnswered(number ?? State.LastDelivery, landing));
 
-    /// <summary>What each request for a frame was answered with, in order.</summary>
-    public IReadOnlyList<(int Seek, StillFrameLanding Landing)> Landings =>
-        _all.OfType<Action.LandStillFrame>().Select(l => (l.Seek, l.Landing)).ToArray();
+    /// <summary>What each request for a frame was answered with, and which command's it was, in order.</summary>
+    public IReadOnlyList<(int Command, StillFrameLanding Landing)> Landings =>
+        _all.OfType<Action.LandStillFrame>().Select(l => (l.Command, l.Landing)).ToArray();
 
     // ── Scenes ──────────────────────────────────────────────────────────────
 
@@ -205,6 +224,18 @@ internal sealed class ItemRuntimeTranscript(ItemRuntimeState initial)
     {
         Ends(ItemWork.Pump);
         Ends(ItemWork.Graph);
+    }
+
+    /// <summary>
+    /// Feeds what a reposition waits for until it waits for nothing: its actions go through, the work of
+    /// the run it stopped ends, and that run left the frame at <paramref name="shown"/> on screen.
+    /// </summary>
+    public void RunEnds(TimeSpan? shown)
+    {
+        OkUntilIdle(shown);
+        if (State.Status == ItemRunStatus.Stopping)
+            RunEnds();
+        OkUntilIdle(shown);
     }
 
     /// <summary>The results handed back for <paramref name="command"/>, in order.</summary>

@@ -271,28 +271,33 @@ public sealed partial class ClockSelectVideoSinkTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task ARunHasShownAFrame_FromTheSinksCallOn_AndTheNextRunHasNot(bool still)
+    public async Task TheFrameARunHasShown_IsKnownFromTheSinksCallOn_OrOnceAStillRunPlays_AndNotInTheNextRun(bool still)
     {
         var clock = new FakeClock();
         clock.Advance(At7);
         ClockSelectVideoSink? pacer = null;
-        bool? inTheCall = null;
-        var sink = new RecordingSink { OnPresent = () => inTheCall ??= pacer!.HasShownFrame };
+        TimeSpan? inTheCall = null;
+        var sink = new RecordingSink { OnPresent = () => inTheCall ??= pacer!.LastShownFrame };
         await using var created = pacer = new ClockSelectVideoSink(sink, clock, capacity: 4);
         pacer.BeginRun(still: still);
-        Assert.False(pacer.HasShownFrame);
+        Assert.Null(pacer.LastShownFrame);
 
         await pacer.PresentAsync(new CountedFrame(At7), default);
         if (still)
             await Ask(pacer, 1);
         else
             await sink.WaitForCountAsync(1);
-        Assert.True(inTheCall);
-        Assert.True(pacer.HasShownFrame);
+
+        // The answer to a still run's request says whether the sink took the frame.
+        Assert.Equal(still ? null : At7, inTheCall);
+        Assert.Equal(still ? null : At7, pacer.LastShownFrame);
+        pacer.PlayStillRun();
+        Assert.Equal(At7, pacer.LastShownFrame);
 
         pacer.Flush();
+        Assert.Equal(At7, pacer.LastShownFrame);
         pacer.BeginRun();
-        Assert.False(pacer.HasShownFrame);
+        Assert.Null(pacer.LastShownFrame);
     }
 
     // ── The first frame of a run that plays ─────────────────────────────────

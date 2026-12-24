@@ -127,6 +127,7 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
     private ItemRuntimeState? _state;
     private bool _detached;
     private int _runNumber;
+    private int _stepRefusal = (int)ItemRefusal.CannotStep;
     private int _nextCommand;
 
     // The current run's number and the timeline it presents under (ADR-0084, decision 7).
@@ -136,8 +137,8 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
     // The commands whose callers are waiting, by number. The reader's only.
     private readonly Dictionary<int, Call> _calls = [];
 
-    // The number each seek's caller gave its request for a frame, by the seek's, until the core lands
-    // it. That can be after the seek has completed. The reader's only.
+    // The number the caller of each seek and step gave its request for a frame, by the command's, until
+    // the core lands it. That can be after the command has completed. The reader's only.
     private readonly Dictionary<int, long> _requests = [];
 
     // Each run's scope, held until its work has ended and a later run, or the teardown, has seen
@@ -298,6 +299,9 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
     /// or rewind has replaced the run in between.
     /// </remarks>
     public int RunNumber => Volatile.Read(ref _runNumber);
+
+    /// <inheritdoc/>
+    public ItemRefusal StepRefusal => (ItemRefusal)Volatile.Read(ref _stepRefusal);
 
     /// <summary>
     /// Completes once a dispose has let go of everything the runtime shares with the playlist: the
@@ -472,7 +476,8 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
     /// <summary>
     /// Starts the run behind the closed gates and waits for its first frame, so the hardware
     /// decoder's cold start is paid before the first play. Only video has one: an item without it
-    /// warms up at once.
+    /// warms up at once. It ends without the frame when the run ends first, or when the audio
+    /// held behind the gates keeps that frame from being read (#885).
     /// </summary>
     public ValueTask WarmUpAsync(CancellationToken cancellationToken = default) =>
         Issue(new Call(ItemCommandKind.WarmUp, cancellationToken));
@@ -506,6 +511,15 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
     /// <inheritdoc/>
     public ValueTask SeekToFrameAsync(TimeSpan position, long request, CancellationToken cancellationToken) =>
         Issue(new Call(ItemCommandKind.Seek, cancellationToken) { Position = position, Request = request });
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// A forward step from a frame a still run has shown asks that run for one more. Any other stops the
+    /// run and seeks, as a paused seek does.
+    /// </remarks>
+    // [[frame-step-adr/D9]]
+    public ValueTask StepAsync(StepDirection direction, long request, CancellationToken cancellationToken) =>
+        Issue(new Call(ItemCommandKind.Step, cancellationToken) { Direction = direction, Request = request });
 
     /// <inheritdoc/>
     /// <remarks>
@@ -559,7 +573,7 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
         return new ValueTask(call.Done.Task);
     }
 
-    // Answers for a seek the core never stepped, which so owes it nothing.
+    // Answers for a command the core never stepped, which so owes it nothing.
     private void AnswerUntaken(Call call, StillFrameLanding landing)
     {
         if (call.Request is { } request)
@@ -642,7 +656,11 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
             _walk = null;
 
             // The item has played on while its audio sink paused, so what a pause leaves is read again.
-            if (input is Input.Performed performed && state.Command is { Stage: ItemCommandStage.PausingAudio })
+            // A step reads what its run left once that has ended.
+            if (
+                input is Input.Performed performed
+                && state.Command is { Stage: ItemCommandStage.PausingAudio or ItemCommandStage.RepositionReadingFrame }
+            )
                 input = performed with { Progress = ProgressOf(state) };
         }
 
@@ -650,6 +668,7 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
         _state = next;
         TimelineOf(next.Run);
         Volatile.Write(ref _runNumber, next.Run);
+        Volatile.Write(ref _stepRefusal, (int)next.StepRefusal);
         if (arrival is Called { Call: var stepped })
         {
             stepped.Stepped = true;
@@ -720,6 +739,7 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
             ItemCommandKind.Play => new Input.Play(call.Id, ClockPosition(state), ClockPaused(state)),
             ItemCommandKind.Pause => new Input.Pause(call.Id, ProgressOf(state)),
             ItemCommandKind.Seek => new Input.Seek(call.Id, call.Position, ClockPaused(state), call.Request is not null),
+            ItemCommandKind.Step => new Input.Step(call.Id, call.Direction, ClockPosition(state), ClockPaused(state)),
             ItemCommandKind.Rewind => new Input.Rewind(
                 call.Id,
                 call.Position,
@@ -731,7 +751,7 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
 
     // How far the item has got. The media answers for the run it began last.
     private ItemRunProgress ProgressOf(ItemRuntimeState state) =>
-        new(ClockPosition(state), _media?.HasShownFrame ?? false);
+        new(ClockPosition(state), _media?.LastShownFrame);
 
     // Where the position clock stands as a command arrives. A runtime prepared ahead leaves the
     // shared clock alone: it stands where the runtime was positioned.
@@ -913,7 +933,7 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
             case RuntimeAction.LandStillFrame land:
                 // The run that answers is the current one, so the timeline is the frame's.
                 _callbacks.OnStillFrameLanded(
-                    _requests.Remove(land.Seek, out var asked) ? asked : null,
+                    _requests.Remove(land.Command, out var asked) ? asked : null,
                     land.Landing,
                     Timeline
                 );
@@ -1060,6 +1080,10 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
                     break;
                 case RuntimeAction.StartRun start:
                     await StartRunAsync(start).ConfigureAwait(false);
+                    outcome = Ok;
+                    break;
+                case RuntimeAction.ReadShownFrame:
+                    // Read as the outcome is stepped, like a pause's.
                     outcome = Ok;
                     break;
                 case RuntimeAction.SeekDemux seek:
@@ -1239,11 +1263,10 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
         var still = start.Still is { } selection
             ? new StillRun(
                 selection,
-                (outcome, onlyUntimed) => Post(new Input.StillWalkEnded(start.Run, outcome, onlyUntimed)),
-                () => Post(new Input.StillAudioWaiting(start.Run))
+                (outcome, onlyUntimed) => Post(new Input.StillWalkEnded(start.Run, outcome, onlyUntimed))
             )
             : null;
-        _media!.BeginRun(timeline, start.Graph, start.Floor, start.End, start.HoldForSettle, still);
+        _media!.BeginRun(timeline, start.Graph, start.Floor, start.End, start.HoldForSettle, still, () => Post(new Input.AudioBlocks(start.Run)));
         _logger.LogDebug(RunLaunchedMessage, start.Run, timeline);
 
         var scope = new RunScope(start.Run, new WorkScope { WorkEnded = name => OnWorkLetGo?.Invoke(name) });
@@ -1275,6 +1298,7 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
         {
             RuntimeAction.Open => "the open",
             RuntimeAction.StartRun => "a run's start",
+            RuntimeAction.ReadShownFrame => "reading which frame is shown",
             RuntimeAction.SeekDemux => "the demuxer's seek",
             RuntimeAction.ActivateAudio => "the audio sink's activation",
             RuntimeAction.PauseAudio => "the audio sink's pause",
@@ -1643,8 +1667,14 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
 
         public IMediaSource? Source { get; init; }
 
-        /// <summary>The number a seek's caller gave its request for the frame, or null when it asked for none.</summary>
+        /// <summary>
+        /// The number the caller of a seek or a step gave its request for the frame, or null when it asked
+        /// for none.
+        /// </summary>
         public long? Request { get; init; }
+
+        /// <summary>A step's.</summary>
+        public StepDirection Direction { get; init; }
 
         /// <summary>An open's start, a seek's target or a rewind's position.</summary>
         public TimeSpan Position { get; init; }

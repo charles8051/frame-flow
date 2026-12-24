@@ -167,8 +167,11 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
     private long _nextSeekOperationId;
     private readonly Queue<FireTriggerCommand> _pendingSeekDrainCommands = new();
 
-    // The callers waiting for a seek's frame, by the number that goes down with the seek and comes back
-    // with the answer. A caller that stops waiting takes its own out, and the answer is then dropped.
+    // Shared by the steps taken since the last seek, which the next seek cancels. The dispatch loop's.
+    private CancellationTokenSource? _stepCancellation;
+
+    // The callers waiting for a seek's or a step's frame, by the number that goes down with the command and
+    // comes back with the answer. A caller that stops waiting takes its own out, and the answer is then dropped.
     // [[frame-step-adr/D6]]
     private readonly ConcurrentDictionary<long, FrameRequest> _frameRequests = new();
     private long _nextFrameRequest;
@@ -415,12 +418,30 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
         );
 
     /// <inheritdoc />
-    // The wait holds neither the command queue nor a lock: the seek's own command completes as any seek's
-    // does, and the frame's answer completes this call's task off the thread it comes on.
-    // [[frame-step-adr/D6]]
-    public async Task<Result<FrameLanding>> SeekToFrameAsync(
+    public Task<Result<FrameLanding>> SeekToFrameAsync(
         TimeSpan position,
         CancellationToken cancellationToken = default
+    ) =>
+        PostAndWaitForFrameAsync(
+            number => new SeekCommand(position, number) { CancellationToken = cancellationToken },
+            cancellationToken
+        );
+
+    /// <inheritdoc />
+    public Task<Result<FrameLanding>> StepAsync(
+        StepDirection direction,
+        CancellationToken cancellationToken = default
+    ) =>
+        PostAndWaitForFrameAsync(
+            number => new StepCommand(direction, number) { CancellationToken = cancellationToken },
+            cancellationToken
+        );
+
+    // The wait holds neither the command queue nor a lock: the command completes as any seek's does, and
+    // the frame's answer completes this call's task off the thread it comes on. [[frame-step-adr/D6]]
+    private async Task<Result<FrameLanding>> PostAndWaitForFrameAsync(
+        Func<long, IPlayerCommand> create,
+        CancellationToken cancellationToken
     )
     {
         var number = Interlocked.Increment(ref _nextFrameRequest);
@@ -428,15 +449,11 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
         _frameRequests[number] = request;
         try
         {
-            var accepted = await PostAndWaitAsync(
-                    new SeekCommand(position, number) { CancellationToken = cancellationToken },
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
+            var accepted = await PostAndWaitAsync(create(number), cancellationToken).ConfigureAwait(false);
             if (accepted.IsSuccess)
                 return await request.Landed.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
 
-            // A dispose ends this call as it ends one whose seek had started.
+            // A dispose ends this call as it ends one whose seek or step had started.
             return _dispose.HasBegun ? FrameLandingResult.Superseded : Result<FrameLanding>.Fail(accepted.Error);
         }
         finally
@@ -726,17 +743,22 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
     }
 
     /// <summary>
-    /// Launches a seek on a background task and records it as the active controller-owned
-    /// operation. Completion, cancellation, and faults are serialized back through the
+    /// Hands a seek to the session, waits for it on a background task and records it as the active
+    /// controller-owned operation. Completion, cancellation, and faults are serialized back through the
     /// command channel via <see cref="SeekOutcomeCommand"/>.
     /// </summary>
+    /// <remarks>
+    /// The session gets the seek here, on the dispatch loop, as it gets every play and pause, so commands
+    /// reach it in the order the controller took them. The loop goes on at the session's first await and
+    /// never waits for the seek.
+    /// </remarks>
     /// <param name="session">The loaded session the seek runs against.</param>
     /// <param name="position">Target position in media time.</param>
     /// <param name="frameRequest">The number of the request for its frame, or null.</param>
     private void StartSeekRunner(IPlaybackSession session, TimeSpan position, long? frameRequest)
     {
-        if (frameRequest is { } number && _frameRequests.TryGetValue(number, out var request))
-            request.Given = true;
+        if (frameRequest is { } number)
+            GiveFrameRequest(number);
 
         var operationId = ++_nextSeekOperationId;
         var seekCancellation = new CancellationTokenSource();
@@ -745,37 +767,163 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
         _activeSeekOperationId = operationId;
         _activeSeekCancellation = seekCancellation;
 
-        // The runner's token is cancelled by a later seek, through seekCancellation, or by the
-        // dispose's stop of the runners.
+        var seeking = SeekSessionAsync(session, position, frameRequest, seekCancellation.Token);
         var held = _seekRunners.TryStart(
             "seek",
-            ct => RunSeekAsync(session, position, frameRequest, operationId, seekCancellation, ct),
-            seekCancellation.Token
+            stopping => RunSeekAsync(seeking, operationId, seekCancellation, stopping)
         );
         Debug.Assert(held, "The seek runners are stopped only once the dispatch loop, which starts them, has ended.");
 
         CancelSeek(previousSeekCancellation);
+        CancelSeek(_stepCancellation);
+        _stepCancellation = null;
         LogSeekAccepted(operationId, position.TotalSeconds);
     }
 
-    private async Task RunSeekAsync(
-        IPlaybackSession session,
-        TimeSpan position,
-        long? frameRequest,
-        long operationId,
-        CancellationTokenSource seekCancellation,
-        CancellationToken ct
+    // From here the session answers it.
+    private void GiveFrameRequest(long number)
+    {
+        if (_frameRequests.TryGetValue(number, out var request))
+            request.Given = true;
+    }
+
+    /// <summary>
+    /// Carries a step out, from wherever the player is. The command completes without waiting for the
+    /// session, and the step's own answer says what became of it.
+    /// </summary>
+    /// <returns>Whether the step was accepted. The command has been completed when it was not.</returns>
+    // [[frame-step-adr/D9]]
+    private async Task<bool> TryStepAsync(StepCommand command)
+    {
+        var refusal = _session?.StepRefusal ?? ItemRefusal.CannotStep;
+        var route = PlaybackProtocol.RouteStep(_state, command.Direction, hasSession: _session is not null, refusal);
+        switch (route)
+        {
+            case StepRoute.Refused:
+                AnswerFrameRequest(command.FrameRequest, FrameLandingResult.Refused(refusal));
+                return true;
+            case StepRoute.NoFrame:
+                AnswerFrameRequest(command.FrameRequest, FrameLandingResult.NoFrame);
+                return true;
+            case StepRoute.SessionOutOfEnded:
+                // As for a seek from Ended. The player stays paused, also when there is no earlier frame.
+                await RunPlaybackAsync(PlaybackTrigger.Seek).ConfigureAwait(false);
+                break;
+        }
+
+        // Leaving Ended warms the session up, which can fail and take it away.
+        if (route == StepRoute.InvalidState || _state != InternalPlaybackState.Paused || _session is not { } session)
+        {
+            LogInvalidOperation("Step", _state.ToString());
+            command.Completion.TrySetResult(
+                Result.Fail(ErrorCategory.InvalidOperation, $"Cannot Step from {_state}")
+            );
+            return false;
+        }
+
+        StartStepRunner(session, command);
+        return true;
+    }
+
+    // Handed over on the dispatch loop and waited for on a pool thread, as a seek is. It is no seek to the
+    // seeking state, which a caller would see change with every step.
+    private void StartStepRunner(IPlaybackSession session, StepCommand command)
+    {
+        GiveFrameRequest(command.FrameRequest);
+
+        // It has no timer and no linked source, so it needs no dispose.
+        var cancellation = _stepCancellation ??= new CancellationTokenSource();
+        var generation = _sessionBinding.Generation;
+        var stepping = StepSessionAsync(session, command, cancellation.Token);
+        var held = _seekRunners.TryStart("step", stopping => RunStepAsync(stepping, generation, cancellation, stopping));
+        Debug.Assert(held, "The runners are stopped only once the dispatch loop, which starts them, has ended.");
+    }
+
+    private static async Task StepSessionAsync(IPlaybackSession session, StepCommand command, CancellationToken ct) =>
+        await session.StepAsync(command.Direction, command.FrameRequest, ct).ConfigureAwait(false);
+
+    private async Task RunStepAsync(
+        Task stepping,
+        int sessionGeneration,
+        CancellationTokenSource cancellation,
+        CancellationToken stopping
     )
+    {
+        var stop = stopping.Register(() => CancelSeek(cancellation));
+        try
+        {
+            await stepping.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+            // The session has answered it as superseded.
+        }
+        catch (Exception ex)
+        {
+            // As after a seek that failed, the source may refuse to be read, so the player cannot go on.
+            await PostStepFailureAsync(ex, sessionGeneration).ConfigureAwait(false);
+        }
+        finally
+        {
+            stop.Unregister(); // which does not wait for it, as in RunSeekAsync
+        }
+    }
+
+    // Waits for room in the command queue, as a seek's outcome does.
+    private async Task PostStepFailureAsync(Exception error, int sessionGeneration)
     {
         try
         {
-            if (frameRequest is { } number)
-                await session.SeekToFrameAsync(position, number, ct).ConfigureAwait(false);
-            else
-                await session.SeekAsync(position, ct).ConfigureAwait(false);
+            await _commandChannel
+                .Writer.WriteAsync(
+                    new InternalTriggerCommand(PlaybackTrigger.FatalError)
+                    {
+                        Error = error,
+                        SessionGeneration = sessionGeneration,
+                    }
+                )
+                .ConfigureAwait(false);
+        }
+        catch (ChannelClosedException)
+        {
+            LogInternalTriggerIgnoredAfterDisposal(nameof(PlaybackTrigger.FatalError));
+        }
+    }
+
+    // What the session throws at once is in the task too, so it becomes the seek's outcome and does not
+    // reach the dispatch loop.
+    private static async Task SeekSessionAsync(
+        IPlaybackSession session,
+        TimeSpan position,
+        long? frameRequest,
+        CancellationToken ct
+    )
+    {
+        if (frameRequest is { } number)
+            await session.SeekToFrameAsync(position, number, ct).ConfigureAwait(false);
+        else
+            await session.SeekAsync(position, ct).ConfigureAwait(false);
+    }
+
+    // Always on a pool thread: the outcome it posts waits for room in the command queue, which the
+    // dispatch loop makes.
+    private async Task RunSeekAsync(
+        Task seeking,
+        long operationId,
+        CancellationTokenSource seekCancellation,
+        CancellationToken stopping
+    )
+    {
+        // A later seek cancels this one through seekCancellation, and so does the dispose's stop of the
+        // runners. That callback runs through the end of this seek, so nothing here waits for it: the wait
+        // is a spin that costs a timer tick (#785). It can then find seekCancellation disposed.
+        var stop = stopping.Register(() => CancelSeek(seekCancellation));
+        try
+        {
+            await seeking.ConfigureAwait(false);
             await PostSeekOutcomeAsync(new SeekOutcomeCommand(operationId)).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (seekCancellation.IsCancellationRequested)
         {
             await PostSeekOutcomeAsync(new SeekOutcomeCommand(operationId) { WasCanceled = true })
                 .ConfigureAwait(false);
@@ -787,6 +935,7 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
         }
         finally
         {
+            stop.Unregister();
             seekCancellation.Dispose();
         }
     }
@@ -1925,6 +2074,13 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
                         }
                         break;
 
+                    case StepCommand step:
+                        if (!await TryStepAsync(step))
+                        {
+                            continue;
+                        }
+                        break;
+
                     case SetRepeatCommand src:
                         var trigger = src.Mode switch
                         {
@@ -2140,7 +2296,7 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
                 }
                 finally
                 {
-                    // The loop has ended, so it starts no more seek runners. Those it started are
+                    // The loop has ended, so it starts no more seeks or steps. Those it started are
                     // cancelled, and waited for before the session goes.
                     var seeksStopped = _seekRunners.StopAsync(CancellationToken.None);
                     OnAwaitingSeekRunners?.Invoke();
