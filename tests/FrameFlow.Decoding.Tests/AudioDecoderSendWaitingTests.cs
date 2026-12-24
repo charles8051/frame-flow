@@ -14,7 +14,7 @@ public sealed class AudioDecoderSendWaitingTests : IClassFixture<FfmpegBootstrap
     public AudioDecoderSendWaitingTests(FfmpegBootstrapFixture _) { }
 
     [RequiresFfmpegAndCorpusFact]
-    public async Task OnlyAPacketThatWaitsForRoom_IsReported_AndTheFlushIsNot()
+    public async Task APacketThatWaitsForRoom_IsReported_UntilItsWaitEnds_AndTheFlushIsNot()
     {
         await using var demux = (DemuxSession)
             await new DemuxSessionFactory().OpenAsync(MediaSource.FromFile(TestEnvironment.GetCorpusFile(AvFile)!));
@@ -23,26 +23,27 @@ public sealed class AudioDecoderSendWaitingTests : IClassFixture<FfmpegBootstrap
             demux.MediaInfo.AudioStreams[0].StreamIndex,
             new AudioDecoderOptions { PacketQueueCapacity = 2 }
         );
-        var waits = 0;
-        audio.SendWaiting = () => waits++;
+        var waits = new List<bool>();
+        audio.SendWaiting = waits.Add;
         using var stop = new CancellationTokenSource();
 
         await audio.SendPacketAsync(FFAvCodec.av_packet_alloc(), stop.Token);
         await audio.SendPacketAsync(FFAvCodec.av_packet_alloc(), stop.Token);
-        Assert.Equal(0, waits);
+        Assert.Empty(waits);
 
         // Nothing decodes, so the queue stays full. The report comes on the sender's own call.
         var unsent = FFAvCodec.av_packet_alloc();
         var send = audio.SendPacketAsync(unsent, stop.Token).AsTask();
-        Assert.Equal(1, waits);
+        Assert.Equal([true], waits);
         Assert.False(send.IsCompleted);
 
         var flush = audio.FlushAsync(stop.Token).AsTask();
-        Assert.Equal(1, waits);
+        Assert.Equal([true], waits);
         Assert.False(flush.IsCompleted);
 
         await stop.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => send);
+        Assert.Equal([true, false], waits);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => flush);
         FFAvCodec.av_packet_free(ref unsent);
     }

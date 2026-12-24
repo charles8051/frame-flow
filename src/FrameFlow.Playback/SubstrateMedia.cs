@@ -153,6 +153,9 @@ internal sealed class SubstrateMedia : IItemMedia
     private readonly RunFloor _videoFloor = new();
     private readonly RunFloor _audioFloor = new();
 
+    // Null in a run that has no use for it.
+    private HeldAudio? _heldAudio;
+
     // Whether the video source has delivered a frame of the current run. Cleared before a run starts,
     // and then the source's own.
     private bool _videoPassed;
@@ -560,20 +563,13 @@ internal sealed class SubstrateMedia : IItemMedia
             }
         }
 
-        // Audio from before the floor is released as it is decoded, so a wait then ends by itself.
-        // The first wait after it is the gate's: the floor is spent by a buffer the decoder has still
-        // to read past, which frees whatever wait was under way, and the pump then waits anew.
+        // Audio from before the floor is released as it is decoded, so it blocks nothing.
         // [[frame-step-adr/D2]]
-        if (_audioDecoder is { } audioDecoder)
-        {
-            audioDecoder.SendWaiting = still is null
-                ? null
-                : () =>
-                {
-                    if (_audioFloor.Pending is null)
-                        still.OnAudioWaiting();
-                };
-        }
+        _heldAudio = still is null ? null : new HeldAudio(_audioFloor.Pending is null, still.OnAudioBlocks);
+        if (_audioDecoder is { } audio)
+            audio.SendWaiting = _heldAudio is { } pump ? pump.PumpWaits : null;
+        if (_videoDecoder is { } video)
+            video.InputWaiting = _heldAudio is { } input ? input.VideoWaits : null;
 
         // ADR-0057 Stage 2: reset the select-by-clock pacer's per-run drain state so a prior
         // run's "drained" signal can't satisfy this run's end of stream. Done for every run, so
@@ -1084,6 +1080,7 @@ internal sealed class SubstrateMedia : IItemMedia
         }
 
         _audioFloor.Spend();
+        _heldAudio?.ReachesStart();
         if (before == 0)
             return buffer;
         try
@@ -1121,6 +1118,31 @@ internal sealed class SubstrateMedia : IItemMedia
                 return false;
             Spend();
             return true;
+        }
+    }
+
+    /// <summary>
+    /// One run's <see cref="HeldAudioBlock"/>, which the pump's thread and both decode loops feed.
+    /// <paramref name="onBlocks"/> is called outside the lock, on the thread that brought the last part.
+    /// </summary>
+    private sealed class HeldAudio(bool holdsAudio, Action onBlocks)
+    {
+        private readonly Lock _gate = new();
+        private HeldAudioBlock _block = HeldAudioBlock.Start(holdsAudio);
+
+        public void PumpWaits(bool waits) => Take(waits ? HeldAudioEdge.PumpWaits : HeldAudioEdge.PumpGoesOn);
+
+        public void VideoWaits(bool waits) => Take(waits ? HeldAudioEdge.VideoRunsOut : HeldAudioEdge.VideoHasInput);
+
+        public void ReachesStart() => Take(HeldAudioEdge.AudioReachesStart);
+
+        private void Take(HeldAudioEdge edge)
+        {
+            bool blocks;
+            lock (_gate)
+                (_block, blocks) = _block.Step(edge);
+            if (blocks)
+                onBlocks();
         }
     }
 

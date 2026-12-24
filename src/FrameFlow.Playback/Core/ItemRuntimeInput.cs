@@ -152,10 +152,10 @@ internal abstract record ItemRuntimeInput
     public sealed record StillWalkEnded(int Run, StillFrameOutcome Outcome, bool OnlyUntimed) : ItemRuntimeInput;
 
     /// <summary>
-    /// The pump of still run <paramref name="Run"/> has begun to wait on the audio decoder's full
-    /// queue, with the audio at the run's start already decoded: what it waits for is the audio gate.
+    /// The audio still run <paramref name="Run"/> holds keeps its next frame from being decoded
+    /// (<see cref="HeldAudioBlock"/>).
     /// </summary>
-    public sealed record StillAudioWaiting(int Run) : ItemRuntimeInput;
+    public sealed record StillAudioBlocks(int Run) : ItemRuntimeInput;
 
     /// <summary>The pacer's answer to the delivery numbered <paramref name="Number"/>.</summary>
     /// <param name="Number">The number asked with.</param>

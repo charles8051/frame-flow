@@ -73,7 +73,7 @@ namespace FrameFlow.Playback.Core;
 /// </para>
 /// <para>
 /// <b>Its audio.</b> The one pump feeds both decoders, so the audio held at its gate can fill its
-/// queue and keep the frame from being read. When the pump waits on that queue while a frame is asked
+/// queue and keep the frame from being read. When it does (<see cref="HeldAudioBlock"/>) while a frame is asked
 /// for, the gate releases the audio for the rest of the run, and none of it reaches the sink.
 /// </para>
 /// <para>
@@ -226,8 +226,8 @@ internal static class ItemRuntimeProtocol
                 case ItemRuntimeInput.StillFrameAnswered answered:
                     OnStillFrameAnswered(answered);
                     break;
-                case ItemRuntimeInput.StillAudioWaiting waiting:
-                    OnStillAudioWaiting(waiting.Run);
+                case ItemRuntimeInput.StillAudioBlocks blocks:
+                    OnStillAudioBlocks(blocks.Run);
                     break;
             }
         }
@@ -1280,13 +1280,13 @@ internal static class ItemRuntimeProtocol
 
         // The one pump feeds both decoders, so audio held at its gate can fill its queue and keep the
         // video behind it from being read.
-        private void OnStillAudioWaiting(int run)
+        private void OnStillAudioBlocks(int run)
         {
             // A run that was stopped, or replaced by one further back, says nothing about this one.
             if (State.Still is not { } still || run != State.Run || (still.GoingBack && !State.IsStartingRun))
                 return;
 
-            State = State with { Still = still with { AudioWaits = true } };
+            State = State with { Still = still with { AudioBlocks = true } };
             DropAudioThatBlocks();
         }
 
@@ -1294,7 +1294,7 @@ internal static class ItemRuntimeProtocol
         // for the play that resumes with it. [[frame-step-adr/D2]]
         private void DropAudioThatBlocks()
         {
-            if (State.Still is not { AudioWaits: true, AudioDropped: false, Delivery: not null } still)
+            if (State.Still is not { AudioBlocks: true, AudioDropped: false, Delivery: not null } still)
                 return;
 
             State = State with { Still = still with { AudioDropped = true } };
@@ -1332,7 +1332,7 @@ internal static class ItemRuntimeProtocol
                 {
                     Walk = still.Walk.Back(),
                     GoingBack = true,
-                    AudioWaits = false,
+                    AudioBlocks = false,
                     AudioDropped = false,
                 },
             };

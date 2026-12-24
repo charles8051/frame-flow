@@ -142,7 +142,7 @@ public sealed class ItemRuntimeProtocolTests
                 t.Answers(StillFrameLanding.Failed(Boom));
                 break;
             case "its audio is gone":
-                t.Send(new Input.StillAudioWaiting(t.State.Run));
+                t.Send(new Input.StillAudioBlocks(t.State.Run));
                 t.Answers(StillFrameLanding.Shown(At3));
                 break;
         }

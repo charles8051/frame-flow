@@ -618,7 +618,7 @@ public sealed partial class VideoDecoder : IVideoDecoder, IDecodeCodec<IVideoFra
             return true;
         }
 
-        while (await _packetQueue.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
+        while (await WaitForInputAsync(cancellationToken).ConfigureAwait(false))
         {
             if (_packetQueue.Reader.TryRead(out var item))
             {
@@ -644,6 +644,32 @@ public sealed partial class VideoDecoder : IVideoDecoder, IDecodeCodec<IVideoFra
         _inFlushMode = true;
         return false;
     }
+
+    private ValueTask<bool> WaitForInputAsync(CancellationToken cancellationToken)
+    {
+        var ready = _packetQueue.Reader.WaitToReadAsync(cancellationToken);
+        return ready.IsCompleted || InputWaiting is not { } tell ? ready : TellAsync(ready, tell);
+
+        static async ValueTask<bool> TellAsync(ValueTask<bool> ready, Action<bool> tell)
+        {
+            tell(true);
+            try
+            {
+                return await ready.ConfigureAwait(false);
+            }
+            finally
+            {
+                tell(false);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Called on the decode loop with true as it begins to wait on its empty packet queue, and with false
+    /// once that wait has ended, before it reads the packet. The loop has passed on every frame that the
+    /// packets it read could give by then. Set between runs.
+    /// </summary>
+    internal Action<bool>? InputWaiting { get; set; }
 
     /// <summary>
     /// Sends the held input (or a null flush packet) under <see cref="_codecSync"/>. The
