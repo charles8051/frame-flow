@@ -104,6 +104,10 @@ weights under a permissive license we may redistribute — in practice, a
 model we *train ourselves* (e.g. a person-only detector on a permissively
 licensed dataset). Until such weights exist, path 4 is closed.
 
+> **Addendum, 2026-12-23.** FrameFlow is now AGPL-3.0-only itself. This rule stands, because FrameFlow is also
+> offered under a commercial license, which could not cover those weights
+> ([decision record](agpl-and-commercial-license.md)).
+
 ### 5. Recommendation for a kiosk deployment
 
 **Pre-seed the cache** (path 2): roam copies the chosen model into

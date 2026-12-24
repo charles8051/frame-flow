@@ -13,7 +13,21 @@ errors, which announce themselves. A few are not, and those are called out.
 
 ## Unreleased — since `v0.19.1`
 
-### 1. `SeekAsync` on a paused player shows the frame at its target
+### 1. The license is AGPL-3.0-only
+
+**Not a compile error.**
+
+FrameFlow was under PolyForm Small Business 1.0.0. Using it inside a company is now free at any size. Shipping it in a
+product means offering that product's source under the AGPL, or buying a commercial license. Versions already published
+keep the PolyForm license.
+
+`FrameFlow.Camera` and `FrameFlow.MotionClip` now need Periphery 6, which has the same license. Periphery lists its own
+behaviour changes in its
+[BREAKING-CHANGES.md](https://github.com/charles8051/periphery/blob/main/docs/BREAKING-CHANGES.md).
+
+**Who hits this.** Small companies that ship closed-source products, which PolyForm allowed for free.
+
+### 2. `SeekAsync` on a paused player shows the frame at its target
 
 **A change in behaviour, not a compile error.**
 
@@ -29,7 +43,7 @@ playing item has shown a frame shows one too.
 **What to write instead.** Nothing, in most applications. To keep the old picture, hold the seek until
 Play.
 
-### 2. `IMediaTransport` and `IPlaybackController` gain `SeekToFrameAsync` and `StepAsync`
+### 3. `IMediaTransport` and `IPlaybackController` gain `SeekToFrameAsync` and `StepAsync`
 
 **A compile error for a type of your own that implements either.**
 
