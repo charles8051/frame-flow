@@ -201,7 +201,14 @@ public sealed class StepTests : IClassFixture<FfmpegBootstrapFixture>
     {
         var frames = await PausedSeekFrameTests.FramesOfAsync(file);
         var video = new TimelineRecordingVideoSink();
-        await using var player = await BuildAsync(file, video, new TimelineRecordingAudioSink());
+
+        // The recording sink takes the sound at once and has none to play out, so the item would end with
+        // its last frame.
+        var time = new DrivenTime();
+        await using var player =
+            file == AudioTail
+                ? await BuildAsync(file, video, new PlaysOutAudioSink(time), clock: new PlaybackClock(time))
+                : await BuildAsync(file, video, new TimelineRecordingAudioSink());
         Assert.True((await player.PlayAsync()).IsSuccess);
         Assert.True((await player.WaitForEndAsync().WaitAsync(Bound)).IsSuccess);
 
@@ -341,13 +348,59 @@ public sealed class StepTests : IClassFixture<FfmpegBootstrapFixture>
         IVideoSink video,
         IAudioSink audio,
         TimeSpan start = default,
-        TimeSpan? end = null
+        TimeSpan? end = null,
+        IPlaybackClock? clock = null
     ) =>
         FrameFlowPlayer
             .Create()
+            .WithClock(clock ?? new PlaybackClock())
             .WithMedia(new MediaClip(MediaSource.FromFile(IntegrationTestEnvironment.GetCorpusFile(file)!), start, end))
             .WithVideoSink(video)
             .WithAudioSink(audio)
             .WithHardwareDecode(HardwareDecodeMode.Disabled)
             .BuildPlayerAsync();
+
+    /// <summary>Time that stands still until a test moves it on.</summary>
+    private sealed class DrivenTime : TimeProvider
+    {
+        private long _ticks;
+
+        public void MoveTo(TimeSpan elapsed) => Interlocked.Exchange(ref _ticks, elapsed.Ticks);
+
+        public override DateTimeOffset GetUtcNow() =>
+            DateTimeOffset.UnixEpoch + TimeSpan.FromTicks(Interlocked.Read(ref _ticks));
+    }
+
+    /// <summary>
+    /// Holds all the sound it is given, as a device with a large buffer would, and plays it out when it is
+    /// drained: <paramref name="time"/> then stands where the sound ends.
+    /// </summary>
+    private sealed class PlaysOutAudioSink(DrivenTime time) : IAudioSink
+    {
+        private long _endTicks;
+
+        public ValueTask PresentAsync(IAudioBuffer buffer, CancellationToken ct)
+        {
+            using var block = (PcmAudioBuffer)buffer;
+            var length = TimeSpan.FromSeconds((double)block.FrameCount / block.SampleRate);
+            Interlocked.Exchange(ref _endTicks, (block.PresentationTime + length).Ticks);
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask DrainAsync(CancellationToken cancellationToken = default)
+        {
+            time.MoveTo(TimeSpan.FromTicks(Interlocked.Read(ref _endTicks)));
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask ActivateAsync(CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+
+        public ValueTask PauseAsync(CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+
+        public ValueTask ResumeAsync(CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+
+        public ValueTask DeactivateAsync(CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
 }
