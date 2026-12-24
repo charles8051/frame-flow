@@ -11,7 +11,7 @@ where it is not obvious — why the change was worth making.
 **Read the first entry of any group carefully.** Most breaks here are compile
 errors, which announce themselves. A few are not, and those are called out.
 
-## Unreleased — since `v0.19.1`
+## `v0.20.0-alpha.1` — since `v0.19.1`
 
 ### 1. The license is AGPL-3.0-only
 
@@ -76,6 +76,9 @@ public Task<Result<FrameLanding>> StepAsync(StepDirection direction, Cancellatio
   hang (#885).
 - **`FrameFlowSeekBar` keeps the thumb under the pointer during a drag.** Its refresh moved the thumb to the
   player's position while the pointer held it.
+- **`FrameFlow.Whisper` no longer carries the whisper.cpp binaries.** They come from `Whisper.net.Runtime`, which
+  NuGet installs with it. The copies in the old package sat in a folder Whisper.net does not search, so an application
+  that referenced only `FrameFlow.Whisper` failed with "Native Library not found" (#891). On Linux they need `libgomp1`.
 
 ## `v0.19.0` — since `v0.18.0`
 
