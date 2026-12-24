@@ -1,0 +1,169 @@
+// Copyright 2026 Charles Lee
+// SPDX-License-Identifier: PolyForm-Small-Business-1.0.0
+
+using FrameFlow.Playback.Core;
+using Step = FrameFlow.Playback.SubstrateSession.Step;
+
+namespace FrameFlow.Playback.Tests;
+
+/// <summary>
+/// A paused seek on the rig: what the session does with the core's still run. The core's own rules
+/// are in <c>ItemRuntimeProtocolTests</c>. Here is that each reaches the media, with the token of
+/// its own that a walk back needs and the timeline its frame carries, and that the answers come back.
+/// </summary>
+public sealed class SubstrateSessionStillTests
+{
+    private static readonly TimeSpan Bound = ItemRuntimeRig.Bound;
+    private static readonly TimeSpan At3 = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan At6 = TimeSpan.FromSeconds(6);
+
+    [Fact]
+    public async Task APausedSeek_LandsOnItsFrame_WithTheClockOnTheTargetAndTheAudioSilent()
+    {
+        await using var rig = await PausedAsync();
+        await rig.Session.SeekAsync(At3).AsTask().WaitAsync(Bound);
+        var answer = await rig.Media.StillFrameAsked().WaitAsync(Bound);
+        Assert.Empty(rig.Landings); // the seek does not wait for the frame
+
+        var shown = StillFrameLanding.Shown(At3 - TimeSpan.FromMilliseconds(30));
+        answer(shown);
+
+        Assert.Equal((shown, rig.Media.RunTimelines[^1]), await rig.Landed().WaitAsync(Bound));
+        Assert.True(rig.Clock.IsPaused);
+        Assert.Equal(At3, rig.Clock.Position);
+        Assert.Contains("BeginRun(Rebuild, floor 3, end none, hold False, still from the target or before)", rig.Log.Calls);
+        Assert.Equal("SetGates(Still)", rig.Log.Of("SetGates(")[^1]);
+        Assert.Equal("Audio.Pause", rig.Log.Of("Audio.")[^1]);
+        Assert.Equal(0, rig.Log.Count("Audio.Resume"));
+        Assert.Empty(rig.Log.Violations);
+    }
+
+    [Fact]
+    public async Task AWalkThatBeganTooLate_SeeksFurtherBack_AndTheFirstWalksAnswerChangesNothing()
+    {
+        await using var rig = await PausedAsync();
+        await rig.Session.SeekAsync(At3).AsTask().WaitAsync(Bound);
+        var first = await rig.Media.StillFrameAsked().WaitAsync(Bound);
+
+        rig.Media.StillRuns[0].OnNothing(StillFrameOutcome.BeganTooLate, false);
+        var second = await rig.Media.StillFrameAsked(2).WaitAsync(Bound);
+
+        // Queued in this order, so the first has been stepped by the time the second lands.
+        first(StillFrameLanding.None);
+        second(StillFrameLanding.Shown(At3));
+
+        var (landing, timeline) = await rig.Landed().WaitAsync(Bound);
+        Assert.Equal(StillFrameLanding.Shown(At3), landing);
+        Assert.Equal(rig.Media.RunTimelines[^1], timeline);
+        Assert.Single(rig.Landings);
+        Assert.Equal(["Seek(3)", "Seek(2)"], rig.Log.Of("Seek("));
+        Assert.Equal(At3, rig.Clock.Position);
+        Assert.Empty(rig.Log.Violations);
+    }
+
+    [Fact]
+    public async Task ASeekDuringAWalkBack_CutsTheWalksSeekShort_WaitsForIt_AndIsNotRefused()
+    {
+        await using var rig = await PausedAsync();
+        await rig.Session.SeekAsync(At3).AsTask().WaitAsync(Bound);
+        await rig.Media.StillFrameAsked().WaitAsync(Bound);
+        rig.Media.HoldSeeks();
+        var seeking = rig.Next(Step.SeekingDemux);
+        rig.Media.StillRuns[0].OnNothing(StillFrameOutcome.BeganTooLate, false);
+        await seeking.WaitAsync(Bound);
+
+        var seek = rig.Session.SeekAsync(At6).AsTask();
+        Assert.Equal(StillFrameLanding.Superseded, (await rig.Landed().WaitAsync(Bound)).Landing);
+        Assert.False(seek.IsCompleted); // the demuxer's seek is held
+        rig.Media.ReleaseSeek();
+        await seek.WaitAsync(Bound);
+
+        (await rig.Media.StillFrameAsked(2).WaitAsync(Bound))(StillFrameLanding.Shown(At6));
+        Assert.Equal(StillFrameLanding.Shown(At6), (await rig.Landed(2).WaitAsync(Bound)).Landing);
+        Assert.Equal(["Seek(3)", "Seek(2)", "Seek(6)"], rig.Log.Of("Seek("));
+        Assert.Empty(rig.Log.Violations);
+    }
+
+    [Fact]
+    public async Task ADisposeDuringAWalkBack_WaitsForItsSeek_AndAnswersTheRequest()
+    {
+        await using var rig = await PausedAsync();
+        await rig.Session.SeekAsync(At3).AsTask().WaitAsync(Bound);
+        await rig.Media.StillFrameAsked().WaitAsync(Bound);
+        rig.Media.HoldSeeks();
+        var seeking = rig.Next(Step.SeekingDemux);
+        rig.Media.StillRuns[0].OnNothing(StillFrameOutcome.BeganTooLate, false);
+        await seeking.WaitAsync(Bound);
+
+        var dispose = rig.Session.DisposeAsync().AsTask();
+        Assert.Equal(StillFrameLanding.Superseded, (await rig.Landed().WaitAsync(Bound)).Landing);
+        Assert.Equal(0, rig.Log.Count("Free("));
+        rig.Media.ReleaseSeek();
+        await dispose.WaitAsync(Bound);
+
+        Assert.Single(rig.Landings);
+        Assert.Empty(rig.Log.Violations);
+    }
+
+    [Fact]
+    public async Task APumpWaitingOnTheAudio_HasItReleased_AndOneOfTheRunBeforeDoesNot()
+    {
+        await using var rig = await PausedAsync();
+        await rig.Session.SeekAsync(At3).AsTask().WaitAsync(Bound);
+        await rig.Media.StillFrameAsked().WaitAsync(Bound);
+        rig.Media.StillRuns[0].OnNothing(StillFrameOutcome.BeganTooLate, false);
+        var answer = await rig.Media.StillFrameAsked(2).WaitAsync(Bound);
+
+        // Queued ahead of the landing, so it has been stepped once that is out.
+        rig.Media.StillRuns[0].OnAudioWaiting();
+        answer(StillFrameLanding.Shown(At3));
+        await rig.Landed().WaitAsync(Bound);
+        Assert.Equal(0, rig.Log.Count("SetGates(StillWithoutAudio)"));
+
+        await rig.Session.SeekAsync(At6).AsTask().WaitAsync(Bound);
+        answer = await rig.Media.StillFrameAsked(3).WaitAsync(Bound);
+        rig.Media.StillRuns[2].OnAudioWaiting();
+        answer(StillFrameLanding.Shown(At6));
+        await rig.Landed(2).WaitAsync(Bound);
+
+        Assert.Equal("SetGates(StillWithoutAudio)", rig.Log.Of("SetGates(")[^1]);
+        Assert.Equal(0, rig.Log.Count("Audio.Resume"));
+        Assert.Empty(rig.Log.Violations);
+    }
+
+    [Fact]
+    public async Task APlayAfterAPausedSeek_StopsTheStillRun_AndPlaysFromTheTarget()
+    {
+        await using var rig = await PausedAsync();
+        await rig.Session.SeekAsync(At3).AsTask().WaitAsync(Bound);
+        (await rig.Media.StillFrameAsked().WaitAsync(Bound))(StillFrameLanding.Shown(At3));
+        await rig.Landed().WaitAsync(Bound);
+
+        await rig.Session.PlayAsync().AsTask().WaitAsync(Bound);
+
+        Assert.True(rig.Clock.IsRunning);
+        Assert.Equal("BeginRun(Rebuild, floor 3, end none, hold False)", rig.Log.Of("BeginRun(")[^1]);
+        Assert.Equal("SetGates(Open)", rig.Log.Of("SetGates(")[^1]);
+        Assert.Equal("Audio.Resume", rig.Log.Of("Audio.")[^1]);
+        Assert.Empty(rig.EndsOfStream);
+        Assert.Empty(rig.Log.Violations);
+    }
+
+    [Fact]
+    public async Task APausedSeekOverAnAttachedPicture_StartsNoRun()
+    {
+        await using var rig = await PausedAsync(MediaShape.AudioAndVideo with { Picture = true });
+        await rig.Session.SeekAsync(At3).AsTask().WaitAsync(Bound);
+
+        Assert.Equal(StillFrameLanding.None, (await rig.Landed().WaitAsync(Bound)).Landing);
+        Assert.Equal(1, rig.Media.Runs);
+        Assert.Equal("SetGates(Closed)", rig.Log.Of("SetGates(")[^1]);
+    }
+
+    private static async Task<ItemRuntimeRig> PausedAsync(MediaShape? shape = null)
+    {
+        var rig = await ItemRuntimeRig.Create(shape).PlayingAsync();
+        await rig.Session.PauseAsync().AsTask().WaitAsync(Bound);
+        return rig;
+    }
+}

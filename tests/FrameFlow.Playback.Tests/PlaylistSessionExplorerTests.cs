@@ -124,6 +124,14 @@ public sealed class PlaylistSessionExplorerTests(ITestOutputHelper output)
             Load(ExplorerCommand.Seek, ExplorerCommand.Play),
             [Skip]
         ),
+        // A paused seek starts a still run, which may take a run number of its own before the play.
+        new(
+            "A seek while paused, then a play to the end",
+            RepeatMode.All,
+            ["a", "b"],
+            Load(ExplorerCommand.Play, ExplorerCommand.Pause, ExplorerCommand.Seek, ExplorerCommand.Play),
+            [EndOfStream, EndOfStream, Skip]
+        ),
     ];
 
     public static TheoryData<string> ScenarioNames => new(Scenarios.Select(s => s.Name));

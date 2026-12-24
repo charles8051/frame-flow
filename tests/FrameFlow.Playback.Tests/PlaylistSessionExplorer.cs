@@ -208,7 +208,7 @@ internal sealed record ExplorerResult(int States, IReadOnlyList<ExplorerViolatio
 /// <b>The moves.</b> From each state, every move that could happen next is explored: the reader takes
 /// its next step (the next input, a continue, or an outcome of the action it awaits, one move per
 /// outcome the model allows); the controller makes its next call once its previous one has completed;
-/// or one of the scenario's events happens. The shell's loop is run over the core exactly as
+/// a still run starts again further back; or one of the scenario's events happens. The shell's loop is run over the core exactly as
 /// <see cref="PlaylistSession"/> runs it, one step per move, so events interleave between steps.
 /// </para>
 /// <para>
@@ -348,6 +348,15 @@ internal sealed class PlaylistSessionExplorer
                     NextCall = world.NextCall + 1,
                     AwaitingCommand = id,
                 }
+            );
+        }
+
+        // A still run going further back, as its walk may at any point, with nobody asking.
+        if (world.Runtime is { Opened: true, Model.CanGoFurtherBack: true } still)
+        {
+            yield return (
+                "the still run goes further back",
+                world with { Runtime = still with { Model = still.Model.WentFurtherBack() } }
             );
         }
 
@@ -496,7 +505,7 @@ internal sealed class PlaylistSessionExplorer
             PlaylistSessionAction.WarmUpItem => ("warm-up", ExplorerFailures.WarmUp, model),
             PlaylistSessionAction.PlayItem => ("play", ExplorerFailures.Play, model.Played()),
             PlaylistSessionAction.PauseItem => ("pause", ExplorerFailures.Pause, model.PausedNow()),
-            PlaylistSessionAction.SeekItem => ("seek", ExplorerFailures.Seek, model.Repositioned()),
+            PlaylistSessionAction.SeekItem => ("seek", ExplorerFailures.Seek, model.Sought()),
             _ => ("rewind", ExplorerFailures.Rewind, model.Repositioned()),
         };
         var repositions = action is PlaylistSessionAction.SeekItem or PlaylistSessionAction.RewindItem;

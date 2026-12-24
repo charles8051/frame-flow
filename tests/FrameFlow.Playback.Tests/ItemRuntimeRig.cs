@@ -36,6 +36,8 @@ internal sealed class ItemRuntimeRig : IAsyncDisposable
     private readonly List<(string Work, int Count, TaskCompletionSource Done)> _awaitedLetGo = [];
     private readonly ConcurrentQueue<bool> _endsOfStreamInStep = new();
     private readonly bool _latenessRecovery;
+    private readonly List<(StillFrameLanding Landing, TimelineId Timeline)> _landings = [];
+    private readonly List<(int Count, TaskCompletionSource<(StillFrameLanding, TimelineId)> Landed)> _awaitedLandings = [];
 
     private ItemRuntimeRig(
         MediaShape shape,
@@ -74,7 +76,8 @@ internal sealed class ItemRuntimeRig : IAsyncDisposable
                 },
                 OnCurrentItemChanged: static _ => { },
                 OnLoopRestarted: static (_, _, _) => { },
-                OnItemFailed: static (_, _, _) => { }
+                OnItemFailed: static (_, _, _) => { },
+                OnStillFrameLanded: OnStillFrameLanded
             ),
             HardwareDecodeMode.Disabled,
             loggerFactory: Warnings,
@@ -217,6 +220,48 @@ internal sealed class ItemRuntimeRig : IAsyncDisposable
         lock (_gate)
             _awaitedSteps.Add((step, taken));
         return taken.Task;
+    }
+
+    /// <summary>Completes with the <paramref name="count"/>-th answer to a paused seek's request for its frame.</summary>
+    public Task<(StillFrameLanding Landing, TimelineId Timeline)> Landed(int count = 1)
+    {
+        var landed = new TaskCompletionSource<(StillFrameLanding, TimelineId)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_gate)
+        {
+            if (_landings.Count >= count)
+                landed.TrySetResult(_landings[count - 1]);
+            else
+                _awaitedLandings.Add((count, landed));
+        }
+        return landed.Task;
+    }
+
+    /// <summary>Every answer so far.</summary>
+    public IReadOnlyList<(StillFrameLanding Landing, TimelineId Timeline)> Landings
+    {
+        get
+        {
+            lock (_gate)
+                return [.. _landings];
+        }
+    }
+
+    private void OnStillFrameLanded(StillFrameLanding landing, TimelineId timeline)
+    {
+        List<TaskCompletionSource<(StillFrameLanding, TimelineId)>> landed = [];
+        lock (_gate)
+        {
+            _landings.Add((landing, timeline));
+            _awaitedLandings.RemoveAll(a =>
+            {
+                if (a.Count != _landings.Count)
+                    return false;
+                landed.Add(a.Landed);
+                return true;
+            });
+        }
+        foreach (var l in landed)
+            l.TrySetResult((landing, timeline));
     }
 
     /// <summary>Completes once the session has raised <paramref name="count"/> ends of stream.</summary>
@@ -372,6 +417,9 @@ internal sealed class WarningLog : ILoggerFactory, ILogger
 /// <summary>What the fake media holds: which streams have a decoder, and whether there is a pacer.</summary>
 internal sealed record MediaShape(bool Video, bool Audio, bool Pacer)
 {
+    /// <summary>The video is an attached picture, as an audio file's cover is.</summary>
+    public bool Picture { get; init; }
+
     public static readonly MediaShape AudioAndVideo = new(Video: true, Audio: true, Pacer: true);
     public static readonly MediaShape VideoOnly = new(Video: true, Audio: false, Pacer: true);
     public static readonly MediaShape AudioOnly = new(Video: false, Audio: true, Pacer: false);
@@ -556,6 +604,9 @@ internal sealed class FakeItemMedia : IItemMedia
     private int _runs;
     private TimeSpan _floor;
     private TaskCompletionSource? _seekHold;
+    private readonly List<StillRun> _stillRuns = [];
+    private readonly List<Action<StillFrameLanding>> _stillRequests = [];
+    private readonly List<(int Count, TaskCompletionSource<Action<StillFrameLanding>> Asked)> _awaitedRequests = [];
 
     public FakeItemMedia(MediaShape shape, RigLog log)
     {
@@ -668,6 +719,8 @@ internal sealed class FakeItemMedia : IItemMedia
     public TimeSpan Duration { get; init; } = TimeSpan.FromSeconds(10);
 
     public Task? FirstFrameDecoded => _shape.Video ? _firstFrame.Task : null;
+
+    public bool HasMovingVideo => _shape is { Video: true, Picture: false };
 
     /// <summary>The shared device the video decoder decodes on, as the test set it. Null by default.</summary>
     public HardwareDevice? BoundDevice { get; set; }
@@ -786,11 +839,11 @@ internal sealed class FakeItemMedia : IItemMedia
         }
     }
 
-    public void OpenGates() => _log.Add("OpenGates");
-
-    public void CloseGates()
+    public void SetGates(ItemGates gates)
     {
-        _log.Add("CloseGates");
+        _log.Add($"SetGates({gates})");
+        if (gates != ItemGates.Closed)
+            return;
         Task? hold;
         lock (_gate)
             hold = _closeGatesHold?.Task;
@@ -802,9 +855,17 @@ internal sealed class FakeItemMedia : IItemMedia
 
     public void FlushPacer() => Native("FlushPacer");
 
-    public void BeginRun(TimelineId timeline, ItemGraphPolicy graph, TimeSpan floor, TimeSpan? end, bool holdForSettle)
+    public void BeginRun(
+        TimelineId timeline,
+        ItemGraphPolicy graph,
+        TimeSpan floor,
+        TimeSpan? end,
+        bool holdForSettle,
+        StillRun? still
+    )
     {
-        Native($"BeginRun({graph}, floor {floor.TotalSeconds:0.###}, end {end?.TotalSeconds.ToString("0.###") ?? "none"}, hold {holdForSettle})");
+        var selects = still is null ? "" : $", still from {(still.Start.FromSourceStart ? "the start" : "the target or before")}";
+        Native($"BeginRun({graph}, floor {floor.TotalSeconds:0.###}, end {end?.TotalSeconds.ToString("0.###") ?? "none"}, hold {holdForSettle}{selects})");
         if (FailBeginRun is { } failure)
         {
             FailBeginRun = null;
@@ -815,7 +876,54 @@ internal sealed class FakeItemMedia : IItemMedia
             _runs++;
             _floor = floor;
             _timelines.Add(timeline);
+            if (still is not null)
+                _stillRuns.Add(still);
         }
+    }
+
+    /// <summary>The still runs started, in order. A test ends the walk of one through its callback.</summary>
+    public IReadOnlyList<StillRun> StillRuns
+    {
+        get
+        {
+            lock (_gate)
+                return [.. _stillRuns];
+        }
+    }
+
+    public void RequestStillFrame(StillFrameRequest request, Action<StillFrameLanding> answer)
+    {
+        _log.Add($"RequestStillFrame({request.Number})");
+        List<TaskCompletionSource<Action<StillFrameLanding>>> asked = [];
+        lock (_gate)
+        {
+            _stillRequests.Add(answer);
+            _awaitedRequests.RemoveAll(a =>
+            {
+                if (a.Count != _stillRequests.Count)
+                    return false;
+                asked.Add(a.Asked);
+                return true;
+            });
+        }
+        foreach (var a in asked)
+            a.TrySetResult(answer);
+    }
+
+    public void RetireStillFrame() => _log.Add("RetireStillFrame");
+
+    /// <summary>Completes with what answers the <paramref name="count"/>-th delivery asked of the pacer.</summary>
+    public Task<Action<StillFrameLanding>> StillFrameAsked(int count = 1)
+    {
+        var asked = new TaskCompletionSource<Action<StillFrameLanding>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_gate)
+        {
+            if (_stillRequests.Count >= count)
+                asked.TrySetResult(_stillRequests[count - 1]);
+            else
+                _awaitedRequests.Add((count, asked));
+        }
+        return asked.Task;
     }
 
     /// <summary>The timeline each run started on, in the order the runs started.</summary>

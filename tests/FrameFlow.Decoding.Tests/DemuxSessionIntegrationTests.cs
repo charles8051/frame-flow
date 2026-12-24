@@ -57,6 +57,22 @@ public sealed class DemuxSessionIntegrationTests : IClassFixture<FfmpegBootstrap
         Assert.Equal(expected, session.MediaInfo.ContainerName);
     }
 
+    /// <summary>A cover image is listed as a video stream, and says that it is not video (#544).</summary>
+    [RequiresFfmpegAndCorpusTheory]
+    [InlineData("test-audio-cover.m4a", true)]
+    [InlineData("test-av-h264-aac.mp4", false)]
+    [InlineData("test-av-sparse-video.mp4", false)]
+    public async Task OpenAsync_ReportsAnAttachedPicture(string name, bool attached)
+    {
+        var file = Corpus(name);
+        Assert.True(file is not null, $"Corpus is present but {name} is missing.");
+
+        await using var session = await new DemuxSessionFactory().OpenAsync(MediaSource.FromFile(file!));
+
+        Assert.Equal(attached, Assert.Single(session.MediaInfo.VideoStreams).IsAttachedPicture);
+        Assert.Single(session.MediaInfo.AudioStreams);
+    }
+
     [RequiresFfmpegAndCorpusFact]
     public async Task OpenAsync_PopulatesVideoStreams_ForVideoFile()
     {

@@ -43,6 +43,12 @@ internal interface IItemMedia
     TimeSpan Duration { get; }
 
     /// <summary>
+    /// Whether the video it plays is moving video, rather than none or an attached picture. A paused
+    /// seek shows a frame only of moving video.
+    /// </summary>
+    bool HasMovingVideo { get; }
+
+    /// <summary>
     /// Completes when the video decoder decodes its first frame, once in its life; null without a
     /// video decoder.
     /// </summary>
@@ -61,11 +67,11 @@ internal interface IItemMedia
     /// </summary>
     void OpenPacer(IClockSource master);
 
-    /// <summary>Opens the pause gates and arms the pacer's wait cap.</summary>
-    void OpenGates();
-
-    /// <summary>Closes the pause gates and suspends the pacer's wait cap.</summary>
-    void CloseGates();
+    /// <summary>
+    /// Sets the pause gates, and with them the pacer's wait cap and the decode pool's watchdog, to
+    /// <paramref name="gates"/>.
+    /// </summary>
+    void SetGates(ItemGates gates);
 
     /// <summary>Drops the frames the pacer holds from the run before.</summary>
     void FlushPacer();
@@ -78,10 +84,34 @@ internal interface IItemMedia
     /// </summary>
     /// <param name="timeline">The run's timeline, which its frames and buffers carry.</param>
     /// <param name="graph">Whether to build a fresh graph or run the last one again.</param>
-    /// <param name="floor">Where the run starts: nothing presented before it is delivered.</param>
+    /// <param name="floor">
+    /// Where the run starts: nothing presented before it is delivered. For a still run, the audio's
+    /// start alone.
+    /// </param>
     /// <param name="end">Where the run stops, or null when it plays to the end of the source.</param>
     /// <param name="holdForSettle">Whether the pacer holds the destination frame for a settle.</param>
-    void BeginRun(TimelineId timeline, ItemGraphPolicy graph, TimeSpan floor, TimeSpan? end, bool holdForSettle);
+    /// <param name="still">
+    /// The frame a still run selects, or null for a run that plays. In a still run the pacer presents
+    /// only what <see cref="RequestStillFrame"/> asks for.
+    /// </param>
+    void BeginRun(
+        TimelineId timeline,
+        ItemGraphPolicy graph,
+        TimeSpan floor,
+        TimeSpan? end,
+        bool holdForSettle,
+        StillRun? still
+    );
+
+    /// <summary>
+    /// Asks the pacer of a still run to present one frame for <paramref name="request"/>.
+    /// <paramref name="answer"/> is called once, on the pacer's thread, unless a retirement or the
+    /// next run comes first.
+    /// </summary>
+    void RequestStillFrame(StillFrameRequest request, Action<StillFrameLanding> answer);
+
+    /// <summary>Retires the request the pacer has not answered, if there is one.</summary>
+    void RetireStillFrame();
 
     /// <summary>
     /// The demux pump: reads the source into the decoders' queues, and at the end of the source

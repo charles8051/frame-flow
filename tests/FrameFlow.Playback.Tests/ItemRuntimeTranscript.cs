@@ -92,8 +92,8 @@ internal sealed class ItemRuntimeTranscript(ItemRuntimeState initial)
 
     // ── Fed back ────────────────────────────────────────────────────────────
 
-    public ItemRuntimeStep Opened(ItemResources resources = AudioAndVideo) =>
-        Send(new Input.Opened(resources, Duration));
+    public ItemRuntimeStep Opened(ItemResources resources = AudioAndVideo, bool movingVideo = true) =>
+        Send(new Input.Opened(resources, Duration, movingVideo && (resources & ItemResources.VideoDecoder) != 0));
 
     public ItemRuntimeStep Ok() => Send(new Input.Performed(ItemActionOutcome.Ok));
 
@@ -113,14 +113,30 @@ internal sealed class ItemRuntimeTranscript(ItemRuntimeState initial)
 
     public ItemRuntimeStep FirstFrame() => Send(new Input.FirstFrameDecoded());
 
+    /// <summary>The walk of the current run found no frame.</summary>
+    public ItemRuntimeStep WalkEnds(StillFrameOutcome outcome, bool onlyUntimed = false, int? run = null) =>
+        Send(new Input.StillWalkEnded(run ?? State.Run, outcome, onlyUntimed));
+
+    /// <summary>The pacer answers the last delivery it was asked for, or <paramref name="number"/>.</summary>
+    public ItemRuntimeStep Answers(StillFrameLanding landing, long? number = null) =>
+        Send(new Input.StillFrameAnswered(number ?? State.LastDelivery, landing));
+
+    /// <summary>What each request for a frame was answered with, in order.</summary>
+    public IReadOnlyList<(int Seek, StillFrameLanding Landing)> Landings =>
+        _all.OfType<Action.LandStillFrame>().Select(l => (l.Seek, l.Landing)).ToArray();
+
     // ── Scenes ──────────────────────────────────────────────────────────────
 
     /// <summary>Opened, warmed up and played: the run is going and the gates are open.</summary>
-    public static ItemRuntimeTranscript Playing(ItemResources resources = AudioAndVideo, bool latenessRecovery = false)
+    public static ItemRuntimeTranscript Playing(
+        ItemResources resources = AudioAndVideo,
+        bool latenessRecovery = false,
+        bool movingVideo = true
+    )
     {
         var t = new ItemRuntimeTranscript(ItemRuntimeState.Initial(latenessRecovery: latenessRecovery));
         t.Initialize();
-        t.Opened(resources);
+        t.Opened(resources, movingVideo);
         t.WarmUp();
         t.OkUntilIdle();
         t.FirstFrame();
@@ -130,6 +146,31 @@ internal sealed class ItemRuntimeTranscript(ItemRuntimeState initial)
         Assert.True(t.State.Played);
         Assert.Null(t.State.Command);
         return t;
+    }
+
+    /// <summary>
+    /// Played, paused, and sought to <paramref name="target"/>: the still run is up, and the pacer
+    /// has been asked for its frame.
+    /// </summary>
+    public static ItemRuntimeTranscript StillAt(TimeSpan target, out int seek)
+    {
+        var t = Playing();
+        t.Pause();
+        t.OkUntilIdle();
+        seek = t.Seek(target, clockPaused: true);
+        t.OkUntilIdle();
+        t.RunEnds();
+        t.OkUntilIdle();
+        Assert.Equal(ItemGates.Still, t.State.Gates);
+        Assert.NotNull(t.State.Still!.Delivery);
+        return t;
+    }
+
+    /// <summary>The pump and the graph of the current run end, as they do once it is cancelled.</summary>
+    public void RunEnds()
+    {
+        Ends(ItemWork.Pump);
+        Ends(ItemWork.Graph);
     }
 
     /// <summary>The results handed back for <paramref name="command"/>, in order.</summary>

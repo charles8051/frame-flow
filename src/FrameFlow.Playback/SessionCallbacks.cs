@@ -1,7 +1,9 @@
 // Copyright 2026 Charles Lee
 // SPDX-License-Identifier: PolyForm-Small-Business-1.0.0
 
+using FrameFlow.Graph;
 using FrameFlow.Media;
+using FrameFlow.Playback.Core;
 
 namespace FrameFlow.Playback;
 
@@ -62,6 +64,11 @@ namespace FrameFlow.Playback;
 /// carry an item without making it nullable for every caller.
 /// </para>
 /// </param>
+/// <param name="OnStillFrameLanded">
+/// Invoked once for each seek a paused item accepts, with whether its frame was shown and the
+/// timeline of the run it was shown in. It may come after the seek has completed. The controller
+/// takes no notice of it yet.
+/// </param>
 internal readonly record struct SessionCallbacks(
     Action OnEndOfStream,
     Action<Exception> OnWorkerFaulted,
@@ -70,5 +77,6 @@ internal readonly record struct SessionCallbacks(
     Action<PlaybackError> OnRecoverableError,
     Action<MediaInfo?> OnCurrentItemChanged,
     Action<int, PlaylistItem, TimelineId> OnLoopRestarted,
-    Action<PlaylistItem, PlaylistItemFailure, PlaybackError> OnItemFailed
+    Action<PlaylistItem, PlaylistItemFailure, PlaybackError> OnItemFailed,
+    Action<StillFrameLanding, TimelineId> OnStillFrameLanded
 );

@@ -111,6 +111,33 @@ internal enum ItemGraphPolicy
     Reuse,
 }
 
+/// <summary>What the pause gates pass, and whether the pacer and the decode pool are timed.</summary>
+/// <remarks>
+/// One value rather than a flag for each, because they are one decision (#127): a pacer that is
+/// timed against a clock that is stopped on purpose presents what it holds, and a watchdog that is
+/// timed while holders keep their frames on purpose reports a deadlock (ADR-0081, decision 5).
+/// </remarks>
+internal enum ItemGates
+{
+    /// <summary>Nothing passes. The pacer's wait cap and the pool's watchdog are suspended.</summary>
+    Closed,
+
+    /// <summary>Video and audio pass. The pacer's wait cap and the pool's watchdog are armed.</summary>
+    Open,
+
+    /// <summary>
+    /// Video passes and audio does not, with the pacer's wait cap and the pool's watchdog suspended
+    /// as they are while <see cref="Closed"/>: the gates of a still run (<see cref="ItemStillRun"/>).
+    /// </summary>
+    Still,
+
+    /// <summary>
+    /// As <see cref="Still"/>, with the audio released at its gate rather than held: it was keeping the
+    /// picture from being read.
+    /// </summary>
+    StillWithoutAudio,
+}
+
 /// <summary>Which command an item runtime is carrying out.</summary>
 internal enum ItemCommandKind
 {
@@ -123,8 +150,8 @@ internal enum ItemCommandKind
 }
 
 /// <summary>
-/// Where a command is. Every stage but <see cref="Stopping"/> and
-/// <see cref="WaitingForFirstFrame"/> awaits an action the shell performs.
+/// Where a command is. Every stage but <see cref="Stopping"/>, <see cref="WaitingForFirstFrame"/> and
+/// <see cref="EndingWalk"/> awaits an action the shell performs.
 /// </summary>
 internal enum ItemCommandStage
 {
@@ -172,6 +199,15 @@ internal enum ItemCommandStage
 
     /// <summary>A reposition that relaunches: the clocks are settling on the destination frame.</summary>
     RepositionSettling,
+
+    /// <summary>A paused seek that shows its frame: its still run is starting.</summary>
+    RepositionStartingStill,
+
+    /// <summary>
+    /// Any command: waiting for the action of a still run's walk, which it has cut short, to end. It
+    /// has not begun.
+    /// </summary>
+    EndingWalk,
 }
 
 /// <summary>A reposition a command is carrying out.</summary>
@@ -181,7 +217,16 @@ internal enum ItemCommandStage
 /// Whether it starts the next run and plays on, as a seek or a rewind of an item that is playing
 /// does, or holds and leaves the launch to the next play.
 /// </param>
-internal readonly record struct ItemReposition(TimeSpan Target, ItemGraphPolicy Graph, bool Relaunch);
+/// <param name="Still">
+/// Whether one that holds then starts a still run, to show the frame at the target, on an item that
+/// can (<see cref="ItemRuntimeState.ShowsStills"/>).
+/// </param>
+internal readonly record struct ItemReposition(
+    TimeSpan Target,
+    ItemGraphPolicy Graph,
+    bool Relaunch,
+    bool Still = false
+);
 
 /// <summary>The command an item runtime is carrying out, and where it is.</summary>
 /// <param name="Id">The shell's number for the command, which its completion carries.</param>
@@ -216,14 +261,25 @@ internal sealed record ItemCommand(int Id, ItemCommandKind Kind, ItemCommandStag
     /// </summary>
     public bool SettleHeld { get; init; }
 
+    /// <summary>
+    /// The command as it arrived, for one that waits at <see cref="ItemCommandStage.EndingWalk"/> to
+    /// begin.
+    /// </summary>
+    public ItemRuntimeInput.CommandInput? Deferred { get; init; }
+
     /// <summary>Whether the command is starting a run: the run's work may already be under way.</summary>
-    public bool IsStartingRun => Stage is ItemCommandStage.StartingRun or ItemCommandStage.RepositionStartingRun;
+    public bool IsStartingRun =>
+        Stage
+            is ItemCommandStage.StartingRun
+                or ItemCommandStage.RepositionStartingRun
+                or ItemCommandStage.RepositionStartingStill;
 
     /// <summary>
-    /// Whether the command waits for its run's work rather than for an action, so a newer command,
-    /// its caller's cancellation or a dispose ends it at once.
+    /// Whether the command waits for a run's work, or for a walk's action, rather than for an action
+    /// of its own, so a newer command, its caller's cancellation or a dispose ends it at once.
     /// </summary>
-    public bool IsWaiting => Stage is ItemCommandStage.Stopping or ItemCommandStage.WaitingForFirstFrame;
+    public bool IsWaiting =>
+        Stage is ItemCommandStage.Stopping or ItemCommandStage.WaitingForFirstFrame or ItemCommandStage.EndingWalk;
 }
 
 /// <summary>
@@ -290,8 +346,8 @@ internal sealed record ItemRuntimeState
     /// <summary>Whether a first play has completed.</summary>
     public bool Played { get; init; }
 
-    /// <summary>Whether the gates are open, so frames and audio pass to the sinks. Shut from construction.</summary>
-    public bool GatesOpen { get; init; }
+    /// <summary>What the gates pass to the sinks. <see cref="ItemGates.Closed"/> from construction.</summary>
+    public ItemGates Gates { get; init; }
 
     /// <summary>
     /// Whether the audio sink was last activated rather than deactivated. A call that failed is
@@ -311,14 +367,43 @@ internal sealed record ItemRuntimeState
     /// </summary>
     public TimeSpan Floor { get; init; }
 
+    /// <summary>The start of the item in the source's time. Zero for one that starts with its source.</summary>
+    public TimeSpan ItemStart { get; init; }
+
     /// <summary>The end of the item, or null when it plays to the end of the source.</summary>
     public TimeSpan? ItemEnd { get; init; }
 
     /// <summary>The source's duration, or zero when it is not known.</summary>
     public TimeSpan Duration { get; init; }
 
+    /// <summary>
+    /// Whether the video the item plays is moving video, which a paused seek shows a frame of, rather
+    /// than none or an attached picture.
+    /// </summary>
+    public bool HasMovingVideo { get; init; }
+
     /// <summary>The command being carried out, or null.</summary>
     public ItemCommand? Command { get; init; }
+
+    /// <summary>The still run, or null when the item has none. An item that is playing never has one.</summary>
+    public ItemStillRun? Still { get; init; }
+
+    /// <summary>
+    /// The action of a still run's walk that is under way. It can outlive <see cref="Still"/>: a
+    /// newer command ends the still run at once, and waits for the action.
+    /// </summary>
+    public ItemWalkAction WalkAction { get; init; }
+
+    /// <summary>
+    /// The paused seek whose request for a frame has not been answered, or null. There is at most
+    /// one, and it is answered once. It opens with the seek, before its still run starts.
+    /// </summary>
+    // [[frame-step-adr/D6]]
+    public int? OpenRequest { get; init; }
+
+    /// <summary>The number of the last delivery asked of the pacer.</summary>
+    // [[frame-step-adr/D4]]
+    public long LastDelivery { get; init; }
 
     /// <summary>
     /// A dispose arrived while an action of the command was under way. The command ends when the
@@ -352,9 +437,17 @@ internal sealed record ItemRuntimeState
     /// <summary>Whether a run has a graph to run. Without one, a run is only its end of stream.</summary>
     public bool HasGraph => HasAudio || HasVideo;
 
-    /// <summary>Whether an action of the command in progress is under way.</summary>
-    public bool IsBusy => Command is { IsWaiting: false };
+    /// <summary>Whether an action is under way: the command's in progress, or a still run's walk's.</summary>
+    public bool IsBusy => Command is { IsWaiting: false } || WalkAction != ItemWalkAction.None;
 
     /// <summary>Whether a run is starting, so its work may already be under way.</summary>
-    public bool IsStartingRun => Command is { IsStartingRun: true };
+    public bool IsStartingRun => Command is { IsStartingRun: true } || WalkAction == ItemWalkAction.StartingRun;
+
+    /// <summary>
+    /// Whether a paused seek can show its frame. A runtime prepared ahead cannot: it shares the sink
+    /// with the item that is playing.
+    /// </summary>
+    // [[frame-step-adr/D1]]
+    public bool ShowsStills =>
+        Attached && !Faulted && HasVideo && HasMovingVideo && (Resources & ItemResources.Pacer) != 0;
 }

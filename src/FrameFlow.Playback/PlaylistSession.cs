@@ -392,7 +392,9 @@ internal sealed class PlaylistSession : IPlaybackSession
             // An item runtime does not loop, and does not know the queue it sits in: this session
             // decides and reports every repeat and every item failure.
             OnLoopRestarted: static (_, _, _) => { },
-            OnItemFailed: static (_, _, _) => { }
+            OnItemFailed: static (_, _, _) => { },
+            // Whatever item it is from: one that is replaced still answers what it was asked.
+            OnStillFrameLanded: _controllerCallbacks.OnStillFrameLanded
         );
 
     /// <summary>
@@ -1130,7 +1132,8 @@ internal sealed class PlaylistSession : IPlaybackSession
                     _controllerCallbacks.OnCurrentItemChanged(info);
             },
             OnLoopRestarted: static (_, _, _) => { },
-            OnItemFailed: static (_, _, _) => { }
+            OnItemFailed: static (_, _, _) => { },
+            OnStillFrameLanded: _controllerCallbacks.OnStillFrameLanded
         );
 
     private void CompleteCommand(int command, PlaylistSessionInput.Outcome outcome)

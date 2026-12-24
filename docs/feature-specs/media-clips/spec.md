@@ -226,7 +226,9 @@ async Task OnClick(PlaylistItem hit) => await player.JumpToAsync(hit);
 - **Before the start.** A run that starts past a keyframe decodes from the keyframe. What it
   decodes before its start is dropped where it is decoded: no frame reaches a configurator or the
   sink, and no audio reaches the audio sink. An audio buffer that crosses the start is cut at it.
-  This holds for a seek as well as for a clip's start.
+  This holds for a seek as well as for a clip's start. A seek while paused shows the frame on screen at
+  its target, which can start before it, and never one from before the clip
+  ([frame step](../frame-step/spec.md)).
 - **A prepared item.** One item is prepared at a time, and preparing another discards the first.
   It shares the sinks and the position clock with the item that is playing, and touches none of
   them until it becomes current. A jump, skip or advance to it uses it. Another clip of the current
@@ -265,4 +267,5 @@ async Task OnClick(PlaylistItem hit) => await player.JumpToAsync(hit);
 ## Open questions
 
 - How should a clip be shown while paused, without playing, for a results grid or hover preview?
-  Today a seek while paused presents nothing until Play. That belongs with #544.
+  A seek while paused shows its frame. Loading a clip, or reaching one by a jump while paused, still
+  shows nothing until Play ([frame step](../frame-step/spec.md), out of scope).

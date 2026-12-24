@@ -148,12 +148,13 @@ public sealed class SubstrateSessionRigTests
         Assert.Equal([true], rig.EndsOfStreamInStep);
         Assert.Equal(1, rig.Session.RunNumber);
 
-        // The next run's end of stream carries its own number.
+        // The end of stream of the run a play starts carries its own number. The seek's still run is
+        // between the two.
         await rig.Session.PlayAsync().AsTask().WaitAsync(Bound);
-        (await rig.Media.Started(ItemWork.Pump, 2).WaitAsync(Bound)).Complete();
-        (await rig.Media.Started(ItemWork.Graph, 2).WaitAsync(Bound)).Complete();
+        (await rig.Media.Started(ItemWork.Pump, 3).WaitAsync(Bound)).Complete();
+        (await rig.Media.Started(ItemWork.Graph, 3).WaitAsync(Bound)).Complete();
         await rig.EndOfStream(2).WaitAsync(Bound);
-        Assert.Equal([0, 1], rig.EndsOfStream);
+        Assert.Equal([0, 2], rig.EndsOfStream);
         Assert.Empty(rig.Log.Violations);
     }
 
@@ -243,7 +244,7 @@ public sealed class SubstrateSessionRigTests
         Assert.Equal(2, rig.Media.Runs);
         await rig.Media.Started(ItemWork.Graph, 2).WaitAsync(Bound);
         Assert.True(rig.Clock.IsRunning);
-        Assert.True(rig.Log.LastIndexOf("OpenGates") > rig.Log.LastIndexOf("BeginRun("));
+        Assert.True(rig.Log.LastIndexOf("SetGates(Open)") > rig.Log.LastIndexOf("BeginRun("));
         Assert.Equal(1, rig.Session.RunNumber);
     }
 
@@ -270,7 +271,7 @@ public sealed class SubstrateSessionRigTests
         Assert.Equal(2, rig.Media.Runs);
         Assert.True(rig.Clock.IsRunning);
         Assert.True(rig.Clock.Position >= pausedAt);
-        Assert.True(rig.Log.LastIndexOf("OpenGates") > rig.Log.LastIndexOf("BeginRun("));
+        Assert.True(rig.Log.LastIndexOf("SetGates(Open)") > rig.Log.LastIndexOf("BeginRun("));
         Assert.Equal(1, rig.Session.RunNumber);
     }
 
@@ -318,7 +319,7 @@ public sealed class SubstrateSessionRigTests
         await rig.Session.WarmUpAsync().AsTask().WaitAsync(Bound);
 
         Assert.Empty(rig.Log.Of("Audio."));
-        Assert.Empty(rig.Log.Of("OpenGates"));
+        Assert.Empty(rig.Log.Of("SetGates(Open)"));
         Assert.False(rig.Clock.IsRunning);
         Assert.Equal(TimeSpan.Zero, rig.Clock.Position);
         Assert.Contains("BeginRun(Rebuild, floor 2, end none, hold False)", rig.Log.Calls);
@@ -475,7 +476,7 @@ public sealed class SubstrateSessionRigTests
         await rig.Session.PauseAsync().AsTask().WaitAsync(Bound);
 
         Assert.Equal(before, rig.Log.Calls[..before.Length]);
-        Assert.Equal(["Audio.Pause", "CloseGates"], rig.Log.Calls[before.Length..]);
+        Assert.Equal(["Audio.Pause", "SetGates(Closed)"], rig.Log.Calls[before.Length..]);
         Assert.Equal(0, rig.Session.RunNumber);
     }
 

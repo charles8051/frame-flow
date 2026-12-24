@@ -31,3 +31,6 @@ using System.Runtime.CompilerServices;
 // The decoder's and the presenters' tests check the matrix each converts with (#841).
 [assembly: InternalsVisibleTo("FrameFlow.Decoding.Tests")]
 [assembly: InternalsVisibleTo("FrameFlow.Avalonia.Windows.Tests")]
+
+// Makes a frame whose time is not known, as the decoder does, for the video source of a still run.
+[assembly: InternalsVisibleTo("FrameFlow.Playback.Tests")]

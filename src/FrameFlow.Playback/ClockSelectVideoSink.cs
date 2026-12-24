@@ -3,6 +3,7 @@
 
 using System.Diagnostics;
 using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 using FrameFlow.Graph;
 using FrameFlow.Media;
 using FrameFlow.Media.Core;
@@ -61,6 +62,11 @@ namespace FrameFlow.Playback;
 /// frame has been delivered at clock cadence — before raising Ended. This keeps
 /// a no-audio <c>RepeatMode.One</c> loop ticking once per clip-duration rather
 /// than at decode speed. <see cref="BeginRun"/> resets that state per run.
+/// </para>
+/// <para>
+/// <b>A still run is not paced.</b> In one, the clock is stopped and the pacer presents only what
+/// <see cref="RequestStillFrame"/> asks for, one frame for each request
+/// (<see cref="StillFrameDelivery"/>). The ring fills behind it and holds the decoder there.
 /// </para>
 /// <para>
 /// <b>A sink that throws (#703).</b> A call to the inner sink's
@@ -582,6 +588,10 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
     // until the first frame of the new run landed.
     private TimeSpan? _presentedEndPts;
 
+    // Whether the current run is a still one, and the request it has not answered. Guarded by _gate.
+    private bool _still;
+    private (StillFrameRequest Request, Action<StillFrameLanding> Answer)? _stillRequest;
+
     // Shared with every other pacer over the same sink, so an unchanged format is announced
     // once for the queue rather than once per item (#287).
     private readonly VideoFormatAnnouncer _formatAnnouncer;
@@ -974,17 +984,23 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
     /// the seek target, so a scrub does not flash a frame paced against the
     /// pre-seek clock.
     /// </param>
+    /// <param name="still">
+    /// When <see langword="true"/>, the run is a still one: the clock presents nothing, and
+    /// <see cref="RequestStillFrame"/> does. A request of the run before is retired either way.
+    /// </param>
     /// <remarks>
     /// The floor is armed here rather than at the flush because this is the point the
     /// discontinuity is committed — a run is about to start producing frames against the
     /// rebased clock. Arming at the flush would leave it set on a seek that was cancelled
     /// or failed between the two, where no run at that target ever begins.
     /// </remarks>
-    public void BeginRun(TimeSpan seekFloor = default, bool holdForSettle = false)
+    public void BeginRun(TimeSpan seekFloor = default, bool holdForSettle = false, bool still = false)
     {
         lock (_gate)
         {
             _runId++;
+            _still = still;
+            _stillRequest = null;
             _settleHeld = false;
             _settled.Set();
             _buffer.SetFloor(seekFloor);
@@ -1008,6 +1024,34 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
             if (_drained.Task.IsCompleted)
                 _drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         }
+    }
+
+    /// <summary>
+    /// Asks a still run for one frame. <paramref name="answer"/> is called once, on the delivery
+    /// loop: with the frame's time when the sink has taken it, with what the sink threw, or with
+    /// none when the input is complete and no frame meets the request. It is not called for a
+    /// request that is retired, or replaced by another, before the pacer has acted on it.
+    /// </summary>
+    // [[frame-step-adr/D4]]
+    public void RequestStillFrame(StillFrameRequest request, Action<StillFrameLanding> answer)
+    {
+        ArgumentNullException.ThrowIfNull(answer);
+        lock (_gate)
+        {
+            if (!_still)
+                return;
+            _stillRequest = (request, answer);
+            TriggerRecheckLocked();
+        }
+    }
+
+    /// <summary>
+    /// Retires the request not yet acted on. A frame already on its way to the sink is not recalled.
+    /// </summary>
+    public void RetireStillFrame()
+    {
+        lock (_gate)
+            _stillRequest = null;
     }
 
     /// <summary>
@@ -1168,6 +1212,7 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
     private async Task RunDeliveryLoopAsync(CancellationToken ct)
     {
         var dropped = new List<IVideoFrame>(_capacity);
+        var times = new List<TimeSpan?>(_capacity);
         var waitSw = new Stopwatch();
         Exception? teardownFailure;
         try
@@ -1180,9 +1225,11 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
                 TimeSpan lastFrameEnd;
                 bool held;
                 long heldRun;
+                bool still;
                 bool fed = false;
                 lock (_gate)
                 {
+                    still = _still;
                     // Read here rather than before the lock. Admission closes the gate
                     // inside this same critical section, so checking it out here is what
                     // makes "the frame is visible" and "delivery is held" one observation
@@ -1211,6 +1258,13 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
                     // Held only across a post-seek reseat, and bounded so a missed release
                     // cannot freeze the picture.
                     await WaitForSettleAsync(heldRun, ct).ConfigureAwait(false);
+                    continue;
+                }
+
+                if (still)
+                {
+                    if (!await DeliverStillAsync(times, dropped, ct).ConfigureAwait(false))
+                        break;
                     continue;
                 }
 
@@ -1466,8 +1520,11 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
                 dropped.Clear();
                 lock (_gate)
                 {
+                    // A still run can begin after the wait was set up for a frame that a flush has
+                    // drained since. The clock then stands on its target, and would present its
+                    // frame unasked.
                     var now = capFired ? Max(_clock.Latest, earliest.Value) : _clock.Latest;
-                    present = _buffer.Select(now, dropped);
+                    present = _still ? null : _buffer.Select(now, dropped);
                     // Track when the frame we're about to present finishes its
                     // on-screen display (Pts + Duration). The drain gate above waits
                     // for the clock to reach this for the LAST frame, so Ended fires
@@ -1508,55 +1565,8 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
                     );
                 }
 
-                // The announcement goes with the frame rather than being a separate call
-                // here: it has to precede the frame it describes, and it has to not be
-                // overtaken by another pacer's frame over the same sink. Nothing announced
-                // the format at all until #287 — the contract on
-                // IVideoSink.OnFormatChangedAsync was documented and uncalled, so an item
-                // of a different size from the one before it left the sink drawing at the
-                // previous item's geometry.
-                //
-                // The announcer owns the frame from this call, whatever it throws (#701). It
-                // disposes the frame itself when it fails before the hand-off, a cancelled
-                // wait for the sink or a throwing OnFormatChangedAsync, and the sink owns it
-                // from IVideoSink.PresentAsync on, even when that throws. Disposing it here as
-                // well would release a reference the sink has already given back, or still
-                // holds.
-                try
-                {
-                    await _formatAnnouncer
-                        .PresentAsync(_inner, present, ct)
-                        .ConfigureAwait(false);
-                }
-                catch (Exception) when (ct.IsCancellationRequested)
-                {
-                    // Stopping. Whatever the sink threw on the way out is not a failure to report.
+                if (await HandOverAsync(present, ct).ConfigureAwait(false) == HandOver.Stopped)
                     break;
-                }
-                catch (Exception ex)
-                {
-                    // A sink that throws costs this frame and is reported, and delivery goes on:
-                    // ending the loop here stopped the video for the rest of the item, with
-                    // nothing said (#703). An OperationCanceledException the sink raised while the
-                    // pacer is not stopping is a failure like any other.
-                    //
-                    // The frame is not disposed here, on either kind of failure. One that came
-                    // before the hand-off, a throwing OnFormatChangedAsync, was disposed by the
-                    // announcer before it rethrew, and one from IVideoSink.PresentAsync left the
-                    // frame with the sink (#701). A dispose here would release it a second time.
-                    if (!ReportSinkFailure(_sinkFailures.Failed(Now()), ex))
-                        continue;
-
-                    // The sink has failed too many calls in a row, and the session tears this
-                    // item down as it does for any worker that faults. Delivery stops until then.
-                    // Carrying on would hand more frames to a sink that has failed on every one,
-                    // and could let the run drain to an end of stream after its fault.
-                    await HaltAsync(ct).ConfigureAwait(false);
-                    break;
-                }
-
-                _sinkFailures.Presented();
-                Interlocked.Increment(ref _presented);
             }
         }
         catch (Exception) when (ct.IsCancellationRequested)
@@ -1581,6 +1591,157 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
         // dispose throws (ADR-0086, decision 3).
         if (teardownFailure is not null)
             ExceptionDispatchInfo.Throw(teardownFailure);
+    }
+
+    /// <summary>What became of one frame's call to the inner sink.</summary>
+    private enum HandOver
+    {
+        /// <summary>The sink took it.</summary>
+        Taken,
+
+        /// <summary>The sink threw, and delivery goes on.</summary>
+        Failed,
+
+        /// <summary>The pacer is stopping, or has stopped delivering for good.</summary>
+        Stopped,
+    }
+
+    /// <summary>
+    /// One turn of the loop in a still run: does what <see cref="StillFrameDelivery"/> decides, or
+    /// parks until the request, the ring or the input changes. Returns false when the loop is over.
+    /// </summary>
+    /// <remarks>
+    /// The loop awaits each call to the sink before it comes back here, so none is in flight when it
+    /// decides, and a frame of an earlier run that the sink still has is waited for.
+    /// </remarks>
+    private async ValueTask<bool> DeliverStillAsync(List<TimeSpan?> times, List<IVideoFrame> taken, CancellationToken ct)
+    {
+        StillFrameDeliveryDecision decision;
+        Action<StillFrameLanding>? answer;
+        CancellationToken recheck;
+        taken.Clear();
+        lock (_gate)
+        {
+            // A run that plays has begun since the loop looked.
+            if (!_still)
+                return true;
+
+            _buffer.TimesInto(times);
+            decision = StillFrameDelivery.Decide(
+                _stillRequest?.Request,
+                CollectionsMarshal.AsSpan(times),
+                presentInFlight: false,
+                _inputComplete
+            );
+            var presents = decision.Action == StillFrameDeliveryAction.Present;
+            _buffer.TakeInto(decision.Release + (presents ? 1 : 0), taken);
+            answer = _stillRequest?.Answer;
+            if (decision.Answers is not null)
+                _stillRequest = null;
+
+            // Everything in the ring has been looked at. The next frame, the end of the input or a
+            // request wakes the wait below.
+            _arrival.Reset();
+            recheck = _recheck.Token;
+        }
+
+        for (int i = 0; i < decision.Release; i++)
+            taken[i].Dispose();
+        if (taken.Count > 0)
+            _space.Release(taken.Count);
+
+        switch (decision.Action)
+        {
+            case StillFrameDeliveryAction.Present:
+                var frame = taken[^1];
+                // Read now: the sink owns the frame once it has it.
+                var time = frame.Pts;
+                var handedOver = await HandOverAsync(
+                        frame,
+                        ct,
+                        ex => Raise(answer, StillFrameLanding.Failed(ex), "still frame")
+                    )
+                    .ConfigureAwait(false);
+                if (handedOver == HandOver.Taken)
+                    Raise(answer, StillFrameLanding.Shown(time), "still frame");
+                return handedOver != HandOver.Stopped;
+
+            case StillFrameDeliveryAction.None:
+                Raise(answer, StillFrameLanding.None, "still frame");
+                return true;
+
+            default:
+                using (var wake = LinkedCancellation.Create(ct, recheck))
+                {
+                    try
+                    {
+                        await ParkedAwaitAsync(_arrival.WaitAsync(wake.Token)).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
+                }
+                return true;
+        }
+    }
+
+    /// <summary>
+    /// Hands <paramref name="present"/> to the inner sink, which owns it from here, and reports a
+    /// call that threw. <paramref name="onFailed"/> hears of the failure first.
+    /// </summary>
+    private async ValueTask<HandOver> HandOverAsync(
+        IVideoFrame present,
+        CancellationToken ct,
+        Action<Exception>? onFailed = null
+    )
+    {
+        // The announcement goes with the frame rather than being a separate call
+        // here: it has to precede the frame it describes, and it has to not be
+        // overtaken by another pacer's frame over the same sink. Nothing announced
+        // the format at all until #287 — the contract on
+        // IVideoSink.OnFormatChangedAsync was documented and uncalled, so an item
+        // of a different size from the one before it left the sink drawing at the
+        // previous item's geometry.
+        //
+        // The announcer owns the frame from this call, whatever it throws (#701). It
+        // disposes the frame itself when it fails before the hand-off, a cancelled
+        // wait for the sink or a throwing OnFormatChangedAsync, and the sink owns it
+        // from IVideoSink.PresentAsync on, even when that throws. Disposing it here as
+        // well would release a reference the sink has already given back, or still
+        // holds.
+        try
+        {
+            await _formatAnnouncer.PresentAsync(_inner, present, ct).ConfigureAwait(false);
+        }
+        catch (Exception) when (ct.IsCancellationRequested)
+        {
+            // Stopping. Whatever the sink threw on the way out is not a failure to report.
+            return HandOver.Stopped;
+        }
+        catch (Exception ex)
+        {
+            // A sink that throws costs this frame and is reported, and delivery goes on:
+            // ending the loop here stopped the video for the rest of the item, with
+            // nothing said (#703). An OperationCanceledException the sink raised while the
+            // pacer is not stopping is a failure like any other.
+            //
+            // The frame is not disposed here, on either kind of failure. One that came
+            // before the hand-off, a throwing OnFormatChangedAsync, was disposed by the
+            // announcer before it rethrew, and one from IVideoSink.PresentAsync left the
+            // frame with the sink (#701). A dispose here would release it a second time.
+            onFailed?.Invoke(ex);
+            if (!ReportSinkFailure(_sinkFailures.Failed(Now()), ex))
+                return HandOver.Failed;
+
+            // The sink has failed too many calls in a row, and the session tears this
+            // item down as it does for any worker that faults. Delivery stops until then.
+            // Carrying on would hand more frames to a sink that has failed on every one,
+            // and could let the run drain to an end of stream after its fault.
+            await HaltAsync(ct).ConfigureAwait(false);
+            return HandOver.Stopped;
+        }
+
+        _sinkFailures.Presented();
+        Interlocked.Increment(ref _presented);
+        return HandOver.Taken;
     }
 
     // Disposes anything left buffered on teardown and releases its slots so a blocked PresentAsync

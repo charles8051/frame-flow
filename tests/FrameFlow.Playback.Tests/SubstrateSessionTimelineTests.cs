@@ -25,7 +25,7 @@ public sealed class SubstrateSessionTimelineTests
     }
 
     [Fact]
-    public async Task APausedSeek_NamesANewTimeline_AndThePlayStartsTheRunOnIt()
+    public async Task APausedSeek_ShowsItsFrameOnANewTimeline_AndThePlayStartsItsRunOnAnother()
     {
         await using var rig = await ItemRuntimeRig.Create().PlayingAsync();
         var before = rig.Session.Timeline;
@@ -35,11 +35,13 @@ public sealed class SubstrateSessionTimelineTests
         await rig.Session.SeekAsync(TimeSpan.FromSeconds(2)).AsTask().WaitAsync(Bound);
         var named = rig.Session.Timeline;
         Assert.NotEqual(before, named);
-        Assert.Single(rig.Media.RunTimelines);
+        Assert.Equal([before, named], rig.Media.RunTimelines);
 
         await rig.Session.PlayAsync().AsTask().WaitAsync(Bound);
 
-        Assert.Equal([before, named], rig.Media.RunTimelines);
+        var playing = rig.Session.Timeline;
+        Assert.NotEqual(named, playing);
+        Assert.Equal([before, named, playing], rig.Media.RunTimelines);
     }
 
     [Fact]

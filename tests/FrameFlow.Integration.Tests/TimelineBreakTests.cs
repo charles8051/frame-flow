@@ -120,8 +120,10 @@ public sealed class TimelineBreakTests : IClassFixture<FfmpegBootstrapFixture>
     }
 
     [RequiresFfmpegAndCorpusFact]
-    public async Task ASeekWhilePaused_StartsANewTimeline_AtThePlayThatFollows()
+    public async Task ASeekWhilePaused_StartsANewTimelineForItsFrame_AndAnotherAtThePlayThatFollows()
     {
+        // The seek shows its frame in a run of its own, which has no audio, and the play starts a
+        // run from the target.
         var rig = await Rig.BuildAsync(Corpus(Fixture));
         await using (rig)
         {
@@ -131,11 +133,22 @@ public sealed class TimelineBreakTests : IClassFixture<FfmpegBootstrapFixture>
             var mark = rig.Mark();
 
             Assert.True((await rig.Player.SeekAsync(Target)).IsSuccess);
+            await rig.Video.WhenDelivered(i => i.Pts >= Target - HalfFrame, mark.Video).WaitAsync(Bound);
             Assert.True((await rig.Player.PlayAsync()).IsSuccess);
             await rig.WhenBothReach(PastTarget, skip: mark);
         }
 
-        AssertOneBreak(rig, after: Target);
+        var (video, audio) = rig.Segments();
+        Assert.Equal(3, video.Count);
+        Assert.Equal(2, audio.Count);
+        AssertSameTimelines([video[0], video[2]], audio);
+
+        AssertContinues(video[0], "video");
+        var shown = Assert.Single(video[1].Pts);
+        Assert.InRange(shown, Target - HalfFrame, Target + HalfFrame);
+        AssertContinuesFrom(video[2], Target, VideoStart(Fixture), "video");
+        AssertContinues(audio[0], "audio");
+        AssertContinuesFrom(audio[1], Target, AudioStart, "audio");
     }
 
     [RequiresFfmpegAndCorpusFact]

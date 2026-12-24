@@ -149,6 +149,10 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
     private readonly Queue<Exception> _actionFaults = new();
     private volatile string? _actionUnderWay;
 
+    // Stands for a command to the action of a still run's walk, which none carries: it holds the
+    // token that cuts the action short. The reader's only.
+    private Call? _walk;
+
     // Which command, or the dispose (-1), last began waiting for a run's work: for Step.WaitingForRun.
     private int? _waiting;
 
@@ -306,7 +310,7 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
     /// <remarks>
     /// Each run number gets its own timeline when the number is first taken, at the open or once a
     /// seek or rewind has stopped the run it interrupts, and before that run starts. So a run held
-    /// until Play, after a paused seek or before the first play, names its timeline here before
+    /// until Play, after a paused rewind or before the first play, names its timeline here before
     /// anything carries it. The run's start installs that timeline on the decoders, on the place
     /// decision 2 of ADR-0084 fixes. Read it where <see cref="RunNumber"/> is read: after a command
     /// completes, the two describe the same run.
@@ -484,7 +488,9 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
     /// resets the decoders and seats the clocks, then, on an item that is playing, starts the next
     /// run over a fresh graph and settles the clocks on its destination frame. On one that is not,
     /// it holds there with the clocks still, the session's own wallclock among them (#739), and the
-    /// next play starts the run.
+    /// next play starts the run. If that one is attached and has moving video, it also starts a still
+    /// run, which shows the frame at the target, and completes without waiting for the frame.
+    /// <see cref="SessionCallbacks.OnStillFrameLanded"/> says how that went.
     /// </summary>
     /// <remarks>
     /// A seek that arrives while another waits for the run supersedes it: the earlier one is
@@ -609,7 +615,11 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
         }
 
         if (input is Input.Performed or Input.Opened)
+        {
             _actionUnderWay = null;
+            _walk?.Action?.Dispose();
+            _walk = null;
+        }
 
         var (next, step) = ItemRuntimeProtocol.Step(state, input);
         _state = next;
@@ -746,7 +756,8 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
         {
             Perform(action);
         }
-        catch (Exception ex) when (action is RuntimeAction.ReportFault or RuntimeAction.RaiseEndOfStream)
+        catch (Exception ex)
+            when (action is RuntimeAction.ReportFault or RuntimeAction.RaiseEndOfStream or RuntimeAction.LandStillFrame)
         {
             // A callback of the item's owner threw. What it was told stands, and it is not told again.
             _logger.LogError(ex, "The item runtime's {Action} callback threw.", action);
@@ -772,11 +783,8 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
             case RuntimeAction.CancelRun cancel:
                 CancelRun(cancel.Run);
                 break;
-            case RuntimeAction.CloseGates:
-                _media?.CloseGates();
-                break;
-            case RuntimeAction.OpenGates:
-                _media?.OpenGates();
+            case RuntimeAction.SetGates set:
+                _media?.SetGates(set.Gates);
                 break;
             case RuntimeAction.FlushPacer:
                 _media?.FlushPacer();
@@ -841,6 +849,23 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
             case RuntimeAction.CutShort cut:
                 if (_calls.TryGetValue(cut.Command, out var under))
                     CancelAction(under);
+                break;
+            case RuntimeAction.CutWalkShort:
+                if (_walk is { } walk)
+                    CancelAction(walk);
+                break;
+            case RuntimeAction.RequestStillFrame ask:
+                _media!.RequestStillFrame(
+                    ask.Request,
+                    landing => Post(new Input.StillFrameAnswered(ask.Request.Number, landing))
+                );
+                break;
+            case RuntimeAction.RetireStillFrame:
+                _media?.RetireStillFrame();
+                break;
+            case RuntimeAction.LandStillFrame land:
+                // The run that answers is the current one, so the timeline is the frame's.
+                _callbacks.OnStillFrameLanded(land.Landing, Timeline);
                 break;
             case RuntimeAction.ReportFault fault:
                 ReportFault(fault);
@@ -960,6 +985,8 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
     private void StartAwaited(RuntimeAction action, ItemRuntimeState state)
     {
         var call = state.Command is { } command && _calls.TryGetValue(command.Id, out var c) ? c : null;
+        if (state.WalkAction != ItemWalkAction.None)
+            _walk = call = new Call(ItemCommandKind.Seek, CancellationToken.None) { Action = new() };
         var token = call?.Action?.Token ?? CancellationToken.None;
         var name = NameOf(action);
         _actionUnderWay = name;
@@ -1099,7 +1126,8 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
 
         return new Input.Opened(
             media.Resources | (_ownedClock is null ? ItemResources.None : ItemResources.Clock),
-            media.Duration
+            media.Duration,
+            media.HasMovingVideo
         );
     }
 
@@ -1153,7 +1181,14 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
             await ForgetAsync(run).ConfigureAwait(false);
 
         var timeline = TimelineOf(start.Run);
-        _media!.BeginRun(timeline, start.Graph, start.Floor, start.End, start.HoldForSettle);
+        var still = start.Still is { } selection
+            ? new StillRun(
+                selection,
+                (outcome, onlyUntimed) => Post(new Input.StillWalkEnded(start.Run, outcome, onlyUntimed)),
+                () => Post(new Input.StillAudioWaiting(start.Run))
+            )
+            : null;
+        _media!.BeginRun(timeline, start.Graph, start.Floor, start.End, start.HoldForSettle, still);
         _logger.LogDebug(RunLaunchedMessage, start.Run, timeline);
 
         var scope = new RunScope(start.Run, new WorkScope { WorkEnded = name => OnWorkLetGo?.Invoke(name) });
@@ -1386,8 +1421,8 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
     /// which is why it happens inside the seek, where a discontinuity is expected.
     /// </para>
     /// <para>
-    /// Only a seek on an item that is playing settles; one taken while paused decodes forward on
-    /// the following resume. And only a wallclock master is reseated: an audio-mastered clock does
+    /// Only a seek on an item that is playing settles; one taken while paused leaves the clocks still
+    /// on the target. And only a wallclock master is reseated: an audio-mastered clock does
     /// not advance during the walk, and reseating its origin from a video frame's time is the move
     /// ADR-0057 §B5 exists to prevent. The core asks for a settle only then.
     /// </para>
