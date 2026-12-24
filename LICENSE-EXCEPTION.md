@@ -20,6 +20,9 @@ The Listed Components are:
    Windows App SDK or Windows, and the execution providers it obtains.
 3. The NVIDIA CUDA Toolkit runtime libraries, cuDNN and TensorRT.
 4. RJCP.SerialPortStream, and the RJCP libraries it depends on, under the Microsoft Public License.
+5. The open source Avalonia UI framework, distributed as the `Avalonia` package and the other packages built from the
+   same source repository. It is under the MIT License and includes Silverlight Toolkit code under the Microsoft Public
+   License.
 
 This permission does not change the license of any Listed Component. You must comply with that license yourself.
 Nothing here places a Listed Component under the GNU Affero General Public License.
