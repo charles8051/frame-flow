@@ -786,8 +786,9 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
     )
     {
         // A later seek cancels this one through seekCancellation, and so does the dispose's stop of the
-        // runners.
-        await using var stop = stopping.Register(() => CancelSeek(seekCancellation)).ConfigureAwait(false);
+        // runners. That callback runs through the end of this seek, so nothing here waits for it: the wait
+        // is a spin that costs a timer tick (#785). It can then find seekCancellation disposed.
+        var stop = stopping.Register(() => CancelSeek(seekCancellation));
         try
         {
             await seeking.ConfigureAwait(false);
@@ -805,6 +806,7 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
         }
         finally
         {
+            stop.Unregister();
             seekCancellation.Dispose();
         }
     }
