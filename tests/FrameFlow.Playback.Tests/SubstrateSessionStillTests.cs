@@ -431,21 +431,19 @@ public sealed class SubstrateSessionStillTests
     }
 
     [Fact]
-    public async Task AStepThatCannotBeDone_Throws_AndAnswersWithTheReason()
+    public async Task AStepThatCannotBeDone_IsAnsweredWithTheReason_AndIsNoFailure()
     {
         await using var rig = await ItemRuntimeRig.Create().PlayingAsync();
-        await Assert.ThrowsAsync<InvalidOperationException>(
-            () => rig.Session.StepAsync(StepDirection.Forward, request: 1, default).AsTask().WaitAsync(Bound)
-        );
+        Assert.Equal(ItemRefusal.None, rig.Session.StepRefusal); // what it holds can be stepped, once it is paused
+        await rig.Session.StepAsync(StepDirection.Forward, request: 1, default).AsTask().WaitAsync(Bound);
 
         await using var unseekable = ItemRuntimeRig.Create();
         unseekable.Media.CanSeek = false;
         await unseekable.PlayingAsync();
         await unseekable.Session.PauseAsync().AsTask().WaitAsync(Bound);
         var calls = unseekable.Log.Calls.Length;
-        await Assert.ThrowsAsync<NotSupportedException>(
-            () => unseekable.Session.StepAsync(StepDirection.Backward, request: 2, default).AsTask().WaitAsync(Bound)
-        );
+        Assert.Equal(ItemRefusal.CannotSeek, unseekable.Session.StepRefusal);
+        await unseekable.Session.StepAsync(StepDirection.Backward, request: 2, default).AsTask().WaitAsync(Bound);
 
         Assert.Equal(StillFrameLanding.Refused(ItemRefusal.CannotStep), Assert.Single(rig.Landings).Landing);
         Assert.Equal(StillFrameLanding.Refused(ItemRefusal.CannotSeek), Assert.Single(unseekable.Landings).Landing);

@@ -20,4 +20,7 @@ public enum FrameLandingOutcome
     /// before that or not.
     /// </summary>
     Superseded,
+
+    /// <summary>A step only: the frame before it has not landed. Nothing was done.</summary>
+    Busy,
 }

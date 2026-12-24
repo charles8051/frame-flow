@@ -518,4 +518,11 @@ internal sealed record ItemRuntimeState
     // [[frame-step-adr/D1]]
     public bool ShowsStills =>
         Attached && !Faulted && HasVideo && HasMovingVideo && (Resources & ItemResources.Pacer) != 0;
+
+    /// <summary>What keeps the item from being stepped, whether it is playing or not.</summary>
+    // [[frame-step-adr/D9]]
+    public ItemRefusal StepRefusal =>
+        Phase != ItemRuntimePhase.Open || !ShowsStills ? ItemRefusal.CannotStep
+        : !CanSeek ? ItemRefusal.CannotSeek
+        : ItemRefusal.None;
 }

@@ -268,7 +268,7 @@ the last picture.
 ## Decision 6: each request has one landing, which the item runtime decides
 
 **Date:** 2026-12-23
-**Status:** Accepted. Implemented (2026-12-23). `Busy` comes with the step (decision 9).
+**Status:** Accepted. Implemented (2026-12-23).
 
 ### Context
 
@@ -481,7 +481,7 @@ As implemented:
 ## Decision 9: a step is a still seek from the frame shown
 
 **Date:** 2026-12-23
-**Status:** Accepted. Implemented (2026-12-23) in the item runtime.
+**Status:** Accepted. Implemented (2026-12-23) up to the controller. No public member reaches it yet.
 
 ### Decision
 
@@ -519,6 +519,16 @@ As implemented:
 - **A refusal comes before `Busy`.**
 - **A forward step goes on in the still run only when a run from the frame shown would end where that one
   does.** A seek past the clip's end can show a frame from inside the clip, over a run with no end.
+- **A step that is refused is answered, and its command completes.** The controller can then tell it from a
+  step whose seek failed, which leaves the source refusing reads and so fails the player, as a seek's
+  failure does.
+- **At `Ended` the controller settles a forward step, and a step the item cannot take, by itself.** It asks
+  what keeps the item from being stepped before it leaves `Ended`, so a step that is refused leaves the
+  player there. While paused the session decides, because a skip may be replacing the item.
+- **A step the controller sends just before it learns that the queue has ended** is answered `Superseded`,
+  as a seek is.
+- **`SeekingState` does not change for a step.** A newer seek cancels a step that is still being carried
+  out, as it cancels a seek.
 
 ### Consequences
 

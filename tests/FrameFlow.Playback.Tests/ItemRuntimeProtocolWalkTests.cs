@@ -828,12 +828,11 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
             accepted &= turnedAway is null;
             if (turnedAway is { } answer)
             {
-                var result = answer == StillFrameLanding.Busy ? ItemCommandResult.Ok : ItemCommandResult.Refused(answer.Refusal);
                 Ensure(
                     after == before
                         && step.Awaited is null
                         && step.Actions.SequenceEqual(
-                            [new Action.CompleteCommand(stepping.Command, result), new Action.LandStillFrame(stepping.Command, answer)]
+                            [new Action.CompleteCommand(stepping.Command, ItemCommandResult.Ok), new Action.LandStillFrame(stepping.Command, answer)]
                         ),
                     "A step that cannot be done, or that finds a frame still to land, is told so and changes nothing"
                 );

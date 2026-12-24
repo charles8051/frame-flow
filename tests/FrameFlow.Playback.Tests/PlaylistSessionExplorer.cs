@@ -23,6 +23,7 @@ internal enum ExplorerCommand
     Play,
     Pause,
     Seek,
+    Step,
 }
 
 /// <summary>
@@ -66,6 +67,7 @@ internal enum ExplorerFailures
     Pause = 8,
     Seek = 16,
     Rewind = 32,
+    Step = 64,
 }
 
 /// <summary>
@@ -338,6 +340,7 @@ internal sealed class PlaylistSessionExplorer
                 ExplorerCommand.WarmUp => new PlaylistSessionInput.WarmUp(id),
                 ExplorerCommand.Play => new PlaylistSessionInput.Play(id),
                 ExplorerCommand.Pause => new PlaylistSessionInput.Pause(id),
+                ExplorerCommand.Step => new PlaylistSessionInput.StepFrame(id, StepDirection.Forward),
                 _ => new PlaylistSessionInput.Seek(id, SeekPosition),
             };
             yield return (
@@ -519,9 +522,12 @@ internal sealed class PlaylistSessionExplorer
             PlaylistSessionAction.PlayItem => ("play", ExplorerFailures.Play, model.Played()),
             PlaylistSessionAction.PauseItem => ("pause", ExplorerFailures.Pause, model.PausedNow()),
             PlaylistSessionAction.SeekItem => ("seek", ExplorerFailures.Seek, model.Sought()),
+            PlaylistSessionAction.StepItem => ("step", ExplorerFailures.Step, model.CanStep ? model.Stepped() : model),
             _ => ("rewind", ExplorerFailures.Rewind, model.Repositioned()),
         };
-        var repositions = action is PlaylistSessionAction.SeekItem or PlaylistSessionAction.RewindItem;
+        var repositions =
+            action is PlaylistSessionAction.SeekItem or PlaylistSessionAction.RewindItem
+            || (action is PlaylistSessionAction.StepItem && model.CanStep);
 
         // Only a play, or a seek or rewind of an item that is playing, starts a run that presents.
         // A seek or rewind before an item's first play once launched one while the controller
@@ -548,6 +554,8 @@ internal sealed class PlaylistSessionExplorer
             var showing = model.PausedBeforeItsFirstFrame();
             yield return ($"{name} succeeds before the first frame", With(world, runtime, showing), Ok(showing.Run));
         }
+        if (action is PlaylistSessionAction.StepItem && model.CanStepOn)
+            yield return ($"{name} goes on in the still run", With(world, runtime, model.SteppedOn()), Ok(model.Run));
         if (_scenario.Failures.HasFlag(flag))
             yield return ($"{name} fails", cutShort, Failed(model.Run));
         if (cancellable)
@@ -679,7 +687,10 @@ internal sealed class PlaylistSessionExplorer
                 && before.Run == PlaylistRunState.Ended
                 && after.Run != PlaylistRunState.Ended
             );
-        if (endReported && awaited is PlaylistSessionAction.PlayItem or PlaylistSessionAction.SeekItem)
+        if (
+            endReported
+            && awaited is PlaylistSessionAction.PlayItem or PlaylistSessionAction.SeekItem or PlaylistSessionAction.StepItem
+        )
         {
             Violate(
                 ExplorerInvariants.PlaysOrSeeksAfterTheEnd,
@@ -937,6 +948,7 @@ internal sealed class PlaylistSessionExplorer
             PlaylistSessionAction.PlayItem a => a.Command,
             PlaylistSessionAction.PauseItem a => a.Command,
             PlaylistSessionAction.SeekItem a => a.Command,
+            PlaylistSessionAction.StepItem a => a.Command,
             PlaylistSessionAction.RewindItem a => a.Command,
             _ => null,
         };

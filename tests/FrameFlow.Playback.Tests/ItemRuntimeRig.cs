@@ -1075,7 +1075,12 @@ internal sealed class FakeItemMedia : IItemMedia
         if (hold is not null)
             await hold.ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
+        if (FailSeek is { } ex)
+            throw ex;
     }
+
+    /// <summary>Set, a demuxer seek throws it.</summary>
+    public Exception? FailSeek { get; set; }
 
     public void ResetForSeek() => Native("ResetForSeek");
 

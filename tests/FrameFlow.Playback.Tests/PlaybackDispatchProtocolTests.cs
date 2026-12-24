@@ -2,6 +2,7 @@ using Microsoft.Extensions.Time.Testing;
 using System.Collections.Concurrent;
 using FrameFlow.Media;
 using FrameFlow.Playback;
+using FrameFlow.Playback.Core;
 using FrameFlow.Playback.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
@@ -1395,6 +1396,41 @@ public sealed class PlaybackDispatchProtocolTests
     }
 
     [Fact]
+    public async Task AStepReachesTheSession_AfterTheSeekBeforeIt_AndBeforeThePlayAfterIt()
+    {
+        var (controller, session) = NewController();
+        await using var _ = controller;
+        await controller.LoadAsync(new FakeSource());
+
+        // Each is sent without waiting for the one before.
+        var seek = controller.SeekAsync(TimeSpan.FromSeconds(3));
+        var step = controller.StepAsync(StepDirection.Forward);
+        var play = controller.PlayAsync();
+        await Task.WhenAll(seek, step, play).WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Equal(["seek 3", "step Forward", "play"], session.Calls);
+    }
+
+    [Fact]
+    public async Task AStepTheSessionThrowsOnAtOnce_FailsItsCall_AndThePlayer_AndTheDispatchLoopGoesOn()
+    {
+        var thrown = new InvalidOperationException("Refused before any await.");
+        var session = new FakeSession { StepThrows = thrown };
+        var (controller, _, _) = NewControllerWithFactory(session);
+        await using var _d = controller;
+        var raised = new TaskCompletionSource<PlaybackError>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var errors = controller.ErrorOccurred.Subscribe(new Relay<PlaybackError>(e => raised.TrySetResult(e)));
+        await controller.LoadAsync(new FakeSource());
+
+        var step = await controller.StepAsync(StepDirection.Backward).WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Same(thrown, step.Error?.Inner);
+        Assert.Same(thrown, (await raised.Task.WaitAsync(TimeSpan.FromSeconds(30))).Inner);
+        Assert.True((await controller.SetRepeatModeAsync(RepeatMode.One).WaitAsync(TimeSpan.FromSeconds(30))).IsSuccess);
+        Assert.Equal(PlaybackState.Error, controller.State);
+    }
+
+    [Fact]
     public async Task ASeekTheSessionThrowsOnAtOnce_FailsThePlayer_AndTheDispatchLoopGoesOn()
     {
         var thrown = new InvalidOperationException("Refused before any await.");
@@ -1516,7 +1552,7 @@ public sealed class PlaybackDispatchProtocolTests
 
         private readonly ConcurrentQueue<string> _calls = new();
 
-        /// <summary>The plays, pauses and seeks, in the order they came.</summary>
+        /// <summary>The plays, pauses, seeks and steps, in the order they came.</summary>
         public string[] Calls => [.. _calls];
 
         /// <summary>The run the session reports. A test advances it to stand for a seek.</summary>
@@ -1626,6 +1662,22 @@ public sealed class PlaybackDispatchProtocolTests
 
         public ValueTask SeekToFrameAsync(TimeSpan position, long request, CancellationToken cancellationToken) =>
             SeekAsync(position, cancellationToken);
+
+        /// <summary>When set, <see cref="StepAsync"/> throws it before it returns a task.</summary>
+        public Exception? StepThrows;
+
+        public ValueTask StepAsync(StepDirection direction, long request, CancellationToken cancellationToken)
+        {
+            _calls.Enqueue($"step {direction}");
+            _callbacks.OnStillFrameLanded(
+                request,
+                StepThrows is { } failure ? StillFrameLanding.Failed(failure) : StillFrameLanding.Superseded,
+                TimelineId.None
+            );
+            if (StepThrows is { } ex)
+                throw ex;
+            return ValueTask.CompletedTask;
+        }
 
         public ValueTask SeekAsync(
             TimeSpan position,

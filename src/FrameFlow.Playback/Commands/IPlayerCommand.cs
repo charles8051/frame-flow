@@ -45,6 +45,18 @@ internal sealed record SeekCommand(TimeSpan Position, long? FrameRequest = null)
 }
 
 /// <summary>
+/// Requests one frame forward or back of a paused player.
+/// </summary>
+/// <param name="Direction">Which way.</param>
+/// <param name="FrameRequest">The number of the request for the frame.</param>
+internal sealed record StepCommand(StepDirection Direction, long FrameRequest) : IPlayerCommand
+{
+    public TaskCompletionSource<Result> Completion { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public CancellationToken CancellationToken { get; init; }
+}
+
+/// <summary>
 /// Requests loading a media source into the playback pipeline.
 /// </summary>
 internal sealed record LoadCommand(IMediaSource Source) : IPlayerCommand

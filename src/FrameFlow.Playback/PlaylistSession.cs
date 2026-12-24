@@ -101,12 +101,9 @@ internal sealed class PlaylistSession : IPlaybackSession
     // Returned by the coordinator when this session attaches its skip and jump handlers.
     private object? _sessionToken;
 
-    // The requests for a seek's frame not yet answered, by the caller's number, and whether an item
-    // runtime was given each. [[frame-step-adr/D6]]
+    // The requests for a seek's or a step's frame not yet answered, by the caller's number, and whether an
+    // item runtime was given each. [[frame-step-adr/D6]]
     private readonly ConcurrentDictionary<long, bool> _frameRequests = new();
-
-    // The last request an item runtime was given. The reader's only.
-    private long? _lastFrameRequest;
 
     // Inputs posted and not yet handled.
     private int _inFlight;
@@ -179,6 +176,9 @@ internal sealed class PlaylistSession : IPlaybackSession
     // reported the end-of-stream, and nothing replaces it while this session is Ended.
     public bool CanSeekFromEnded => Volatile.Read(ref _published) is not null;
 
+    /// <inheritdoc />
+    public ItemRefusal StepRefusal => Volatile.Read(ref _published)?.StepRefusal ?? ItemRefusal.CannotStep;
+
     // Read by the controller's loop-stall watchdog on every position tick. While a loop is under way
     // the answer is true whatever the queue now says, so removing the item mid-repeat does not hide a
     // rewind that hangs. Otherwise the queue decides (decision 6 of ADR-0075-looping-on-both-players.md).
@@ -227,18 +227,24 @@ internal sealed class PlaylistSession : IPlaybackSession
         RunCommandAsync(id => new PlaylistSessionInput.Seek(id, position), cancellationToken);
 
     /// <inheritdoc/>
-    public async ValueTask SeekToFrameAsync(TimeSpan position, long request, CancellationToken cancellationToken)
+    public ValueTask SeekToFrameAsync(TimeSpan position, long request, CancellationToken cancellationToken) =>
+        RunFrameCommandAsync(id => new PlaylistSessionInput.Seek(id, position), request, cancellationToken);
+
+    /// <inheritdoc/>
+    public ValueTask StepAsync(StepDirection direction, long request, CancellationToken cancellationToken) =>
+        RunFrameCommandAsync(id => new PlaylistSessionInput.StepFrame(id, direction), request, cancellationToken);
+
+    private async ValueTask RunFrameCommandAsync(
+        Func<int, PlaylistSessionInput> create,
+        long request,
+        CancellationToken cancellationToken
+    )
     {
         _frameRequests[request] = false;
         var untaken = StillFrameLanding.Superseded;
         try
         {
-            await RunCommandAsync(
-                    id => new PlaylistSessionInput.Seek(id, position),
-                    cancellationToken,
-                    frameRequest: request
-                )
-                .ConfigureAwait(false);
+            await RunCommandAsync(create, cancellationToken, frameRequest: request).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not (OperationCanceledException or ObjectDisposedException))
         {
@@ -248,7 +254,7 @@ internal sealed class PlaylistSession : IPlaybackSession
         finally
         {
             // A runtime that was given the request answers it, perhaps later than this. No runtime was
-            // given one that was cancelled while it waited, or that found nothing to seek.
+            // given one that was cancelled while it waited, or that found no item to act on.
             if (_frameRequests.TryGetValue(request, out var handedOn) && !handedOn)
                 OnFrameLanded(request, untaken, TimelineId.None);
         }
@@ -595,6 +601,7 @@ internal sealed class PlaylistSession : IPlaybackSession
             PlaylistSessionInput.Play p => p.Command,
             PlaylistSessionInput.Pause p => p.Command,
             PlaylistSessionInput.Seek s => s.Command,
+            PlaylistSessionInput.StepFrame s => s.Command,
             PlaylistSessionInput.Rewind r => r.Command,
             PlaylistSessionInput.PrepareRequested p => p.Command,
             _ => null,
@@ -640,8 +647,11 @@ internal sealed class PlaylistSession : IPlaybackSession
                 break;
 
             case PlaylistSessionAction.SupersedeFrameRequest:
-                if (_lastFrameRequest is { } waiting)
-                    OnFrameLanded(waiting, StillFrameLanding.Superseded, TimelineId.None);
+                foreach (var (waiting, handedOn) in _frameRequests)
+                {
+                    if (handedOn)
+                        OnFrameLanded(waiting, StillFrameLanding.Superseded, TimelineId.None);
+                }
                 break;
 
             case PlaylistSessionAction.ReportEndOfStream:
@@ -712,6 +722,7 @@ internal sealed class PlaylistSession : IPlaybackSession
             PlaylistSessionAction.PlayItem => "play",
             PlaylistSessionAction.PauseItem => "pause",
             PlaylistSessionAction.SeekItem => "seek",
+            PlaylistSessionAction.StepItem => "step",
             PlaylistSessionAction.RewindItem => "rewind",
             PlaylistSessionAction.PromotePrepared => "promote",
             PlaylistSessionAction.DisposeItem => "dispose",
@@ -754,6 +765,9 @@ internal sealed class PlaylistSession : IPlaybackSession
             case PlaylistSessionAction.SeekItem seek:
                 return await RunItemAsync(seek.Command, t => SeekItemAsync(seek, t)).ConfigureAwait(false);
 
+            case PlaylistSessionAction.StepItem step:
+                return await RunItemAsync(step.Command, t => StepItemAsync(step, t)).ConfigureAwait(false);
+
             case PlaylistSessionAction.RewindItem rewind:
                 return await RunItemAsync(rewind.Command, t => _runtime!.RewindToAsync(rewind.Position, rewind.End, t))
                     .ConfigureAwait(false);
@@ -788,17 +802,26 @@ internal sealed class PlaylistSession : IPlaybackSession
 
     private ValueTask SeekItemAsync(PlaylistSessionAction.SeekItem seek, CancellationToken cancellationToken)
     {
-        if (
-            seek.Command is not { } id
-            || !_commands.TryGetValue(id, out var command)
-            || command.FrameRequest is not { } request
-        )
+        if (seek.Command is not { } id || HandOnFrameRequest(id) is not { } request)
             return _runtime!.SeekAsync(seek.Position, cancellationToken);
-
-        // Marked first: the runtime may answer before the call returns.
-        _frameRequests[request] = true;
-        _lastFrameRequest = request;
         return _runtime!.SeekToFrameAsync(seek.Position, request, cancellationToken);
+    }
+
+    // A step always has a request. Its caller can have gone with it, and then nobody waits for the step.
+    private ValueTask StepItemAsync(PlaylistSessionAction.StepItem step, CancellationToken cancellationToken) =>
+        HandOnFrameRequest(step.Command) is { } request
+            ? _runtime!.StepAsync(step.Direction, request, cancellationToken)
+            : ValueTask.CompletedTask;
+
+    // The number of the command's request for a frame, if it has one, for the runtime to answer. It is
+    // marked before the call, since the runtime may answer before that returns.
+    private long? HandOnFrameRequest(int commandId)
+    {
+        if (!_commands.TryGetValue(commandId, out var command) || command.FrameRequest is not { } request)
+            return null;
+
+        _frameRequests[request] = true;
+        return request;
     }
 
     // Runs an operation on the runtime with the command's token, if any, linked to the disposal

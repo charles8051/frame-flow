@@ -37,6 +37,11 @@ internal enum StillRunModel
 ///   A runtime that has a still run is paused already.
 ///   </description></item>
 ///   <item><description>
+///   A step does nothing while the runtime plays, or while a frame has not landed. Otherwise it starts a
+///   still run, or asks one whose frame has landed for the next. One that finds no frame is modelled as
+///   one whose frame never lands: neither raises an end, and a play over either starts a new run.
+///   </description></item>
+///   <item><description>
 ///   An end-of-stream comes only from a launched run that has not been stopped, once per run.
 ///   </description></item>
 ///   <item><description>
@@ -114,6 +119,18 @@ internal sealed record PlaylistItemModel(
 
     /// <summary>A seek that succeeded: a new run, launched unless paused, and then a still one.</summary>
     public PlaylistItemModel Sought() => RunAdvanced().RelaunchedAfterASeek();
+
+    /// <summary>Whether a step does anything.</summary>
+    public bool CanStep => Paused && !CanLand && !Disposed;
+
+    /// <summary>Whether a step may go on in the still run that is there.</summary>
+    public bool CanStepOn => Still == StillRunModel.Shown && !Disposed;
+
+    /// <summary>A step that seeks: a new run, which is a still one.</summary>
+    public PlaylistItemModel Stepped() => RunAdvanced() with { Still = StillRunModel.Showing };
+
+    /// <summary>A forward step over a still run whose frame has landed: the same run, for one frame more.</summary>
+    public PlaylistItemModel SteppedOn() => this with { Still = StillRunModel.ShowingFurtherBack };
 
     /// <summary>A still run's frame has landed.</summary>
     public PlaylistItemModel Landed() => this with { Still = StillRunModel.Shown };

@@ -323,7 +323,7 @@ public sealed class ItemRuntimeProtocolStepTests
     [InlineData("prepared ahead")]
     [InlineData("faulted")]
     [InlineData("it cannot seek")]
-    public void AStepThatCannotBeDone_IsRefused_BeforeAnythingIsStopped(string why)
+    public void AStepThatCannotBeDone_IsAnsweredWithTheReason_BeforeAnythingIsStopped(string why)
     {
         var expected = why == "it cannot seek" ? ItemRefusal.CannotSeek : ItemRefusal.CannotStep;
         ItemRuntimeTranscript t;
@@ -362,7 +362,7 @@ public sealed class ItemRuntimeProtocolStepTests
         Assert.Null(t.Last.Awaited);
         Assert.Equal(
             [
-                new Action.CompleteCommand(step, ItemCommandResult.Refused(expected)),
+                new Action.CompleteCommand(step, ItemCommandResult.Ok),
                 new Action.LandStillFrame(step, StillFrameLanding.Refused(expected)),
             ],
             t.Actions

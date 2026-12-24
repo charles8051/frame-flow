@@ -359,7 +359,14 @@ internal sealed class PlaylistSessionRig : IAsyncDisposable
 
         if (script?.Hold is { } hold)
             await hold.WaitAsync(cancellationToken).ConfigureAwait(false);
-        item.Follow(m => op == ItemOp.Seek ? m.Sought() : m.Repositioned());
+        item.Follow(m =>
+            op switch
+            {
+                ItemOp.Seek => m.Sought(),
+                ItemOp.Step => m.CanStep ? m.Stepped() : m,
+                _ => m.Repositioned(),
+            }
+        );
     }
 
     private Script? TakeScript(FakeItem item, ItemOp op, string line)
@@ -493,6 +500,11 @@ internal sealed class PlaylistSessionRig : IAsyncDisposable
 
         public async ValueTask SeekToFrameAsync(TimeSpan position, long request, CancellationToken cancellationToken) =>
             await rig.RepositionAsync(this, ItemOp.Seek, $"SeekToFrame({position},{request})", cancellationToken);
+
+        public async ValueTask StepAsync(StepDirection direction, long request, CancellationToken cancellationToken) =>
+            await rig.RepositionAsync(this, ItemOp.Step, $"Step({direction},{request})", cancellationToken);
+
+        public ItemRefusal StepRefusal { get; set; }
 
         /// <summary>Answers a seek's request for its frame, or reports an ordinary paused seek's with null.</summary>
         public void Land(long? request, StillFrameLanding landing) =>
@@ -661,6 +673,7 @@ internal enum ItemOp
     Play,
     Pause,
     Seek,
+    Step,
     Rewind,
     Attach,
     Dispose,

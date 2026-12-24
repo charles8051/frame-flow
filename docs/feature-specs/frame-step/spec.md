@@ -7,7 +7,7 @@ type: feature-spec
 
 **Status:** Accepted. Phases 1 and 2 are built: a paused seek shows its frame, a pause before the first
 frame shows one, Play goes on from it, and a caller can wait for the frame, as the seek bar's drag does.
-Phase 3, the step, is built inside the item runtime, and no caller can reach it yet: see
+Phase 3, the step, is built up to the controller, and no public member reaches it yet: see
 [Phases](#phases). Living document, rewritten as the feature changes.
 
 **Date:** 2026-12-23.
@@ -186,8 +186,8 @@ if (step is { IsSuccess: true, Value.Outcome: FrameLandingOutcome.Shown })
    the runtime, a pause before the first frame, and Play from a still run (decisions 1 to 8).
    Built.
 2. **Waiting for it.** `SeekToFrameAsync`, and the seek bar's drag (decision 6). Built.
-3. **Stepping**, in both directions and from `Ended` (decision 9). Fix #680 first. The step inside the
-   item runtime is built.
+3. **Stepping**, in both directions and from `Ended` (decision 9). Fix #680 first. The step is
+   built up to the controller.
 
 Each phase is usable alone.
 

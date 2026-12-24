@@ -127,6 +127,7 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
     private ItemRuntimeState? _state;
     private bool _detached;
     private int _runNumber;
+    private int _stepRefusal = (int)ItemRefusal.CannotStep;
     private int _nextCommand;
 
     // The current run's number and the timeline it presents under (ADR-0084, decision 7).
@@ -298,6 +299,9 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
     /// or rewind has replaced the run in between.
     /// </remarks>
     public int RunNumber => Volatile.Read(ref _runNumber);
+
+    /// <inheritdoc/>
+    public ItemRefusal StepRefusal => (ItemRefusal)Volatile.Read(ref _stepRefusal);
 
     /// <summary>
     /// Completes once a dispose has let go of everything the runtime shares with the playlist: the
@@ -507,12 +511,11 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
     public ValueTask SeekToFrameAsync(TimeSpan position, long request, CancellationToken cancellationToken) =>
         Issue(new Call(ItemCommandKind.Seek, cancellationToken) { Position = position, Request = request });
 
-    /// <summary>
-    /// Shows the next frame of a paused item, or the one before, and answers <paramref name="request"/>
-    /// once on <see cref="SessionCallbacks.OnStillFrameLanded"/>, however the step ends. A forward step
-    /// from a frame a still run has shown asks that run for one more. Any other stops the run and seeks,
-    /// as a paused seek does. It completes without waiting for the frame.
-    /// </summary>
+    /// <inheritdoc/>
+    /// <remarks>
+    /// A forward step from a frame a still run has shown asks that run for one more. Any other stops the
+    /// run and seeks, as a paused seek does.
+    /// </remarks>
     // [[frame-step-adr/D9]]
     public ValueTask StepAsync(StepDirection direction, long request, CancellationToken cancellationToken) =>
         Issue(new Call(ItemCommandKind.Step, cancellationToken) { Direction = direction, Request = request });
@@ -664,6 +667,7 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
         _state = next;
         TimelineOf(next.Run);
         Volatile.Write(ref _runNumber, next.Run);
+        Volatile.Write(ref _stepRefusal, (int)next.StepRefusal);
         if (arrival is Called { Call: var stepped })
         {
             stepped.Stepped = true;
@@ -1039,10 +1043,6 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
                 $"'{_source?.DisplayName}' cannot start at {call.Position}: it is {Duration} long."
             ),
 #pragma warning restore CA2208
-            ItemRefusal.CannotStep => new InvalidOperationException(
-                "Only an item that is open and paused, with video to show, can be stepped."
-            ),
-            ItemRefusal.CannotSeek => new NotSupportedException($"'{_source?.DisplayName}' cannot be sought, so it cannot be stepped."),
             ItemRefusal.AlreadyOpen => new InvalidOperationException("The item runtime has opened already."),
             ItemRefusal.Detached => new InvalidOperationException(
                 "A runtime prepared ahead does not play or pause until it is attached."

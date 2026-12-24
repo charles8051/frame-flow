@@ -80,6 +80,7 @@ FrameFlow.Playback.FrameLanding.PresentationTime.init -> void
 FrameFlow.Playback.FrameLanding.Timeline.get -> FrameFlow.Graph.TimelineId
 FrameFlow.Playback.FrameLanding.Timeline.init -> void
 FrameFlow.Playback.FrameLandingOutcome
+FrameFlow.Playback.FrameLandingOutcome.Busy = 3 -> FrameFlow.Playback.FrameLandingOutcome
 FrameFlow.Playback.FrameLandingOutcome.NoFrame = 1 -> FrameFlow.Playback.FrameLandingOutcome
 FrameFlow.Playback.FrameLandingOutcome.Shown = 0 -> FrameFlow.Playback.FrameLandingOutcome
 FrameFlow.Playback.FrameLandingOutcome.Superseded = 2 -> FrameFlow.Playback.FrameLandingOutcome

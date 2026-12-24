@@ -487,24 +487,18 @@ internal static class ItemRuntimeProtocol
         }
 
         // Unlike the other commands, one that cannot be done leaves alone what it finds: it comes from a
-        // caller who can be told to wait. [[frame-step-adr/D9]]
+        // caller who can be told to wait. The landing says why. The command itself has not failed, as a
+        // seek that fails has, after which the item cannot play. [[frame-step-adr/D9]]
         private void OnStep(ItemRuntimeInput.Step input)
         {
-            var refusal =
-                State.Phase != ItemRuntimePhase.Open || !State.ShowsStills || PlaysOn(input.ClockPaused) ? ItemRefusal.CannotStep
-                : !State.CanSeek ? ItemRefusal.CannotSeek
-                : ItemRefusal.None;
-            if (refusal != ItemRefusal.None)
-            {
-                Complete(input.Command, ItemCommandResult.Refused(refusal));
-                AnswerUnopened(input, StillFrameLanding.Refused(refusal));
-                return;
-            }
-
-            if (AwaitsFrame)
+            var refusal = PlaysOn(input.ClockPaused) ? ItemRefusal.CannotStep : State.StepRefusal;
+            if (refusal != ItemRefusal.None || AwaitsFrame)
             {
                 Complete(input.Command, ItemCommandResult.Ok);
-                AnswerUnopened(input, StillFrameLanding.Busy);
+                AnswerUnopened(
+                    input,
+                    refusal != ItemRefusal.None ? StillFrameLanding.Refused(refusal) : StillFrameLanding.Busy
+                );
                 return;
             }
 

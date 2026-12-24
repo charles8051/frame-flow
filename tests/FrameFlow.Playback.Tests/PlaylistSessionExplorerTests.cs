@@ -144,6 +144,19 @@ public sealed class PlaylistSessionExplorerTests(ITestOutputHelper output)
         {
             CommandsCanBeCancelled = true,
         },
+        // Steps with the end of the item still on its way, or a skip or the end of the queue beside them,
+        // and a play after them.
+        new(
+            "Steps",
+            RepeatMode.Off,
+            ["a", "b"],
+            Load(ExplorerCommand.Play, ExplorerCommand.Pause, ExplorerCommand.Step, ExplorerCommand.Step, ExplorerCommand.Play),
+            [EndOfStream, EndOfStream, Skip]
+        )
+        {
+            CommandsCanBeCancelled = true,
+            Failures = ExplorerFailures.Step,
+        },
     ];
 
     public static TheoryData<string> ScenarioNames => new(Scenarios.Select(s => s.Name));

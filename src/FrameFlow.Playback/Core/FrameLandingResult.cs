@@ -19,10 +19,26 @@ internal static class FrameLandingResult
             StillFrameLandingKind.Shown => Result<FrameLanding>.Ok(
                 new FrameLanding(FrameLandingOutcome.Shown, landing.Time, timeline)
             ),
-            StillFrameLandingKind.None => Of(FrameLandingOutcome.NoFrame),
+            StillFrameLandingKind.None => NoFrame,
             StillFrameLandingKind.Superseded => Superseded,
+            StillFrameLandingKind.Busy => Of(FrameLandingOutcome.Busy),
+            StillFrameLandingKind.Refused => Refused(landing.Refusal),
             _ => Result<FrameLanding>.Fail(ErrorOf(landing.Error)),
         };
+
+    /// <summary>For a step that cannot be done, which so changed nothing.</summary>
+    // [[frame-step-adr/D9]]
+    public static Result<FrameLanding> Refused(ItemRefusal refusal) =>
+        Result<FrameLanding>.Fail(
+            refusal == ItemRefusal.CannotSeek
+                ? new PlaybackError(ErrorCategory.Source, "The source cannot be sought, so it cannot be stepped.")
+                : new PlaybackError(
+                    ErrorCategory.InvalidOperation,
+                    "Only a paused item with moving video, and a sink to show it, can be stepped."
+                )
+        );
+
+    public static Result<FrameLanding> NoFrame { get; } = Of(FrameLandingOutcome.NoFrame);
 
     private static Result<FrameLanding> Of(FrameLandingOutcome outcome) =>
         Result<FrameLanding>.Ok(new FrameLanding(outcome, TimeSpan.Zero, TimelineId.None));

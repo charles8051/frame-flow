@@ -33,6 +33,9 @@ internal abstract record PlaylistSessionInput
     /// <summary>Seek within the current item.</summary>
     public sealed record Seek(int Command, TimeSpan Position) : PlaylistSessionInput;
 
+    /// <summary>Show the current item's next frame, or the one before.</summary>
+    public sealed record StepFrame(int Command, StepDirection Direction) : PlaylistSessionInput;
+
     /// <summary>Rewind the current item to its start.</summary>
     public sealed record Rewind(int Command) : PlaylistSessionInput;
 
@@ -191,6 +194,9 @@ internal abstract record PlaylistSessionAction
     /// <summary>Seek the runtime.</summary>
     public sealed record SeekItem(TimeSpan Position, int? Command) : PlaylistSessionAction;
 
+    /// <summary>Step the runtime by one frame, for the command, which has a request for the frame.</summary>
+    public sealed record StepItem(StepDirection Direction, int Command) : PlaylistSessionAction;
+
     /// <summary>
     /// Rewind the runtime in place to <paramref name="Position"/>, the start of the item it now
     /// plays, to stop at <paramref name="End"/>, that item's end, when it has one.
@@ -238,7 +244,7 @@ internal abstract record PlaylistSessionAction
     ) : PlaylistSessionAction;
 
     /// <summary>
-    /// Answer the seek that waits for its frame, if there is one, that a newer command took its place.
+    /// Answer the seek or step that waits for its frame, if there is one, that a newer command took its place.
     /// Any other command reaches the item's runtime, which answers. A skip that ends the queue only
     /// pauses the item, and that pause may still show the frame.
     /// </summary>
