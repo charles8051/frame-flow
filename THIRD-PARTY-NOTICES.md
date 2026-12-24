@@ -213,6 +213,8 @@ NuGet dependency of `FrameFlow.Audio.OpenAL` via `Silk.NET.OpenAL.Soft.Native`
 ## ONNX Runtime, DirectML, OpenVINO, CUDA and cuDNN
 
 Referenced as NuGet packages under their vendors' terms; consult each package.
+`FrameFlow.Inference.Dml` also carries an unmodified `DirectML.dll` from
+`Microsoft.AI.DirectML`, under the Microsoft software license terms in that package.
 `FrameFlow.Inference.OpenVino` references `Intel.ML.OnnxRuntime.OpenVino`, which
 carries ONNX Runtime, OpenVINO and oneTBB; NuGet delivers it from upstream.
 CUDA and cuDNN redistributables are marked `CopyToPublishDirectory="Never"` and
