@@ -172,7 +172,10 @@ about 4 ms and 20 ms.
   the same device, with the source's software format and the bind flags a shader needs, and it carries the
   frame's colour tags, matrix, shape and rotation. Presenters, readback and operators take it as they take a
   decoded one, and the presenter does not see a new device.
-- **The surfaces are reused.** One that is pushed out takes the next frame. They are freed with the window.
+- **A surface is reused only once nobody holds it.** The window, the run and the sink each hold a reference. A
+  surface that is pushed out goes back to the pool at the last release, as any FFmpeg pool's does, so a frame on
+  screen is never written over. Until then the next frame takes another surface. The pool is freed once the
+  window is dropped and the last of its frames is released.
 - **Any other GPU frame is not kept,** and the window stays empty for that item.
 - **A copy that fails empties the window and ends its filling** for that run. The walk goes on.
 - **A lost device makes every request a miss.** The runtime asks the device before it answers from GPU frames,
