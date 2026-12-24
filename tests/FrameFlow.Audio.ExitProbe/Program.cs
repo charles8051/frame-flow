@@ -1,5 +1,5 @@
 // Copyright 2026 Charles Lee
-// SPDX-License-Identifier: PolyForm-Small-Business-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Activates an OpenAL sink on the real device and returns from Main, so a test can read how the
 // process ends (#633). The modes:

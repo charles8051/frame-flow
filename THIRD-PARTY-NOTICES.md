@@ -1,7 +1,8 @@
 # Third-party notices
 
-FrameFlow itself is licensed under the PolyForm Small Business License 1.0.0
-(`LICENSE.md`). That license does not extend to the third-party components
+FrameFlow itself is licensed under the GNU Affero General Public License, version 3
+only (`LICENSE.md`), with an additional permission (`LICENSE-EXCEPTION.md`). That
+license does not extend to the third-party components
 below, which keep their own terms.
 
 This file is informational. Each component's own license text is authoritative,
@@ -214,7 +215,8 @@ NuGet dependency of `FrameFlow.Audio.OpenAL` via `Silk.NET.OpenAL.Soft.Native`
 
 Referenced as NuGet packages under their vendors' terms; consult each package.
 `FrameFlow.Inference.Dml` also carries an unmodified `DirectML.dll` from
-`Microsoft.AI.DirectML`, under the Microsoft software license terms in that package.
+`Microsoft.AI.DirectML`, under the Microsoft software license terms in that package. The FrameFlow package
+ships those terms as `LICENSE-DirectML.txt`.
 `FrameFlow.Inference.OpenVino` references `Intel.ML.OnnxRuntime.OpenVino`, which
 carries ONNX Runtime, OpenVINO and oneTBB; NuGet delivers it from upstream.
 CUDA and cuDNN redistributables are marked `CopyToPublishDirectory="Never"` and
@@ -248,9 +250,8 @@ that documents SDL while omitting an entire shipped subsystem is not one.
 | `Velopack` | MIT | MotionClip updater. |
 | `Periphery`, `Periphery.Camera` | **AGPL-3.0-only**, with a linking exception | See below. |
 
-**`Periphery` needs its own note.** From version 6 it is licensed under the GNU
-AGPL, version 3 only, with a linking exception, by the same licensor as FrameFlow.
-It is a hard dependency of `FrameFlow.Camera` and `FrameFlow.MotionClip`. Its
-`LICENSE.md` and `LICENSE-EXCEPTION.md` ship inside its packages. The other `src/`
+**`Periphery` needs its own note.** From version 6 it has the same license, the same
+additional permission and the same licensor as FrameFlow. It is a hard dependency of
+`FrameFlow.Camera` and `FrameFlow.MotionClip`. The other `src/`
 packages have no such dependency.
 

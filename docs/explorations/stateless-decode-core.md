@@ -463,7 +463,7 @@ FFmpeg one.
 
 ### Licensing
 
-FrameFlow is PolyForm Small Business. GStreamer and FFmpeg are LGPL, and a C# port of either's codec
+FrameFlow is AGPL-3.0-only and also offered under a commercial license. GStreamer and FFmpeg are LGPL, and a C# port of either's codec
 logic would be a derivative of LGPL code. The specifications are free to read: ITU-T H.264 and H.265,
 the VP9 bitstream specification and the AV1 specification. Chromium's `media/gpu` and cros-codecs are
 BSD-3-Clause and can be ported with their notices kept. A core written from the specifications, with

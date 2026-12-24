@@ -13,6 +13,8 @@
     -->
     <NoWarn>$(NoWarn);NU1903;NU5118;NU5100</NoWarn>
     <PackageTags>whisper;speech-to-text;transcription;onnx;inference;audio;dotnet</PackageTags>
+    <!-- FrameFlow code, plus the whisper.cpp binaries this package carries. -->
+    <PackageLicenseExpression>AGPL-3.0-only AND MIT</PackageLicenseExpression>
   </PropertyGroup>
 
   <ItemGroup>

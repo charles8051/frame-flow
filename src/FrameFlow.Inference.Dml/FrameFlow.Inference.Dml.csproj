@@ -5,6 +5,9 @@
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <PackageTags>onnx;onnxruntime;inference;directml;gpu;directx;windows;machine-learning;dotnet</PackageTags>
+    <!-- DirectML.dll is under Microsoft's terms, which no license expression can name. -->
+    <PackageLicenseExpression></PackageLicenseExpression>
+    <PackageLicenseFile>LICENSE-PACKAGE.md</PackageLicenseFile>
   </PropertyGroup>
 
   <!--
@@ -110,6 +113,9 @@
           Pack="true"
           PackagePath="runtimes\win-x64\native\DirectML.dll"
           Visible="false" />
+    <None Include="LICENSE-PACKAGE.md" Pack="true" PackagePath="/" />
+    <None Include="$(PkgMicrosoft_AI_DirectML)\LICENSE.txt" Link="LICENSE-DirectML.txt" Pack="true" PackagePath="LICENSE-DirectML.txt" Visible="false" />
+    <None Include="$(PkgMicrosoft_AI_DirectML)\ThirdPartyNotices.txt" Link="ThirdPartyNotices-DirectML.txt" Pack="true" PackagePath="ThirdPartyNotices-DirectML.txt" Visible="false" />
   </ItemGroup>
 
   <ItemGroup>

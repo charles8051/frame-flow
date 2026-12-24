@@ -6,6 +6,8 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <NoWarn>$(NoWarn);NU1903</NoWarn>
     <PackageTags>face-detection;blazeface;onnx;onnxruntime;inference;computer-vision;video;dotnet</PackageTags>
+    <!-- FrameFlow code, plus the MediaPipe code ported in SsdAnchorGenerator.cs. -->
+    <PackageLicenseExpression>AGPL-3.0-only AND Apache-2.0</PackageLicenseExpression>
   </PropertyGroup>
 
   <ItemGroup>
