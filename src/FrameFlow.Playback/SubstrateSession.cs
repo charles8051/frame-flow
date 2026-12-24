@@ -476,7 +476,8 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
     /// <summary>
     /// Starts the run behind the closed gates and waits for its first frame, so the hardware
     /// decoder's cold start is paid before the first play. Only video has one: an item without it
-    /// warms up at once.
+    /// warms up at once. It ends without the frame when the run ends first, or when the audio
+    /// held behind the gates keeps that frame from being read (#885).
     /// </summary>
     public ValueTask WarmUpAsync(CancellationToken cancellationToken = default) =>
         Issue(new Call(ItemCommandKind.WarmUp, cancellationToken));
@@ -1262,11 +1263,10 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
         var still = start.Still is { } selection
             ? new StillRun(
                 selection,
-                (outcome, onlyUntimed) => Post(new Input.StillWalkEnded(start.Run, outcome, onlyUntimed)),
-                () => Post(new Input.StillAudioBlocks(start.Run))
+                (outcome, onlyUntimed) => Post(new Input.StillWalkEnded(start.Run, outcome, onlyUntimed))
             )
             : null;
-        _media!.BeginRun(timeline, start.Graph, start.Floor, start.End, start.HoldForSettle, still);
+        _media!.BeginRun(timeline, start.Graph, start.Floor, start.End, start.HoldForSettle, still, () => Post(new Input.AudioBlocks(start.Run)));
         _logger.LogDebug(RunLaunchedMessage, start.Run, timeline);
 
         var scope = new RunScope(start.Run, new WorkScope { WorkEnded = name => OnWorkLetGo?.Invoke(name) });

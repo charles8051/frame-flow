@@ -115,14 +115,14 @@ public sealed class SubstrateSessionStillTests
         var answer = await rig.Media.StillFrameAsked(2).WaitAsync(Bound);
 
         // Queued ahead of the landing, so it has been stepped once that is out.
-        rig.Media.StillRuns[0].OnAudioBlocks();
+        rig.Media.BlockOnTheAudio(rig.Media.Runs - 1);
         answer(StillFrameLanding.Shown(At3));
         await rig.Landed().WaitAsync(Bound);
         Assert.Equal(0, rig.Log.Count("SetGates(StillWithoutAudio)"));
 
         await rig.Session.SeekAsync(At6).AsTask().WaitAsync(Bound);
         answer = await rig.Media.StillFrameAsked(3).WaitAsync(Bound);
-        rig.Media.StillRuns[2].OnAudioBlocks();
+        rig.Media.BlockOnTheAudio(rig.Media.Runs);
         answer(StillFrameLanding.Shown(At6));
         await rig.Landed(2).WaitAsync(Bound);
 

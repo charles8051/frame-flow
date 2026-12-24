@@ -43,9 +43,6 @@ internal sealed record ItemStillRun(TimeSpan Target, StillFrameBound Bound, Stil
     // [[frame-step-adr/D5]] [[frame-step-adr/D9]]
     public bool Stepped { get; init; }
 
-    /// <summary>The audio held has kept a frame from being decoded in the current walk's run.</summary>
-    public bool AudioBlocks { get; init; }
-
     /// <summary>
     /// The current walk's run releases its audio, so nothing can play on from it with sound.
     /// </summary>

@@ -184,7 +184,10 @@ internal enum ItemCommandStage
     /// <summary>A resume: the audio sink is resuming, or activating if it was left inactive.</summary>
     ResumingAudio,
 
-    /// <summary>A warm-up: waiting for the first frame, or for the run's pump or graph to end.</summary>
+    /// <summary>
+    /// A warm-up: waiting for the first frame, or for the held audio to block it, or for the run's pump or
+    /// graph to end.
+    /// </summary>
     WaitingForFirstFrame,
 
     /// <summary>A reposition: the audio sink is pausing before the run is stopped.</summary>
@@ -396,6 +399,13 @@ internal sealed record ItemRuntimeState
 
     /// <summary>Whether the video decoder has decoded its first frame. It does so once in its life.</summary>
     public bool FirstFrameSeen { get; init; }
+
+    /// <summary>
+    /// Whether the current run's held audio has kept its next frame from being decoded
+    /// (<see cref="HeldAudioBlock"/>), and the gates have not opened since. No more video is read while it is
+    /// held.
+    /// </summary>
+    public bool AudioBlocks { get; init; }
 
     /// <summary>Whether a run has built a graph that a rewind can run again.</summary>
     public bool GraphBuilt { get; init; }

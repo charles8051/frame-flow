@@ -77,6 +77,11 @@ namespace FrameFlow.Playback.Core;
 /// for, the gate releases the audio for the rest of the run, and none of it reaches the sink.
 /// </para>
 /// <para>
+/// <b>A warm-up</b> starts the run behind shut gates and waits for its first frame. The audio held there
+/// can keep that frame from being read as well, since a decoder may need packets from after it. The
+/// warm-up then ends without the frame, and the first play goes on from the run, with all its audio.
+/// </para>
+/// <para>
 /// <b>A request for a frame.</b> Every paused seek of an open item asks for its frame, and so does any
 /// seek whose caller waits for it. Each gets one answer: shown, none, superseded or failed. A still run
 /// answers with its frame, and a run that plays with the first it presents. A pause before that frame
@@ -226,8 +231,8 @@ internal static class ItemRuntimeProtocol
                 case ItemRuntimeInput.StillFrameAnswered answered:
                     OnStillFrameAnswered(answered);
                     break;
-                case ItemRuntimeInput.StillAudioBlocks blocks:
-                    OnStillAudioBlocks(blocks.Run);
+                case ItemRuntimeInput.AudioBlocks blocks:
+                    OnAudioBlocks(blocks.Run);
                     break;
             }
         }
@@ -969,10 +974,12 @@ internal static class ItemRuntimeProtocol
         }
 
         // The warm-up is over once a frame is waiting at the gate, or the run's pump or graph has
-        // ended, a fault among them, so a run that will never decode one does not hold it.
+        // ended, a fault among them, so a run that will never decode one does not hold it. Nor does one
+        // that the held audio blocks: no more video is read until the first play opens the gates,
+        // and that play goes on from the run as it is (#885).
         private void WaitForFirstFrame()
         {
-            if (State.FirstFrameSeen || (State.Pending & (ItemWork.Pump | ItemWork.Graph)) == ItemWork.None)
+            if (State.FirstFrameSeen || State.AudioBlocks || (State.Pending & (ItemWork.Pump | ItemWork.Graph)) == ItemWork.None)
             {
                 Finish();
                 return;
@@ -1280,21 +1287,27 @@ internal static class ItemRuntimeProtocol
 
         // The one pump feeds both decoders, so audio held at its gate can fill its queue and keep the
         // video behind it from being read.
-        private void OnStillAudioBlocks(int run)
+        private void OnAudioBlocks(int run)
         {
-            // A run that was stopped, or replaced by one further back, says nothing about this one.
-            if (State.Still is not { } still || run != State.Run || (still.GoingBack && !State.IsStartingRun))
+            // A run that was stopped, or replaced by another, says nothing about this one.
+            if (run != State.Run || !(State.IsStartingRun || State.Status == ItemRunStatus.Running))
                 return;
 
-            State = State with { Still = still with { AudioBlocks = true } };
+            // Behind open gates the audio plays, and the wait ends by itself.
+            if (State.Gates == ItemGates.Open)
+                return;
+
+            State = State with { AudioBlocks = true };
             DropAudioThatBlocks();
+            if (State.Command is { Stage: ItemCommandStage.WaitingForFirstFrame })
+                Finish();
         }
 
         // Only a frame that is asked for is worth the audio: with none outstanding the audio is held,
         // for the play that resumes with it. [[frame-step-adr/D2]]
         private void DropAudioThatBlocks()
         {
-            if (State.Still is not { AudioBlocks: true, AudioDropped: false, Delivery: not null } still)
+            if (!State.AudioBlocks || State.Still is not { AudioDropped: false, Delivery: not null } still)
                 return;
 
             State = State with { Still = still with { AudioDropped = true } };
@@ -1332,7 +1345,6 @@ internal static class ItemRuntimeProtocol
                 {
                     Walk = still.Walk.Back(),
                     GoingBack = true,
-                    AudioBlocks = false,
                     AudioDropped = false,
                 },
             };
@@ -1701,6 +1713,7 @@ internal static class ItemRuntimeProtocol
             State = State with
             {
                 Status = State.Pending == ItemWork.None ? ItemRunStatus.Stopped : ItemRunStatus.Stopping,
+                AudioBlocks = false,
             };
         }
 
@@ -1712,7 +1725,12 @@ internal static class ItemRuntimeProtocol
             StillRunStart? still = State.Still is { } run
                 ? new(run.Bound, State.ItemStart > TimeSpan.Zero ? State.ItemStart : null, run.Walk.FromSourceStart)
                 : null;
-            State = State with { RunEnd = still is null ? ItemRunEnd.Raised : ItemRunEnd.Held, RunStart = State.Floor };
+            State = State with
+            {
+                RunEnd = still is null ? ItemRunEnd.Raised : ItemRunEnd.Held,
+                RunStart = State.Floor,
+                AudioBlocks = false,
+            };
             return new(State.Run, WorkOf(State), graph, State.Floor, EndOfRunFrom(State.Floor), holdForSettle, still);
         }
 
@@ -1787,7 +1805,7 @@ internal static class ItemRuntimeProtocol
         private void SetGates(ItemGates gates)
         {
             Emit(new ItemRuntimeAction.SetGates(gates));
-            State = State with { Gates = gates };
+            State = State with { Gates = gates, AudioBlocks = State.AudioBlocks && gates != ItemGates.Open };
         }
 
         private void Complete(int command, ItemCommandResult result) =>

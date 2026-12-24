@@ -96,6 +96,9 @@ target and never reach that. Sparse video, audio muxed far ahead, and a series o
 - **In doubt it answers early.** Each wait counts until its own thread says that it has ended, so a wait
   that is just ending can count beside one that has just begun. An early answer costs the resume. A missed
   one would leave the landing waiting for good.
+- **Every run says so, once.** *Amended 2026-12-23, for #885.* A warm-up decodes behind the same shut gates, so
+  the same audio can keep its first frame from being read. The warm-up ends on this answer without the frame,
+  and the first play goes on from its run, with all its audio.
 - **A walk further back has its audio again.** It is a new run, and the gate holds its audio from the
   first of it.
 - **A step lets its run's audio go at once.** *Amended 2026-12-23, with decision 9.* Play repositions after

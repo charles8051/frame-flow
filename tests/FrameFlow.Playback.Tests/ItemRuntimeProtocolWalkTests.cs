@@ -182,7 +182,8 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
         );
         Assert.Contains(walk, n => n.State.Still is { Walk.FromSourceStart: true }); // the last walk back
         Assert.Contains(walk, n => n.State.Still is { EndedBeforeStart: not null });
-        Assert.Contains(walk, n => n.State.Still is { AudioBlocks: true, AudioDropped: false }); // after the landing, or before the gates
+        Assert.Contains(walk, n => n.State is { AudioBlocks: true, Still.AudioDropped: false }); // after the landing, or before the gates
+        Assert.Contains(walk, n => n.State is { AudioBlocks: true, Still: null, Played: false, FirstFrameSeen: false, Command: null }); // a warm-up ended on it
         Assert.Contains(walk, n => n.State.Still is { AudioDropped: true, Delivery: null }); // rests on its frame without its audio
         Assert.Contains(walk, n => n.State is { Still.Delivery: null, OpenRequest: null, Status: ItemRunStatus.Running }); // resting on its frame
         Assert.Contains(walk, n => n.State.Still is not null && !n.State.Played);
@@ -544,7 +545,7 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
                 HoldsEnd = model.HoldsEnd && model.Live is not null,
                 ForAPause = model.ForAPause && state.Still is not null,
                 RunStart = start,
-                AudioBlocks = model.AudioBlocks && model.StartedStill && (model.Working != ItemWork.None || model.Live is not null),
+                AudioBlocks = model.AudioBlocks && (model.StartedStill || !model.Played) && (model.Working != ItemWork.None || model.Live is not null),
                 WalkEnded = model.WalkEnded && model.StillRun && (model.Working != ItemWork.None || model.Live is not null),
                 Delivery = DeliveryOf(model.Delivery),
                 Request = RequestOf(model.Request),
@@ -675,10 +676,12 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
             yield return new Feed(new Input.StillWalkEnded(model.WorkRun, StillFrameOutcome.BeganTooLate, OnlyUntimed: false));
         }
 
-        // The pump may wait on the audio at any time while it runs, a stopped run's included, and so
-        // may that of a run a play has gone on over.
-        if (model is { StartedStill: true, AudioBlocks: false } && shape.HasAudio && (model.Working & ItemWork.Pump) != 0)
-            yield return new Feed(new Input.StillAudioBlocks(model.WorkRun));
+        // The audio may block the video at any time while the pump runs, in a stopped run too, and so may
+        // that of a run a play has gone on over. For any other run it matters to a warm-up alone, and only
+        // that is walked.
+        var mayEndAWarmUp = model is { FirstFrame: false, Outstanding.Kind: ItemCommandKind.WarmUp };
+        if (!model.AudioBlocks && (model.StartedStill || mayEndAWarmUp) && shape.HasAudio && (model.Working & ItemWork.Pump) != 0)
+            yield return new Feed(new Input.AudioBlocks(model.WorkRun));
 
         if ((model.Delivery ?? model.FirstPresent) is { } delivery)
         {
@@ -748,7 +751,7 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
             new Input.StillFrameAnswered(state.LastDelivery - 1, StillFrameLanding.Failed(Boom)),
             new Input.StillWalkEnded(state.Run - 1, StillFrameOutcome.None, OnlyUntimed: false),
             new Input.StillWalkEnded(state.Run - 1, StillFrameOutcome.BeganTooLate, OnlyUntimed: false),
-            new Input.StillAudioBlocks(state.Run - 1),
+            new Input.AudioBlocks(state.Run - 1),
         ];
         foreach (var input in late)
         {
@@ -918,7 +921,7 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
                 if (m.Shown)
                     m = m with { Frame = answered.Landing.Time };
                 break;
-            case Input.StillAudioBlocks:
+            case Input.AudioBlocks:
                 m = m with { AudioBlocks = true };
                 break;
             case Input.Attach:
@@ -1577,7 +1580,7 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
         Ensure(after.Command is not { Stage: ItemCommandStage.Stopping } || after.Status == ItemRunStatus.Stopping, "A command waits for a stop only while one is under way");
         Ensure(
             after.Command is not { Stage: ItemCommandStage.WaitingForFirstFrame }
-                || (after.Status == ItemRunStatus.Running && !m.FirstFrame && (m.Working & (ItemWork.Pump | ItemWork.Graph)) != 0),
+                || (after.Status == ItemRunStatus.Running && !m.FirstFrame && !m.AudioBlocks && (m.Working & (ItemWork.Pump | ItemWork.Graph)) != 0),
             "A warm-up waits only on a run that can still decode its first frame"
         );
         Ensure((after.Phase == ItemRuntimePhase.Opening) == (m.Awaiting is Action.Open), "Opening exactly while the open is under way");

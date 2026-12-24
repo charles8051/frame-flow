@@ -106,13 +106,18 @@ internal interface IItemMedia
     /// The frame a still run selects, or null for a run that plays. In a still run the pacer presents
     /// only what <see cref="RequestStillFrame"/> asks for.
     /// </param>
+    /// <param name="onAudioBlocks">
+    /// Called once at most, on the pump's thread or a decoder's, when the audio keeps the run's next video
+    /// frame from being decoded (<see cref="HeldAudioBlock"/>). Behind open gates that passes by itself.
+    /// </param>
     void BeginRun(
         TimelineId timeline,
         ItemGraphPolicy graph,
         TimeSpan floor,
         TimeSpan? end,
         bool holdForSettle,
-        StillRun? still
+        StillRun? still,
+        Action onAudioBlocks
     );
 
     /// <summary>

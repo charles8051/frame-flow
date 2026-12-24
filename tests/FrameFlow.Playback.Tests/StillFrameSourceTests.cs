@@ -177,8 +177,7 @@ public sealed class StillFrameSourceTests
             Arm(
                 new StillRun(
                     new StillRunStart(StillFrameBound.Covering(target), null, fromSourceStart),
-                    (outcome, onlyUntimed) => Nothing.Add((outcome, onlyUntimed)),
-                    static () => { }
+                    (outcome, onlyUntimed) => Nothing.Add((outcome, onlyUntimed))
                 )
             );
 

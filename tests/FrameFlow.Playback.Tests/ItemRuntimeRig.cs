@@ -620,6 +620,7 @@ internal sealed class FakeItemMedia : IItemMedia
     private TimeSpan _floor;
     private TaskCompletionSource? _seekHold;
     private readonly List<StillRun> _stillRuns = [];
+    private readonly List<Action> _audioBlocks = [];
     private readonly List<Action<StillFrameLanding>> _stillRequests = [];
     private readonly List<(int Count, TaskCompletionSource<Action<StillFrameLanding>> Asked)> _awaitedRequests = [];
     private readonly List<Action<StillFrameLanding>> _firstFrameRequests = [];
@@ -892,7 +893,8 @@ internal sealed class FakeItemMedia : IItemMedia
         TimeSpan floor,
         TimeSpan? end,
         bool holdForSettle,
-        StillRun? still
+        StillRun? still,
+        Action onAudioBlocks
     )
     {
         var wanted = still?.Start.Bound is { Kind: not StillFrameBoundKind.Covering } step ? $" {step.Kind} {step.Time.TotalSeconds:0.###}" : "";
@@ -908,10 +910,20 @@ internal sealed class FakeItemMedia : IItemMedia
             _runs++;
             _floor = floor;
             _timelines.Add(timeline);
+            _audioBlocks.Add(onAudioBlocks);
             _stillRun = still is not null;
             if (still is not null)
                 _stillRuns.Add(still);
         }
+    }
+
+    /// <summary>Has the <paramref name="run"/>-th run, counted from one, say that its audio blocks its video.</summary>
+    public void BlockOnTheAudio(int run)
+    {
+        Action waiting;
+        lock (_gate)
+            waiting = _audioBlocks[run - 1];
+        waiting();
     }
 
     /// <summary>The still runs started, in order. A test ends the walk of one through its callback.</summary>

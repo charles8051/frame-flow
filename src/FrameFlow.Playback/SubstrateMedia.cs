@@ -153,7 +153,7 @@ internal sealed class SubstrateMedia : IItemMedia
     private readonly RunFloor _videoFloor = new();
     private readonly RunFloor _audioFloor = new();
 
-    // Null in a run that has no use for it.
+    // The run's. Null for an item without both streams.
     private HeldAudio? _heldAudio;
 
     // Whether the video source has delivered a frame of the current run. Cleared before a run starts,
@@ -512,7 +512,8 @@ internal sealed class SubstrateMedia : IItemMedia
         TimeSpan floor,
         TimeSpan? end,
         bool holdForSettle,
-        StillRun? still
+        StillRun? still,
+        Action onAudioBlocks
     )
     {
         // A seek builds a fresh graph topology; the loop's rewind runs the one it has again,
@@ -565,11 +566,12 @@ internal sealed class SubstrateMedia : IItemMedia
 
         // Audio from before the floor is released as it is decoded, so it blocks nothing.
         // [[frame-step-adr/D2]]
-        _heldAudio = still is null ? null : new HeldAudio(_audioFloor.Pending is null, still.OnAudioBlocks);
-        if (_audioDecoder is { } audio)
-            audio.SendWaiting = _heldAudio is { } pump ? pump.PumpWaits : null;
-        if (_videoDecoder is { } video)
-            video.InputWaiting = _heldAudio is { } input ? input.VideoWaits : null;
+        if (_audioDecoder is { } audio && _videoDecoder is { } video)
+        {
+            _heldAudio = new HeldAudio(_audioFloor.Pending is null, onAudioBlocks);
+            audio.SendWaiting = _heldAudio.PumpWaits;
+            video.InputWaiting = _heldAudio.VideoWaits;
+        }
 
         // ADR-0057 Stage 2: reset the select-by-clock pacer's per-run drain state so a prior
         // run's "drained" signal can't satisfy this run's end of stream. Done for every run, so

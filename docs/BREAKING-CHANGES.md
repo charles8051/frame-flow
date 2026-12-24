@@ -57,6 +57,9 @@ public Task<Result<FrameLanding>> StepAsync(StepDirection direction, Cancellatio
 - **A pause of a paused player no longer cancels a seek under way.** The pause is refused with
   `ErrorCategory.InvalidOperation`, as before. It used to cancel the seek first, so the position could stay
   where it was.
+- **A load can complete before the first video frame is decoded.** It does when the frame needs packets that
+  lie behind more audio than the decoder queues, as with a frame every few seconds. Such a load used to
+  hang (#885).
 - **`FrameFlowSeekBar` keeps the thumb under the pointer during a drag.** Its refresh moved the thumb to the
   player's position while the pointer held it.
 

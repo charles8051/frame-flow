@@ -152,10 +152,10 @@ internal abstract record ItemRuntimeInput
     public sealed record StillWalkEnded(int Run, StillFrameOutcome Outcome, bool OnlyUntimed) : ItemRuntimeInput;
 
     /// <summary>
-    /// The audio still run <paramref name="Run"/> holds keeps its next frame from being decoded
-    /// (<see cref="HeldAudioBlock"/>).
+    /// Behind a shut audio gate, the audio of run <paramref name="Run"/> keeps its next frame from being
+    /// decoded (<see cref="HeldAudioBlock"/>). It comes once a run at most, whatever the gates are.
     /// </summary>
-    public sealed record StillAudioBlocks(int Run) : ItemRuntimeInput;
+    public sealed record AudioBlocks(int Run) : ItemRuntimeInput;
 
     /// <summary>The pacer's answer to the delivery numbered <paramref name="Number"/>.</summary>
     /// <param name="Number">The number asked with.</param>

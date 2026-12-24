@@ -286,6 +286,9 @@ does not generalize):
   `src/FrameFlow.Playback/SubstrateSession.cs:325-399`, already "start the graph
   with gates closed and await the first decoded frame" without activating audio —
   the preroll path reuses exactly this shape.)
+  *Amended 2026-12-23 (#885):* the warmup also ends, without a frame, when the audio held behind those
+  gates keeps the frame from being read. Where video frames are seconds apart, the packets the first frame
+  needs lie behind more audio than its queue holds.
 
 ### 4. Format/resolution changes are handled in the presenter, once, only when they change
 

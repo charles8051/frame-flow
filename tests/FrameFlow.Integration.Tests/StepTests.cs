@@ -270,6 +270,27 @@ public sealed class StepTests : IClassFixture<FfmpegBootstrapFixture>
         AssertPlaysOnFrom(frames[31], frames, video.Recorder.Items.Skip(shown));
     }
 
+    // ── A load, before any step ─────────────────────────────────────────────
+
+    // The decoder gives its first frame after packets that lie behind 5 s of audio, which the load holds.
+    [RequiresCorpusFileFact(SparseVideo, HowToGenerate)]
+    public async Task AFileWhoseHeldAudioKeepsItsFirstFrameBack_Loads_AndPlaysBothFromTheirStart()
+    {
+        var frames = await PausedSeekFrameTests.FramesOfAsync(SparseVideo);
+        var (video, audio) = (new TimelineRecordingVideoSink(), new TimelineRecordingAudioSink());
+        await using var player = await BuildAsync(SparseVideo, video, audio).WaitAsync(Bound);
+        Assert.Empty(video.Recorder.Items);
+        Assert.Empty(audio.Recorder.Items);
+
+        Assert.True((await player.PlayAsync().WaitAsync(Bound)).IsSuccess);
+        await audio.Recorder.WhenDelivered(static _ => true).WaitAsync(Bound);
+        await video.Recorder.WhenDelivered(static _ => true).WaitAsync(Bound);
+
+        Assert.InRange(audio.Recorder.Items[0].Pts, TimeSpan.Zero, TimeSpan.FromMilliseconds(1));
+        Assert.Equal(frames[0], video.Recorder.Items[0].Pts);
+        Assert.Equal(audio.Recorder.Items[0].Timeline, video.Recorder.Items[0].Timeline);
+    }
+
     // ── What cannot be stepped ──────────────────────────────────────────────
 
     [RequiresCorpusFilesTheory(HowToGenerate, CoverImage, AudioOnly)]

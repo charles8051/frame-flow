@@ -15,14 +15,9 @@ namespace FrameFlow.Playback;
 /// whether it decoded frames and none of them had a time. The source has not ended yet, so this comes
 /// before the pacer's answer that its input is complete. Not called for a walk that was stopped.
 /// </param>
-/// <param name="OnAudioBlocks">
-/// Called once at most, on the pump's thread or a decoder's, when the audio behind the shut gate keeps
-/// the next frame from being decoded (<see cref="HeldAudioBlock"/>).
-/// </param>
 internal sealed record StillRun(
     StillRunStart Start,
-    Action<StillFrameOutcome, bool> OnNothing,
-    Action OnAudioBlocks
+    Action<StillFrameOutcome, bool> OnNothing
 );
 
 /// <summary>

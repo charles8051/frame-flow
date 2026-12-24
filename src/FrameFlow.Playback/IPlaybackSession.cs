@@ -121,7 +121,9 @@ internal interface IPlaybackSession : IAsyncDisposable
     /// </summary>
     /// <remarks>
     /// Idempotent. Audio-only sources return immediately. Implementations that
-    /// do no warmup work may return synchronously.
+    /// do no warmup work may return synchronously. It returns without a frame
+    /// when none can come before the first play, as when the audio held behind
+    /// the gates keeps the next video packet from being read (#885).
     /// </remarks>
     ValueTask WarmUpAsync(CancellationToken cancellationToken = default);
 
