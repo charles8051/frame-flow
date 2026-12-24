@@ -49,8 +49,9 @@ every 2 s, and up to 1.3 s with one every 10 s. A held key repeats about every 3
    request it cannot prove is walked, as today.
 3. **Playing costs nothing.** No frame is kept, copied or counted while the player plays.
 4. **An application that never steps or drags pays nothing.** A plain paused `SeekAsync` keeps no frames.
-5. **Memory has a limit in bytes,** which the application can set and can set to zero. The limit holds
-   during a walk, not only after it.
+5. **What is kept has a limit in bytes of pixel data,** which the application can set and can set to zero.
+   It holds during a walk, not only after it. It does not count frames that are no longer kept but that the
+   run or the sink still holds (decision 7).
 6. **The memory goes back when it is no longer useful:** at Play, at a move to another source, at unload,
    on an error and at dispose.
 7. **The decoder's own surfaces are never kept.** A decoder with a small fixed pool behaves as it does
@@ -67,7 +68,9 @@ namespace FrameFlow.Player;
 
 public interface IPlayerBuilder
 {
-    // The most memory each player uses for the decoded frames it keeps while paused.
+    // The most pixel data each player keeps in decoded frames while paused, in bytes. It does not
+    // bound the player's memory: a few frames that were let go can still be on their way to the
+    // screen, and a GPU driver can use more for a surface than its pixels take.
     // Defaults to 256 MiB. Zero keeps none.
     IPlayerBuilder WithPausedFrameCache(long maxBytes);
 }
@@ -147,8 +150,8 @@ named. The copies went round 40 surfaces. H.264 at 1080p (240 frames), HEVC at 4
   backward step above, 17 ms, did both of those as well as a seek and a short decode.
 - **Stepping back through n frames** costs one walk for each windowful in place of one for each frame. The
   300 frames above take 4 walks and about 700 decodes at 1080p NV12.
-- **Memory** is the limit at most, for each player that is paused and has stepped or dragged. A few frames that
-  the run or the sink still holds can come on top (decision 7).
+- **Memory** is about the limit, for each player that is paused and has stepped or dragged. On top come a few
+  frames that the run or the sink still holds, and what a driver adds to each surface (decision 7).
 
 ## What it does for a drag
 
