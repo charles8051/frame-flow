@@ -24,6 +24,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The licence of the MediaPipe code ported in SsdAnchorGenerator.cs. -->
+    <None Include="$(MSBuildThisFileDirectory)../../licenses/LICENSE-Apache-2.0.txt" Pack="true" PackagePath="/" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Using Include="FrameFlow.Graph" />
   </ItemGroup>
   <ItemGroup>

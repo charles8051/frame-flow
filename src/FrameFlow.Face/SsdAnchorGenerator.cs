@@ -1,5 +1,8 @@
 // Copyright 2026 Charles Lee
 // SPDX-License-Identifier: PolyForm-Small-Business-1.0.0
+//
+// Ported to C# and modified from MediaPipe's ssd_anchors_calculator.cc,
+// Copyright 2019 The MediaPipe Authors, licensed under Apache-2.0. See THIRD-PARTY-NOTICES.md.
 
 namespace FrameFlow.Face;
 
