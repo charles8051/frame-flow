@@ -64,4 +64,17 @@ public sealed class FakeItemMediaTests
 
         Assert.False(decoded, "The graph decoded its first frame at once, though it started with that turned off.");
     }
+
+    [Fact]
+    public void WorkThatStartsAfterEverythingIsReleased_IsNotHeld()
+    {
+        // As a rig test's last run does when its graph reaches the pool after the rig's dispose has
+        // let everything go (#872): held, it would ignore its cancellation and the dispose never end.
+        var media = new FakeItemMedia(MediaShape.AudioAndVideo, new RigLog()) { IgnoresCancellation = ItemWork.Graph };
+        media.ReleaseAll();
+
+        _ = media.RunGraphAsync(CancellationToken.None);
+
+        Assert.False(media.Latest(ItemWork.Graph).Holding, "The graph is held, and nothing is left to release it.");
+    }
 }
