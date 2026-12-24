@@ -35,7 +35,8 @@
 //     no software H.264 encoder, only VideoToolbox.
 //   - FrameFlow.Whisper, on Windows and Linux x64: whisper.cpp's natives reach the
 //     app from Whisper.net.Runtime's build targets, where Whisper.net looks for them,
-//     and load. The package itself must carry none (#891).
+//     and load. On Linux they need libgomp (Debian's libgomp1). The package itself
+//     must carry none of them (#891).
 //
 // The script packs what the apps need itself, not the whole solution. It packs
 // FrameFlow.Native.Runtime with whichever RIDs scripts/fetch-ffmpeg.cs staged,
