@@ -66,8 +66,8 @@
     <PackageReference Include="Avalonia" Version="$(FrameFlowAvaloniaVersion)" />
     <PackageReference Include="Avalonia.Desktop" Version="$(FrameFlowAvaloniaVersion)" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="$(FrameFlowAvaloniaVersion)" />
-    <PackageReference Include="Periphery" Version="4.1.0-alpha.*" />
-    <PackageReference Include="Periphery.Camera" Version="4.1.0-alpha.*" />
+    <PackageReference Include="Periphery" Version="6.0.0-alpha.*" />
+    <PackageReference Include="Periphery.Camera" Version="6.0.0-alpha.*" />
     <!--
       Ships FFmpeg natives (avutil/avcodec/avformat/swscale/...) as runtime
       assets so an installed tool / published exe carries them. Without this, a

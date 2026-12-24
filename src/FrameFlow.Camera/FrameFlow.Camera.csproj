@@ -30,7 +30,7 @@
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="9.*" />
     <!-- Periphery.Camera via local-feed NuGet, matching how FrameFlow's
          other projects consume sibling workspace libraries. -->
-    <PackageReference Include="Periphery.Camera" Version="4.1.0-alpha.*" />
+    <PackageReference Include="Periphery.Camera" Version="6.0.0-alpha.*" />
   </ItemGroup>
 
   <ItemGroup>

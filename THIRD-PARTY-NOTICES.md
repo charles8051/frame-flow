@@ -246,13 +246,11 @@ that documents SDL while omitting an entire shipped subsystem is not one.
 | `Vortice.Direct3D11`, `.DXGI`, `.D3DCompiler` | MIT | Windows zero-copy presenter. |
 | `Stateless` | Apache-2.0 | Playback state machine. |
 | `Velopack` | MIT | MotionClip updater. |
-| `Periphery`, `Periphery.Camera` | **PolyForm Small Business 1.0.0** | See below. |
+| `Periphery`, `Periphery.Camera` | **AGPL-3.0-only**, with a linking exception | See below. |
 
-**`Periphery` deserves its own note.** It is licensed under the same PolyForm
-Small Business terms as FrameFlow itself, by the same licensor — and it is a
-hard dependency of `FrameFlow.Camera` and `FrameFlow.MotionClip`. A consumer of
-either package therefore takes on a *second* source-available dependency, with
-the same company-size restriction, rather than only FrameFlow's. That is worth
-knowing before adopting those two packages specifically; the other 20 `src/`
+**`Periphery` needs its own note.** From version 6 it is licensed under the GNU
+AGPL, version 3 only, with a linking exception, by the same licensor as FrameFlow.
+It is a hard dependency of `FrameFlow.Camera` and `FrameFlow.MotionClip`. Its
+`LICENSE.md` and `LICENSE-EXCEPTION.md` ship inside its packages. The other `src/`
 packages have no such dependency.
 
