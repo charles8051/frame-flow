@@ -187,6 +187,19 @@ LGPL-3 governs the combined work. It does not relicense these components — the
 remain Apache-2.0 in their own right, which is why the package declares
 `LGPL-3.0-or-later AND Apache-2.0` rather than the copyleft alone.
 
+## MediaPipe — Apache-2.0
+
+`SsdAnchorGenerator.cs` and `SsdAnchorOptions.cs` in `FrameFlow.Face` are ported from MediaPipe's
+`ssd_anchors_calculator.cc` and `ssd_anchors_calculator.proto`.
+
+- **Upstream project:** https://github.com/google-ai-edge/mediapipe
+- **License:** Apache-2.0 — full text in `LICENSE-Apache-2.0.txt`, shipped in the
+  `FrameFlow.Face` package.
+- **Attribution:** Copyright 2019 The MediaPipe Authors. The upstream repository
+  has no NOTICE file at its root.
+- **Modified.** Re-expressed as C#. Fixed anchors and multiscale anchor generation
+  are not ported.
+
 ## OpenAL Soft — LGPL-2.1-or-later
 
 Distributed as an unmodified pre-built shared library, pulled in as a transitive
@@ -200,6 +213,8 @@ NuGet dependency of `FrameFlow.Audio.OpenAL` via `Silk.NET.OpenAL.Soft.Native`
 ## ONNX Runtime, DirectML, OpenVINO, CUDA and cuDNN
 
 Referenced as NuGet packages under their vendors' terms; consult each package.
+`FrameFlow.Inference.Dml` also carries an unmodified `DirectML.dll` from
+`Microsoft.AI.DirectML`, under the Microsoft software license terms in that package.
 `FrameFlow.Inference.OpenVino` references `Intel.ML.OnnxRuntime.OpenVino`, which
 carries ONNX Runtime, OpenVINO and oneTBB; NuGet delivers it from upstream.
 CUDA and cuDNN redistributables are marked `CopyToPublishDirectory="Never"` and
