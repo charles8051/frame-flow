@@ -43,6 +43,9 @@
     would be packed here too: flattened into one folder where win-x64, win-x86 and
     win-arm64 overwrite each other, and without upstream's license. The dependency
     delivers them.
+
+    Inside a target, an item with no Include changes the metadata of the items that
+    already exist. The whisper app in scripts/package-smoke.cs checks the packed result.
   -->
   <Target Name="ExcludeWhisperRuntimeFromPackage" BeforeTargets="_GetPackageFiles">
     <ItemGroup>

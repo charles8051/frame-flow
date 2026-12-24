@@ -162,7 +162,8 @@ if (whisper)
 {
     using (var package = ZipFile.OpenRead(Path.Combine(packages, $"FrameFlow.Whisper.{version}.nupkg")))
     {
-        string[] carried = [.. package.Entries.Select(e => e.FullName).Where(n => n.StartsWith("content", StringComparison.OrdinalIgnoreCase))];
+        string[] carried = [.. package.Entries.Select(e => e.FullName).Where(n => !n.StartsWith("lib/", StringComparison.OrdinalIgnoreCase))
+            .Where(n => Path.GetExtension(n).ToLowerInvariant() is ".dll" or ".so" or ".dylib" or ".a" or ".metal")];
         if (carried.Length > 0)
         {
             Console.Error.WriteLine($"whisper: the package carries {carried.Length} of Whisper.net.Runtime's files, such as {carried[0]}");
