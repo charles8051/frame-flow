@@ -7,7 +7,7 @@ using Step = FrameFlow.Playback.SubstrateSession.Step;
 namespace FrameFlow.Playback.Tests;
 
 /// <summary>
-/// A paused seek on the rig: what the session does with the core's still run. The core's own rules
+/// A paused seek and a step on the rig: what the session does with the core's still run. The core's own rules
 /// are in <c>ItemRuntimeProtocolTests</c>. Here is that each reaches the media, with the token of
 /// its own that a walk back needs and the timeline its frame carries, and that the answers come back.
 /// </summary>
@@ -345,6 +345,111 @@ public sealed class SubstrateSessionStillTests
 
         Assert.Equal([1L, 2L], rig.LandedRequests);
         Assert.All(rig.Landings, l => Assert.Equal(StillFrameLanding.Superseded, l.Landing));
+    }
+
+    [Fact]
+    public async Task AStep_CountsFromTheLastFrameItsRunShowed_AndTakesTheClockToItsOwn()
+    {
+        // The graph is inside the sink with a frame while the step stops the run. That frame is on screen
+        // by the time the run has ended, and it is the one the step counts from.
+        await using var rig = ItemRuntimeRig.Create();
+        rig.Media.IgnoresCancellation = ItemWork.Graph;
+        await rig.PlayingAsync();
+        rig.Media.IgnoresCancellation = ItemWork.None;
+        await rig.Session.PauseAsync().AsTask().WaitAsync(Bound);
+        var clock = rig.Clock.Position;
+        var held = rig.Media.HeldThroughCancellation();
+        var step = rig.Session.StepAsync(StepDirection.Backward, request: 7, default).AsTask();
+        await held.WaitAsync(Bound);
+        rig.Media.ShownAt = At3;
+        rig.Media.Latest(ItemWork.Graph).Release();
+        await step.WaitAsync(Bound);
+
+        var answer = await rig.Media.StillFrameAsked().WaitAsync(Bound);
+        Assert.Equal(clock, rig.Clock.Position); // not before the frame lands
+        var shown = StillFrameLanding.Shown(At3 - TimeSpan.FromMilliseconds(40));
+        answer(shown);
+
+        Assert.Equal((shown, rig.Media.RunTimelines[^1]), await rig.Landed().WaitAsync(Bound));
+        Assert.Equal([7L], rig.LandedRequests);
+        Assert.Equal(shown.Time, rig.Clock.Position);
+        Assert.True(rig.Clock.IsPaused);
+        Assert.Contains(rig.Log.Of("BeginRun("), run => run.Contains("still Before 3 from", StringComparison.Ordinal));
+        Assert.Equal("SetGates(StillWithoutAudio)", rig.Log.Of("SetGates(")[^1]);
+        Assert.Equal(0, rig.Log.Count("Audio.Resume"));
+        Assert.Empty(rig.Log.Violations);
+    }
+
+    [Fact]
+    public async Task AForwardStepOverAStillRun_AsksThatRunForOneMore_OnItsTimeline()
+    {
+        await using var rig = await PausedAsync();
+        await rig.Session.SeekAsync(At3).AsTask().WaitAsync(Bound);
+        (await rig.Media.StillFrameAsked().WaitAsync(Bound))(StillFrameLanding.Shown(At3));
+        var (_, timeline) = await rig.Landed().WaitAsync(Bound);
+        var seeks = rig.Log.Count("Seek(");
+        var runs = rig.Media.Runs;
+
+        await rig.Session.StepAsync(StepDirection.Forward, request: 7, default).AsTask().WaitAsync(Bound);
+        (await rig.Media.StillFrameAsked(2).WaitAsync(Bound))(StillFrameLanding.Shown(At6));
+
+        Assert.Equal((StillFrameLanding.Shown(At6), timeline), await rig.Landed(2).WaitAsync(Bound));
+        Assert.Contains("RequestStillFrame(2, after 3)", rig.Log.Calls);
+        Assert.Equal(At6, rig.Clock.Position);
+        Assert.Equal((seeks, runs), (rig.Log.Count("Seek("), rig.Media.Runs));
+        Assert.Empty(rig.Log.Violations);
+    }
+
+    [Fact]
+    public async Task AStepWhoseFrameTheSinkThrowsOn_FailsWithItsError_AndLeavesTheClock()
+    {
+        await using var rig = await PausedAsync();
+        var clock = rig.Clock.Position;
+        await rig.Session.StepAsync(StepDirection.Forward, request: 7, default).AsTask().WaitAsync(Bound);
+        var thrown = StillFrameLanding.Failed(new InvalidOperationException("The sink failed."));
+        (await rig.Media.StillFrameAsked().WaitAsync(Bound))(thrown);
+
+        Assert.Equal(thrown, (await rig.Landed().WaitAsync(Bound)).Landing);
+        Assert.Equal(clock, rig.Clock.Position);
+        Assert.Empty(rig.Log.Violations);
+    }
+
+    [Fact]
+    public async Task AStepBeforeTheLastOneHasLanded_IsAnsweredAtOnce_AndSucceeds()
+    {
+        await using var rig = await PausedAsync();
+        await rig.Session.StepAsync(StepDirection.Forward, request: 1, default).AsTask().WaitAsync(Bound);
+        var answer = await rig.Media.StillFrameAsked().WaitAsync(Bound);
+
+        await rig.Session.StepAsync(StepDirection.Forward, request: 2, default).AsTask().WaitAsync(Bound);
+        Assert.Equal(StillFrameLanding.Busy, (await rig.Landed().WaitAsync(Bound)).Landing);
+        answer(StillFrameLanding.Shown(At3));
+        await rig.Landed(2).WaitAsync(Bound);
+
+        Assert.Equal([2L, 1L], rig.LandedRequests);
+        Assert.Empty(rig.Log.Violations);
+    }
+
+    [Fact]
+    public async Task AStepThatCannotBeDone_Throws_AndAnswersWithTheReason()
+    {
+        await using var rig = await ItemRuntimeRig.Create().PlayingAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => rig.Session.StepAsync(StepDirection.Forward, request: 1, default).AsTask().WaitAsync(Bound)
+        );
+
+        await using var unseekable = ItemRuntimeRig.Create();
+        unseekable.Media.CanSeek = false;
+        await unseekable.PlayingAsync();
+        await unseekable.Session.PauseAsync().AsTask().WaitAsync(Bound);
+        var calls = unseekable.Log.Calls.Length;
+        await Assert.ThrowsAsync<NotSupportedException>(
+            () => unseekable.Session.StepAsync(StepDirection.Backward, request: 2, default).AsTask().WaitAsync(Bound)
+        );
+
+        Assert.Equal(StillFrameLanding.Refused(ItemRefusal.CannotStep), Assert.Single(rig.Landings).Landing);
+        Assert.Equal(StillFrameLanding.Refused(ItemRefusal.CannotSeek), Assert.Single(unseekable.Landings).Landing);
+        Assert.Equal(calls, unseekable.Log.Calls.Length); // nothing was stopped
     }
 
     private static async Task<ItemRuntimeRig> PausedAsync(MediaShape? shape = null)

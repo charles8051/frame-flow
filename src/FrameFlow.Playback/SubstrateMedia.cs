@@ -220,7 +220,7 @@ internal sealed class SubstrateMedia : IItemMedia
     public bool CanSeek => _demux is DemuxSession { CanSeek: true };
 
     /// <inheritdoc/>
-    public bool HasShownFrame => _pacer?.HasShownFrame ?? false;
+    public TimeSpan? LastShownFrame => _pacer?.LastShownFrame;
 
     /// <inheritdoc/>
     public Task? FirstFrameDecoded => _videoDecoder?.FirstFrameDecoded;

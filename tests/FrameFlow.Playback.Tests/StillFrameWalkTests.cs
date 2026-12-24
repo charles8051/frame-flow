@@ -28,6 +28,18 @@ public sealed class StillFrameWalkTests
     }
 
     [Fact]
+    public void TheFirstWalkToAFrame_AimsAtItsBound_OrJustBelowForOneBefore()
+    {
+        var time = TimeSpan.FromSeconds(4);
+
+        Assert.Equal(StillFrameWalk.From(time), StillFrameWalk.Toward(StillFrameBound.Covering(time)));
+        Assert.Equal(StillFrameWalk.From(time), StillFrameWalk.Toward(StillFrameBound.After(time)));
+        // So a keyframe being left is not where it starts.
+        Assert.Equal(time - TimeSpan.FromTicks(1), StillFrameWalk.Toward(StillFrameBound.Before(time)).Aim);
+        Assert.True(StillFrameWalk.Toward(StillFrameBound.Before(TimeSpan.Zero)).FromSourceStart);
+    }
+
+    [Fact]
     public void FromAnyAim_TheWalksReachTheSourceStart_AndNeverPassIt()
     {
         Gen.Long[0, long.MaxValue].Sample(ticks =>

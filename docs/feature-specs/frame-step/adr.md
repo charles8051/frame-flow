@@ -90,6 +90,10 @@ target and never reach that. Sparse video, audio muxed far ahead, and a series o
   as it begins, so one that outlasts the trimming is reported by the send after it.
 - **A walk further back has its audio again.** It is a new run, and the gate holds its audio from the
   first of it.
+- **A step lets its run's audio go at once.** *Amended 2026-12-23, with decision 9.* Play repositions after
+  a step whatever became of the audio (decision 8). Held audio would also keep the graph from ending, and
+  the pacer learns that its input is complete only from that end, so a forward step from the last frame
+  would never be answered (decision 4).
 - **The pump blocks on video for the whole still run.** `DropNewestWhenQueueFull` is off from before the
   run starts until playback resumes. A pump that no audio paces would otherwise drop video packets.
 
@@ -192,8 +196,7 @@ pacer. Any one of them would refuse the frame wanted here.
 ## Decision 4: the pacer presents one frame per numbered request
 
 **Date:** 2026-12-23
-**Status:** Accepted. Implemented (2026-12-23) for a paused seek. A request for a forward step is
-understood by the choice, and nothing makes one yet.
+**Status:** Accepted. Implemented (2026-12-23).
 **Amends:** the draft [video pacer as a pure core](../../adr/video-pacer-as-a-pure-core.md),
 invariant 6, which has nothing presented while paused that the master has not reached.
 
@@ -235,7 +238,7 @@ both belong to the same run.
 ## Decision 5: a seek sets `Position` to its target, and a step to its frame
 
 **Date:** 2026-12-23
-**Status:** Accepted. Implemented (2026-12-23) for a seek. There is no step yet.
+**Status:** Accepted. Implemented (2026-12-23).
 
 ### Context
 
@@ -417,7 +420,7 @@ As implemented:
 ## Decision 8: Play resumes a still run when it is complete, and repositions otherwise
 
 **Date:** 2026-12-23
-**Status:** Accepted. Implemented (2026-12-23). The condition on steps comes with decision 9.
+**Status:** Accepted. Implemented (2026-12-23).
 **Amends:** decision 4, which has Play retire the number. A Play that resumes finds none to retire.
 
 ### Decision
@@ -447,6 +450,11 @@ As implemented:
 - **The frame shown counts as presented.** Its end goes into the pacer's end-of-content test as the frame
   is taken, so a last frame has its time on screen before the run ends. The pacer's lateness and its
   underrun timer count from it once the run plays.
+- **The condition on steps is the one on audio.** A step lets its run's audio go (decision 2), so the run
+  no longer has it.
+- **A step's run has to stop where a run from its frame would.** A step back into the clip from a frame
+  past its end leaves a run that reads to the end of the source. Play repositions then, on an item without
+  audio too.
 - **The held end follows the gates.** A run that reached its end while it was still raises it as soon as
   the resume has opened them. A resume that fails leaves it held for the next Play.
 - **The clocks need nothing.** The paused seek seated them on the target and left the audio sink
@@ -473,7 +481,7 @@ As implemented:
 ## Decision 9: a step is a still seek from the frame shown
 
 **Date:** 2026-12-23
-**Status:** Proposed
+**Status:** Accepted. Implemented (2026-12-23) in the item runtime.
 
 ### Decision
 
@@ -496,6 +504,21 @@ As implemented:
   over in both directions. A step that told them apart would need a frame's place in the stream, which a
   walk from a keyframe does not give.
 - **One frame per call.** A step sent before the last one has landed is answered `Busy`, and does nothing.
+
+As implemented:
+
+- **The frame shown is read once the run that showed it has ended** and the pacer is flushed. The sink can
+  still be taking a frame as the step arrives, and that frame is the one on screen afterwards.
+- **The clocks move only at the landing.** The step's reposition leaves them, so a step that is superseded,
+  fails or finds nothing has nothing to put back. If it ends before its run has started, the item counts
+  as stopped, and the next Play or step repositions.
+- **A step with no frame to count from also takes `Position` to the frame it shows** (requirement 4).
+- **"Not landed" covers every frame on its way,** also one that a pause asked for, and a command that has
+  not finished. A warm-up that waits for the first decoded frame is not one: a step takes its place, as a
+  seek does.
+- **A refusal comes before `Busy`.**
+- **A forward step goes on in the still run only when a run from the frame shown would end where that one
+  does.** A seek past the clip's end can show a frame from inside the clip, over a run with no end.
 
 ### Consequences
 

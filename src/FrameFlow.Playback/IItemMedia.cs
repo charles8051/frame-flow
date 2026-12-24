@@ -55,9 +55,10 @@ internal interface IItemMedia
     bool CanSeek { get; }
 
     /// <summary>
-    /// Whether the pacer has handed the sink a frame of the run begun last, or is handing it one.
+    /// The time of the last frame of the run begun last that the pacer has handed the sink, or is handing
+    /// it, or null when there is none. A still run has none until <see cref="PlayStillRun"/>.
     /// </summary>
-    bool HasShownFrame { get; }
+    TimeSpan? LastShownFrame { get; }
 
     /// <summary>
     /// Completes when the video decoder decodes its first frame, once in its life; null without a

@@ -597,10 +597,13 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
     private Action<StillFrameLanding>? _firstFrame;
     private bool _noFrames;
 
-    // The last frame a still run handed over: when its display ends, and how long that is. Kept apart
+    // The time of the frame _presentedEndPts is the end of. Guarded by _gate.
+    private TimeSpan? _presentedPts;
+
+    // The last frame a still run handed over: its time, and how long its display lasts. Kept apart
     // from _presentedEndPts until the run plays, because the clock of a still run stands wherever the
     // seek left it, which says nothing about how late the pacer is.
-    private (TimeSpan EndPts, TimeSpan Duration)? _stillShown;
+    private (TimeSpan Pts, TimeSpan Duration)? _stillShown;
 
     // Shared with every other pacer over the same sink, so an unchanged format is announced
     // once for the queue rather than once per item (#287).
@@ -784,16 +787,20 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
     }
 
     /// <summary>
-    /// Whether this run has handed the inner sink a frame, or is handing it one. It is set before the
-    /// call to the sink, so whoever sees the frame there reads true.
+    /// The time of the last frame this run has handed the inner sink, or is handing it, or null when there
+    /// is none. It is set before the call to the sink, so whoever sees the frame there reads its time.
     /// </summary>
-    // [[frame-step-adr/D7]]
-    internal bool HasShownFrame
+    /// <remarks>
+    /// A still run's frame counts from <see cref="PlayStillRun"/> on. Until then its request's answer says
+    /// whether the sink took it.
+    /// </remarks>
+    // [[frame-step-adr/D7]] [[frame-step-adr/D9]]
+    internal TimeSpan? LastShownFrame
     {
         get
         {
             lock (_gate)
-                return _presentedEndPts is not null || _stillShown is not null;
+                return _presentedPts;
         }
     }
 
@@ -1048,6 +1055,7 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
             _inputComplete = false;
             _lastFrameEndPts = TimeSpan.Zero;
             _presentedEndPts = null;
+            _presentedPts = null;
             if (_drained.Task.IsCompleted)
                 _drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         }
@@ -1147,9 +1155,10 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
                 return;
             _still = false;
             _stillRequest = null;
-            if (_stillShown is var (endPts, duration))
+            if (_stillShown is var (pts, duration))
             {
-                _presentedEndPts = endPts;
+                _presentedPts = pts;
+                _presentedEndPts = pts + duration;
                 _lastPresentedDuration = duration;
             }
             TriggerRecheckLocked();
@@ -1639,6 +1648,7 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
                         if (end > _lastFrameEndPts)
                             _lastFrameEndPts = end;
                         _presentedEndPts = end;
+                        _presentedPts = present.Pts;
                         _lastPresentedDuration = present.Duration;
                         firstFrame = _firstFrame;
                         _firstFrame = null;
@@ -1753,7 +1763,7 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
                 var end = frame.Pts + frame.Duration;
                 if (end > _lastFrameEndPts)
                     _lastFrameEndPts = end;
-                _stillShown = (end, frame.Duration);
+                _stillShown = (frame.Pts, frame.Duration);
             }
             answer = _stillRequest?.Answer;
             if (decision.Answers is not null)

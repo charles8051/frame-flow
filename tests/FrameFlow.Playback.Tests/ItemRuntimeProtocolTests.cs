@@ -176,7 +176,7 @@ public sealed class ItemRuntimeProtocolTests
             ],
             t.Since(mark).Where(a => a is not (Action.LandStillFrame or Action.RetireStillFrame))
         );
-        Assert.Equal(seek, Assert.Single(t.Landings).Seek);
+        Assert.Equal(seek, Assert.Single(t.Landings).Command);
     }
 
     [Fact]
@@ -738,7 +738,7 @@ public sealed class ItemRuntimeProtocolTests
         Assert.Equal(new Action.PauseAudio(), t.Last.Awaited);
 
         var mark = t.Mark();
-        t.Send(new Input.Performed(ItemActionOutcome.Ok) { Progress = new ItemRunProgress(At6, FrameShown: false) });
+        t.Send(new Input.Performed(ItemActionOutcome.Ok) { Progress = new ItemRunProgress(At6, ShownAt: null) });
         t.RunEnds();
         t.OkUntilIdle();
 
@@ -772,7 +772,7 @@ public sealed class ItemRuntimeProtocolTests
     {
         var t = PlayingFrom(At3, AudioMasters);
         var pause = t.Pause(clock: At3, frameShown: false);
-        t.Send(new Input.Performed(ItemActionOutcome.Ok) { Progress = new ItemRunProgress(At3, FrameShown: true) });
+        t.Send(new Input.Performed(ItemActionOutcome.Ok) { Progress = new ItemRunProgress(At3, ShownAt: At3) });
         AssertPausedOverItsRun(t, pause);
     }
 

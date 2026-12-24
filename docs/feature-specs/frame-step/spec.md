@@ -7,7 +7,8 @@ type: feature-spec
 
 **Status:** Accepted. Phases 1 and 2 are built: a paused seek shows its frame, a pause before the first
 frame shows one, Play goes on from it, and a caller can wait for the frame, as the seek bar's drag does.
-Phase 3, the step, is not built: see [Phases](#phases). Living document, rewritten as the feature changes.
+Phase 3, the step, is built inside the item runtime, and no caller can reach it yet: see
+[Phases](#phases). Living document, rewritten as the feature changes.
 
 **Date:** 2026-12-23.
 
@@ -158,6 +159,9 @@ if (step is { IsSuccess: true, Value.Outcome: FrameLandingOutcome.Shown })
 - **`PositionTick` stays silent while paused.** `FrameFlowPositionLabel` polls, so it follows a step.
 - **Timelines.** Each still run has a timeline, and its frames carry it. A forward step that continues
   a still run stays on its timeline.
+- **A refusal comes before `Busy`.** A step that could not be done anyway is told so, also when another
+  frame has not landed.
+- **"Has not landed"** covers a frame that a pause asked for, and a seek that is still being carried out.
 
 ## Cost
 
@@ -182,7 +186,8 @@ if (step is { IsSuccess: true, Value.Outcome: FrameLandingOutcome.Shown })
    the runtime, a pause before the first frame, and Play from a still run (decisions 1 to 8).
    Built.
 2. **Waiting for it.** `SeekToFrameAsync`, and the seek bar's drag (decision 6). Built.
-3. **Stepping**, in both directions and from `Ended` (decision 9). Fix #680 first.
+3. **Stepping**, in both directions and from `Ended` (decision 9). Fix #680 first. The step inside the
+   item runtime is built.
 
 Each phase is usable alone.
 

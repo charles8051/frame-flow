@@ -19,6 +19,14 @@ internal readonly record struct StillFrameWalk(TimeSpan Aim, TimeSpan Step)
         new(aim > TimeSpan.Zero ? aim : TimeSpan.Zero, FirstStep);
 
     /// <summary>
+    /// The first walk to the frame <paramref name="bound"/> names. One before a time aims just below it,
+    /// so a keyframe at that time, which is the one being left, is not where the walk starts.
+    /// </summary>
+    // [[frame-step-adr/D9]]
+    public static StillFrameWalk Toward(StillFrameBound bound) =>
+        From(bound.Kind is StillFrameBoundKind.Before ? bound.Time - TimeSpan.FromTicks(1) : bound.Time);
+
+    /// <summary>
     /// Whether this walk begins at the source's start. Its selection never answers that it began too
     /// late, so there is no walk after it.
     /// </summary>
