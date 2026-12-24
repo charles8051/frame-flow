@@ -726,10 +726,15 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
     }
 
     /// <summary>
-    /// Launches a seek on a background task and records it as the active controller-owned
-    /// operation. Completion, cancellation, and faults are serialized back through the
+    /// Hands a seek to the session, waits for it on a background task and records it as the active
+    /// controller-owned operation. Completion, cancellation, and faults are serialized back through the
     /// command channel via <see cref="SeekOutcomeCommand"/>.
     /// </summary>
+    /// <remarks>
+    /// The session gets the seek here, on the dispatch loop, as it gets every play and pause, so commands
+    /// reach it in the order the controller took them. The loop goes on at the session's first await and
+    /// never waits for the seek.
+    /// </remarks>
     /// <param name="session">The loaded session the seek runs against.</param>
     /// <param name="position">Target position in media time.</param>
     /// <param name="frameRequest">The number of the request for its frame, or null.</param>
@@ -745,12 +750,10 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
         _activeSeekOperationId = operationId;
         _activeSeekCancellation = seekCancellation;
 
-        // The runner's token is cancelled by a later seek, through seekCancellation, or by the
-        // dispose's stop of the runners.
+        var seeking = SeekSessionAsync(session, position, frameRequest, seekCancellation.Token);
         var held = _seekRunners.TryStart(
             "seek",
-            ct => RunSeekAsync(session, position, frameRequest, operationId, seekCancellation, ct),
-            seekCancellation.Token
+            stopping => RunSeekAsync(seeking, operationId, seekCancellation, stopping)
         );
         Debug.Assert(held, "The seek runners are stopped only once the dispatch loop, which starts them, has ended.");
 
@@ -758,24 +761,39 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
         LogSeekAccepted(operationId, position.TotalSeconds);
     }
 
-    private async Task RunSeekAsync(
+    // What the session throws at once is in the task too, so it becomes the seek's outcome and does not
+    // reach the dispatch loop.
+    private static async Task SeekSessionAsync(
         IPlaybackSession session,
         TimeSpan position,
         long? frameRequest,
-        long operationId,
-        CancellationTokenSource seekCancellation,
         CancellationToken ct
     )
     {
+        if (frameRequest is { } number)
+            await session.SeekToFrameAsync(position, number, ct).ConfigureAwait(false);
+        else
+            await session.SeekAsync(position, ct).ConfigureAwait(false);
+    }
+
+    // Always on a pool thread: the outcome it posts waits for room in the command queue, which the
+    // dispatch loop makes.
+    private async Task RunSeekAsync(
+        Task seeking,
+        long operationId,
+        CancellationTokenSource seekCancellation,
+        CancellationToken stopping
+    )
+    {
+        // A later seek cancels this one through seekCancellation, and so does the dispose's stop of the
+        // runners.
+        await using var stop = stopping.Register(() => CancelSeek(seekCancellation)).ConfigureAwait(false);
         try
         {
-            if (frameRequest is { } number)
-                await session.SeekToFrameAsync(position, number, ct).ConfigureAwait(false);
-            else
-                await session.SeekAsync(position, ct).ConfigureAwait(false);
+            await seeking.ConfigureAwait(false);
             await PostSeekOutcomeAsync(new SeekOutcomeCommand(operationId)).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (seekCancellation.IsCancellationRequested)
         {
             await PostSeekOutcomeAsync(new SeekOutcomeCommand(operationId) { WasCanceled = true })
                 .ConfigureAwait(false);
