@@ -107,7 +107,7 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
         new("audio only", Media | ItemResources.AudioDecoder, true, false, Steps: true),
         // No sink for any stream: a run is only its end of stream.
         new("nothing to play", ItemResources.Clock | Media, true, false, Steps: true),
-        new("prepared ahead", ItemRuntimeTranscript.AudioAndVideo, Attached: false, LatenessRecovery: false, KeepsStarts: false, WaitsOnceAttached: false),
+        new("prepared ahead", ItemRuntimeTranscript.AudioAndVideo, Attached: false, LatenessRecovery: false, KeepsStarts: false, FewOnceAttached: true),
         new("stepping", ItemRuntimeTranscript.AudioAndVideo, true, false, KeepsStarts: false, Steps: true, OnlySteps: true),
         new(
             "stepping without audio",
@@ -249,13 +249,16 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
     /// It multiplies the states, so two shapes go without: one never reads it, and in the other a pause
     /// goes back to the source's start, the rest of what follows being the same as in the first shape.
     /// </param>
-    /// <param name="WaitsOnceAttached">
-    /// Whether a caller waits for the frame of a seek also once the runtime is attached. That multiplies
-    /// the states too, so the shape that is attached on the way goes without. What follows is the same as
-    /// in the first shape.
+    /// <param name="FewOnceAttached">
+    /// Whether the walk sends few commands once the runtime is attached: one seek, whose caller does not
+    /// wait, and one rewind. The shape that is attached on the way has every state twice over without that,
+    /// and what follows the attach is the same as in the first shape.
     /// </param>
     /// <param name="Steps">Whether the walk sends steps.</param>
-    /// <param name="OnlySteps">Whether it sends few of the other commands, to make room for them.</param>
+    /// <param name="OnlySteps">
+    /// Whether it sends few of the other commands, to make room for them. With audio it seeks to one target,
+    /// and the shape without audio has the other.
+    /// </param>
     private sealed record Shape(
         string Name,
         ItemResources Resources,
@@ -263,7 +266,7 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
         bool LatenessRecovery,
         bool CanSeek = true,
         bool KeepsStarts = true,
-        bool WaitsOnceAttached = true,
+        bool FewOnceAttached = false,
         bool Steps = false,
         bool OnlySteps = false
     )
@@ -593,8 +596,15 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
         {
             yield return new Feed(new Input.Pause(Fresh, Progresses[^1]));
             yield return new Feed(new Input.Seek(Fresh, BetweenFrames, paused));
-            yield return new Feed(new Input.Seek(Fresh, OtherTarget, paused));
+            if (!shape.HasAudio)
+                yield return new Feed(new Input.Seek(Fresh, OtherTarget, paused));
             yield return new Feed(new Input.Rewind(Fresh, TimeSpan.Zero, null, paused));
+        }
+        else if (shape.FewOnceAttached && model.Attached)
+        {
+            yield return new Feed(new Input.Pause(Fresh, Progresses[0]));
+            yield return new Feed(new Input.Seek(Fresh, Target, paused));
+            yield return new Feed(new Input.Rewind(Fresh, TimeSpan.Zero, End, paused));
         }
         else
         {
@@ -604,7 +614,7 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
             yield return new Feed(new Input.Seek(Fresh, OtherTarget, paused));
 
             // Every seek that holds asks for its frame, so a caller that waits changes only one that plays on.
-            if (!paused && (shape.WaitsOnceAttached || !model.Attached))
+            if (!paused)
                 yield return new Feed(new Input.Seek(Fresh, Target, ClockPaused: false, WantsFrame: true));
             yield return new Feed(new Input.Rewind(Fresh, TimeSpan.Zero, End, paused));
             yield return new Feed(new Input.Rewind(Fresh, TimeSpan.Zero, null, paused));
