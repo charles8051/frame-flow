@@ -184,8 +184,7 @@ if (step is { IsSuccess: true, Value.Outcome: FrameLandingOutcome.Shown })
    the runtime, a pause before the first frame, and Play from a still run (decisions 1 to 8).
    Built.
 2. **Waiting for it.** `SeekToFrameAsync`, and the seek bar's drag (decision 6). Built.
-3. **Stepping**, in both directions and from `Ended` (decision 9). Built. #680, a warning
-   after a pause, is still open.
+3. **Stepping**, in both directions and from `Ended` (decision 9). Built.
 
 Each phase is usable alone.
 

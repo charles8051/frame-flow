@@ -50,7 +50,11 @@ namespace FrameFlow.Avalonia;
 /// a host drains through <see cref="RenderPendingFrame"/>, works as it always has.
 /// </para>
 /// </remarks>
-public sealed partial class AvaloniaVideoSink : IVideoSink, IFramePresentedSource, IClaimableSink
+public sealed partial class AvaloniaVideoSink
+    : IVideoSink,
+        IFramePresentedSource,
+        IClaimableSink,
+        IPlaybackClockObserver
 {
     private static readonly VideoSinkMeters Meters = new(
         "FrameFlow.Avalonia.Sink",
@@ -73,13 +77,17 @@ public sealed partial class AvaloniaVideoSink : IVideoSink, IFramePresentedSourc
     // Stall-detection state: when the most recent PresentAsync frame arrived, how long it is meant
     // to show, and the timeline it belongs to. Used to flag a frame arriving > 500 ms after the
     // previous one finished showing as a Warning, so post-mortem log inspection can see when the
-    // sink stopped receiving frames. A frame of a new timeline starts it over (ADR-0084, #624).
-    // Only PresentAsync touches it, and its calls do not overlap and arrive in the player's order:
+    // sink stopped receiving frames. A frame of a new timeline starts it over (ADR-0084, #624), and
+    // time the player's clock stands still for is left out (#680).
+    // The gate is for the clock, which the player reports from its own thread. Each caller reads the
+    // time under it, so what the tracker folds in only moves forward.
+    // Frames need no gate: PresentAsync calls do not overlap and arrive in the player's order:
     // a graph's sink pump awaits each one before taking the next frame, a player's pacers present
     // through one VideoFormatAnnouncer whose semaphore serializes them, an item prepared ahead keeps
     // its gates shut until the item before it has been disposed (ADR-0084), and the claim keeps a
     // second player or pass off the sink while one holds it (ADR-0085, decision 6). Two graphs
     // built by hand over one sink take no claim, and IVideoSink leaves that undefined.
+    private readonly Lock _gapGate = new();
     private PresentGapTracker _gapTracker;
 
     /// <summary>Gets the total number of frames that reached the screen via this sink.</summary>
@@ -239,7 +247,7 @@ public sealed partial class AvaloniaVideoSink : IVideoSink, IFramePresentedSourc
         // A frame kept while no view presents the sink is kept for the player that holds the
         // claim. The gate runs the release before it takes another claim, so it lets go of that
         // player's frame and nothing the next one sends (ADR-0085, decision 2).
-        _claims = new SinkClaimGate(typeof(AvaloniaVideoSink), released: () => _slot.SetKeepOffScreen(false));
+        _claims = new SinkClaimGate(typeof(AvaloniaVideoSink), released: OnClaimReleased);
         LogSinkCreated(_logger);
     }
 
@@ -279,23 +287,30 @@ public sealed partial class AvaloniaVideoSink : IVideoSink, IFramePresentedSourc
         // The wait before the first frame of a new timeline is not judged: it
         // is the player moving on, such as a new item after Ended (#624). It
         // is still logged at Debug, so a slow seek, loop or open stays visible.
+        // Time the player spent paused is left out of the wait: the user asked
+        // for it (#680).
         // Both name the timeline the tracker judged the frame on, which for a
         // frame that names none is the one it was following.
-        (_gapTracker, var gap) = _gapTracker.Observe(
-            _timeProvider.GetElapsedTime(_createdTimestamp),
-            frame.Duration,
-            frame.Timeline
-        );
+        // The frame is read before the gate is taken, since its members are not this sink's code.
+        var duration = frame.Duration;
+        var timeline = frame.Timeline;
+        PresentGap? gap;
+        lock (_gapGate)
+        {
+            (_gapTracker, gap) = _gapTracker.Observe(Elapsed, duration, timeline);
+            timeline = _gapTracker.Timeline;
+        }
         if (gap is { } g)
         {
             if (g.IsStall)
             {
                 LogPresentGap(
                     _logger,
-                    g.Interval.TotalMilliseconds,
+                    g.Waited.TotalMilliseconds,
                     g.Held.TotalMilliseconds,
+                    g.Paused.TotalMilliseconds,
                     frame.Pts.TotalSeconds,
-                    _gapTracker.Timeline
+                    timeline
                 );
             }
             else if (g.NewTimeline)
@@ -303,7 +318,7 @@ public sealed partial class AvaloniaVideoSink : IVideoSink, IFramePresentedSourc
                 LogPresentNewTimeline(
                     _logger,
                     g.Interval.TotalMilliseconds,
-                    _gapTracker.Timeline,
+                    timeline,
                     frame.Pts.TotalSeconds
                 );
             }
@@ -415,6 +430,27 @@ public sealed partial class AvaloniaVideoSink : IVideoSink, IFramePresentedSourc
         return lease;
     }
 
+    // The claim's player is gone, and so is its clock. A dispose leaves that clock stopped, and
+    // whatever feeds the sink next may have none to report, such as a pass or a graph built by
+    // hand. Every wait would then be left out, and no stall reported.
+    private void OnClaimReleased()
+    {
+        _slot.SetKeepOffScreen(false);
+        FollowClock(running: true);
+    }
+
+    /// <inheritdoc />
+    void IPlaybackClockObserver.OnPlaybackClock(bool running) => FollowClock(running);
+
+    private void FollowClock(bool running)
+    {
+        lock (_gapGate)
+            _gapTracker = _gapTracker.FollowClock(running, Elapsed);
+    }
+
+    // How long the sink has existed, which is the clock the tracker is given.
+    private TimeSpan Elapsed => _timeProvider.GetElapsedTime(_createdTimestamp);
+
     /// <inheritdoc />
     string? IClaimableSink.Claimant => _claims.Claimant;
 
@@ -485,12 +521,13 @@ public sealed partial class AvaloniaVideoSink : IVideoSink, IFramePresentedSourc
 
     [LoggerMessage(
         Level = LogLevel.Warning,
-        Message = "AvaloniaVideoSink PRESENT GAP {GapMs:F0}ms after a frame meant to show for {HeldMs:F0}ms (this frame pts={PtsSec:F3}s on {Timeline}) — upstream stopped delivering frames"
+        Message = "AvaloniaVideoSink PRESENT GAP {GapMs:F0}ms after a frame meant to show for {HeldMs:F0}ms, not counting {PausedMs:F0}ms paused (this frame pts={PtsSec:F3}s on {Timeline}) — upstream stopped delivering frames"
     )]
     private static partial void LogPresentGap(
         ILogger logger,
         double gapMs,
         double heldMs,
+        double pausedMs,
         double ptsSec,
         TimelineId timeline
     );

@@ -21,7 +21,16 @@ namespace FrameFlow.Avalonia.Core;
 /// wait before it is then the player moving on, such as sitting at Ended until it is given the next
 /// item, and is never a stall (#624).
 /// </param>
-internal readonly record struct PresentGap(TimeSpan Interval, TimeSpan Held, bool NewTimeline = false)
+/// <param name="Paused">
+/// How much of <paramref name="Interval"/> the player's position clock stood still for. The user
+/// asked for that part of the wait, so it is not judged (#680).
+/// </param>
+internal readonly record struct PresentGap(
+    TimeSpan Interval,
+    TimeSpan Held,
+    bool NewTimeline = false,
+    TimeSpan Paused = default
+)
 {
     /// <summary>
     /// How late a frame may arrive, past the end of the previous frame's display, before the wait
@@ -30,15 +39,21 @@ internal readonly record struct PresentGap(TimeSpan Interval, TimeSpan Held, boo
     public static readonly TimeSpan StallThreshold = TimeSpan.FromMilliseconds(500);
 
     /// <summary>
-    /// How long after the previous frame finished showing this one arrived. Zero when it arrived in
-    /// time. A negative <see cref="Held"/> counts as zero.
+    /// The part of <see cref="Interval"/> in which a frame could have been due: all of it but
+    /// <see cref="Paused"/>.
+    /// </summary>
+    public TimeSpan Waited => Interval > Paused ? Interval - Paused : TimeSpan.Zero;
+
+    /// <summary>
+    /// How much longer than the previous frame's display <see cref="Waited"/> was. Zero when this
+    /// frame arrived in time. A negative <see cref="Held"/> counts as zero.
     /// </summary>
     public TimeSpan Overrun
     {
         get
         {
             var held = Held > TimeSpan.Zero ? Held : TimeSpan.Zero;
-            return Interval > held ? Interval - held : TimeSpan.Zero;
+            return Waited > held ? Waited - held : TimeSpan.Zero;
         }
     }
 
@@ -57,6 +72,11 @@ internal readonly record struct PresentGap(TimeSpan Interval, TimeSpan Held, boo
     /// <para>
     /// A <see cref="NewTimeline"/> wait is not judged at all: it is how long the player took to move
     /// on, which can be any length.
+    /// </para>
+    /// <para>
+    /// A pause is taken out of the wait rather than excusing it. What came before the pause and what
+    /// comes after the resume are waits while playing, and together they are how late the frame is on
+    /// the player's own clock.
     /// </para>
     /// </remarks>
     public bool IsStall => !NewTimeline && Overrun > StallThreshold;
@@ -84,6 +104,29 @@ internal readonly record struct PresentGap(TimeSpan Interval, TimeSpan Held, boo
 /// id the tracker sees is adopted without starting over, so frames from a source that carries no
 /// timeline are judged as they were before timelines.
 /// </para>
+/// <para>
+/// <b>Time only passes while the player's clock runs (#680).</b> A pause keeps the timeline, so the
+/// frame after it cannot be told from a late one by its id. <see cref="FollowClock"/> says when the
+/// clock stops and runs again, and the time between is taken out of the wait. So:
+/// </para>
+/// <list type="bullet">
+/// <item><description>A pause then Play is not a stall, however long the pause and however many
+/// there were.</description></item>
+/// <item><description>A stall that began before the pause still is one, once what was waited on
+/// either side of the pause passes the threshold. The pause did not cause it.</description></item>
+/// <item><description>A resume whose first frame is slow to come is a stall when it comes later than
+/// the threshold after the clock runs again. The player is playing, and owes a frame.</description></item>
+/// <item><description>A gap that began just before the pause counts only for what came before it,
+/// and a frame partway through its display when paused still has the rest of it to
+/// show.</description></item>
+/// <item><description>Frames that arrive while the clock is stopped, such as those of a paused seek
+/// or step, are never stalls, whatever the time between them. The next wait starts from the last
+/// of them.</description></item>
+/// </list>
+/// <para>
+/// A tracker nothing tells about a clock takes it to be running, which is what a source without a
+/// player needs.
+/// </para>
 /// </remarks>
 internal readonly struct PresentGapTracker
 {
@@ -92,11 +135,25 @@ internal readonly struct PresentGapTracker
     private readonly TimeSpan _lastDuration;
     private readonly TimelineFollower _timeline;
 
-    private PresentGapTracker(TimeSpan lastArrival, TimeSpan lastDuration, TimelineFollower timeline)
+    // When the clock stopped, or null while it runs, which is also what the default value says.
+    private readonly TimeSpan? _stoppedAt;
+
+    // How long the clock stood still since the last frame, in the stops that have ended.
+    private readonly TimeSpan _paused;
+
+    private PresentGapTracker(
+        TimeSpan? lastArrival,
+        TimeSpan lastDuration,
+        TimelineFollower timeline,
+        TimeSpan? stoppedAt,
+        TimeSpan paused
+    )
     {
         _lastArrival = lastArrival;
         _lastDuration = lastDuration;
         _timeline = timeline;
+        _stoppedAt = stoppedAt;
+        _paused = paused;
     }
 
     /// <summary>
@@ -105,6 +162,21 @@ internal readonly struct PresentGapTracker
     /// frame named one.
     /// </summary>
     public TimelineId Timeline => _timeline.Current;
+
+    /// <summary>
+    /// Folds in whether the player's position clock runs, as of <paramref name="at"/>. Being told
+    /// what it already knows changes nothing.
+    /// </summary>
+    /// <param name="running">Whether the clock runs.</param>
+    /// <param name="at">When, on the clock <see cref="Observe"/> is given arrivals on.</param>
+    /// <returns>The next state.</returns>
+    public PresentGapTracker FollowClock(bool running, TimeSpan at) =>
+        (running, _stoppedAt) switch
+        {
+            (false, null) => new(_lastArrival, _lastDuration, _timeline, at, _paused),
+            (true, { } stopped) => new(_lastArrival, _lastDuration, _timeline, null, _paused + (at - stopped)),
+            _ => this,
+        };
 
     /// <summary>
     /// Folds in a frame that arrived at <paramref name="arrival"/>, is meant to show for
@@ -124,9 +196,22 @@ internal readonly struct PresentGapTracker
         TimelineId timeline
     ) =>
         (
-            new PresentGapTracker(arrival, duration, _timeline.Follow(timeline)),
+            // A clock still stopped is stopped from here on, as far as the next frame's wait goes.
+            new PresentGapTracker(
+                arrival,
+                duration,
+                _timeline.Follow(timeline),
+                stoppedAt: _stoppedAt is null ? null : arrival,
+                paused: TimeSpan.Zero
+            ),
             _lastArrival is { } last
-                ? new PresentGap(arrival - last, _lastDuration, _timeline.StartsNewTimeline(timeline))
+                ? new PresentGap(
+                    arrival - last,
+                    _lastDuration,
+                    _timeline.StartsNewTimeline(timeline),
+                    // A pause is left out of the wait (ADR-0084, decision 5 as amended for #680).
+                    _paused + (_stoppedAt is { } stopped ? arrival - stopped : TimeSpan.Zero)
+                )
                 : null
         );
 }

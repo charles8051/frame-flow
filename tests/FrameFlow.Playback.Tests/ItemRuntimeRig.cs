@@ -46,7 +46,8 @@ internal sealed class ItemRuntimeRig : IAsyncDisposable
         bool latenessRecovery,
         TimeProvider? time,
         TimeProvider? clockTime,
-        HardwareDeviceCache? deviceCache
+        HardwareDeviceCache? deviceCache,
+        IVideoSink? videoSink
     )
     {
         _latenessRecovery = latenessRecovery;
@@ -56,7 +57,7 @@ internal sealed class ItemRuntimeRig : IAsyncDisposable
         Audio = shape.AudioMasters ? new RecordingClockAudioSink(Log) : new RecordingAudioSink(Log);
         Clock = new RigClock(clockTime);
         Session = new SubstrateSession(
-            videoSink: null,
+            videoSink,
             audioSink: shape.Audio ? Audio : null,
             Clock,
             new SessionCallbacks(
@@ -144,14 +145,18 @@ internal sealed class ItemRuntimeRig : IAsyncDisposable
     /// Whose time the position clock and the session's own wallclock read. Null is the system's.
     /// </param>
     /// <param name="deviceCache">The player's hardware devices, which the session evicts from. Null for none.</param>
+    /// <param name="videoSink">
+    /// The sink the session tells about its clock. The fake media presents nothing to it. Null for none.
+    /// </param>
     public static ItemRuntimeRig Create(
         MediaShape? shape = null,
         bool detached = false,
         bool latenessRecovery = false,
         TimeProvider? time = null,
         TimeProvider? clockTime = null,
-        HardwareDeviceCache? deviceCache = null
-    ) => new(shape ?? MediaShape.AudioAndVideo, detached, latenessRecovery, time, clockTime, deviceCache);
+        HardwareDeviceCache? deviceCache = null,
+        IVideoSink? videoSink = null
+    ) => new(shape ?? MediaShape.AudioAndVideo, detached, latenessRecovery, time, clockTime, deviceCache, videoSink);
 
     /// <summary>Opens the session, positioned at <paramref name="start"/>: no run starts.</summary>
     public async Task<ItemRuntimeRig> OpenAsync(TimeSpan start = default, TimeSpan? end = null)

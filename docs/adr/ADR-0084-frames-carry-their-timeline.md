@@ -15,6 +15,10 @@ ids identify a timeline but carry no order, and order comes from presentation. A
 implementation: decision 5's table names the join's action on a secondary's new timeline.
 [Revision history](#revision-history) lists what changed.
 
+> **Amended 2026-12-23.** [Decision 5](#5-stateful-consumers-take-order-from-presentation) gains a
+> rule for the PRESENT GAP tracker alone: time the position clock stands still is left out of a
+> frame's wait (#680). A pause keeps the timeline, so following the timeline does not cover it.
+
 > **Amended 2026-12-23.** A paused seek on an item with moving video no longer waits for Play to start
 > a run. It starts one that shows the frame at the target, and that frame carries the run's id
 > ([decision 1 of the frame-step record](../feature-specs/frame-step/adr.md)). It amends decision 2's
@@ -258,6 +262,39 @@ The consumers in the table above adopt them:
 A join's inputs need not come from the same player, so it never compares one input's id with
 the other's. The Whisper window keeps its 50 ms rule and `SyncJoinNode` its backward-step rule for
 `None` only. `CaptionTimeline` keeps `Reset()` for callers with no tracked source.
+
+#### The PRESENT GAP tracker leaves a pause out
+
+*Added 2026-12-23 (#680).*
+
+A pause stops delivery on a timeline that goes on, so the first frame after it comes one pause late
+with the same id as the frame before. Starting over on a new timeline does not cover that. The
+tracker is told when the player's position clock stops and runs again, and leaves the time between
+out of the wait. The threshold is unchanged.
+
+| Case | Verdict | Why |
+| ---- | ------- | --- |
+| A pause, then Play | not a stall | the user asked for the wait |
+| Two pauses with no frame between them | not a stall | each is left out |
+| A pause during a stall | a stall, once the waits on either side of the pause add up to one | the pause did not cause them |
+| A gap that began just before the pause | judged on what came before it, with what follows the resume | the same rule |
+| A resume whose first frame is slow | a stall past the threshold, counted from the resume | the player is playing and owes a frame |
+| Frames shown while the clock is stopped | never a stall | nothing is due |
+
+- **The signal is the position clock, not the gates.** A runtime prepared ahead has its gates shut
+  over the sink that another item is playing to, and frames can be shown while the clock is stopped.
+  A player that runs out of frames does not stop the clock, so a real stall still warns.
+- **The attached item runtime reports it**, after each change it makes to the position clock, through
+  the internal `IPlaybackClockObserver` that `AvaloniaVideoSink` implements and `FanOutVideoSink`
+  passes on. A sink nobody tells takes the clock to be running, as passes, cameras and graphs built
+  by hand need, and releasing a player's claim puts the sink back to that.
+- **What it does not reach.** A sink outside the library that wraps `AvaloniaVideoSink` does not pass
+  the signal on, so a pause behind it still warns.
+
+Three other signals were considered. The sink cannot see a clock, only frames. A view that follows the
+transport hears of a state change on the UI thread, in no order with the frames, and a sink can be used
+with no such view. Starting the tracker over at a resume would hide a stall that began before the
+pause, and would judge a still paused partway through its dwell against the whole dwell.
 
 ### 6. `ISeekResettable` stays for what the session constructs
 
@@ -568,3 +605,5 @@ are decoded, and stamped, before promotion, and a frame is immutable once publis
   before a run starts, a run's id is now given when the run takes its number, and installed when it
   starts as before. Status, Implementation and the open question point at it. A seek's timeline is
   not yet reported (#761).
+- **2026-12-23, decision 5.** The PRESENT GAP tracker leaves out the time the position clock stands
+  still, because a pause does not start a timeline (#680). The other consumers are unchanged.
