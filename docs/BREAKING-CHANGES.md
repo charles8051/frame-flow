@@ -11,6 +11,58 @@ where it is not obvious — why the change was worth making.
 **Read the first entry of any group carefully.** Most breaks here are compile
 errors, which announce themselves. A few are not, and those are called out.
 
+## Unreleased — since `v0.19.1`
+
+### 1. `SeekAsync` on a paused player shows the frame at its target
+
+**A change in behaviour, not a compile error.**
+
+A seek on a paused item with moving video now decodes and shows one frame: the last one at or before the
+target, or the last of the item when the target is past it (#544). The player stays paused, and no sound
+is heard. It used to move the position and leave the old picture until Play. A pause that comes before a
+playing item has shown a frame shows one too.
+
+**Who hits this.**
+- An application that seeks while paused and relies on the old picture staying.
+- A video sink that expects no frame between a pause and the next play.
+
+**What to write instead.** Nothing, in most applications. To keep the old picture, hold the seek until
+Play.
+
+### 2. `IMediaTransport` and `IPlaybackController` gain `SeekToFrameAsync` and `StepAsync`
+
+**A compile error for a type of your own that implements either.**
+
+`SeekToFrameAsync` seeks as `SeekAsync` does, and completes when the frame has been handed to the video
+sink or when it is known that none will be. Its `FrameLanding` says which. `StepAsync` moves a paused
+player by one frame, forward or back, and completes the same way (#544).
+
+**Who hits this.** A test double or a wrapper that implements `IMediaTransport`, `IMediaPlayer` or
+`IPlaybackController`. `FrameFlowSeekBar` calls it for each target of a drag, and `SeekAsync` for a click,
+a key and where a drag ends, so a double that counts seeks sees both. No control in the library calls
+`StepAsync`.
+
+**What to write instead.** A wrapper passes both calls on. A double that shows nothing answers that:
+
+```csharp
+public Task<Result<FrameLanding>> SeekToFrameAsync(TimeSpan position, CancellationToken ct = default) =>
+    Task.FromResult(Result<FrameLanding>.Ok(new(FrameLandingOutcome.NoFrame, TimeSpan.Zero, TimelineId.None)));
+
+public Task<Result<FrameLanding>> StepAsync(StepDirection direction, CancellationToken ct = default) =>
+    Task.FromResult(Result<FrameLanding>.Ok(new(FrameLandingOutcome.NoFrame, TimeSpan.Zero, TimelineId.None)));
+```
+
+### Not breaking, but worth knowing
+
+- **A pause of a paused player no longer cancels a seek under way.** The pause is refused with
+  `ErrorCategory.InvalidOperation`, as before. It used to cancel the seek first, so the position could stay
+  where it was.
+- **A load can complete before the first video frame is decoded.** It does when the frame needs packets that
+  lie behind more audio than the decoder queues, as with a frame every few seconds. Such a load used to
+  hang (#885).
+- **`FrameFlowSeekBar` keeps the thumb under the pointer during a drag.** Its refresh moved the thumb to the
+  player's position while the pointer held it.
+
 ## `v0.19.0` — since `v0.18.0`
 
 ### 1. A run of failed items ends in `Ended`, and no longer in `Error`

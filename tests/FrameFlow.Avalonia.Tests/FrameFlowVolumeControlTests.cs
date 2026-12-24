@@ -2,6 +2,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Headless.XUnit;
 using FrameFlow.Media;
+using FrameFlow.Playback;
 using FrameFlow.Playback.Diagnostics;
 using FrameFlow.Player;
 
@@ -170,6 +171,12 @@ public sealed class FrameFlowVolumeControlTests
 
         public Task<Result> SeekAsync(TimeSpan position, CancellationToken ct = default) =>
             Task.FromResult(Result.Ok());
+
+        public Task<Result<FrameLanding>> SeekToFrameAsync(TimeSpan position, CancellationToken ct = default) =>
+            Task.FromResult(Result<FrameLanding>.Ok(default));
+
+        public Task<Result<FrameLanding>> StepAsync(StepDirection direction, CancellationToken ct = default) =>
+            Task.FromResult(Result<FrameLanding>.Ok(default));
 
         public Task<Result> SetRepeatModeAsync(RepeatMode mode, CancellationToken ct = default) =>
             Task.FromResult(Result.Ok());

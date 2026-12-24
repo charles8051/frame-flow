@@ -196,6 +196,27 @@ internal sealed class ClockSelectBuffer
         return present;
     }
 
+    /// <summary>The buffered frames' times, in order.</summary>
+    public void TimesInto(List<TimeSpan?> times)
+    {
+        ArgumentNullException.ThrowIfNull(times);
+        times.Clear();
+        foreach (var frame in _frames)
+            times.Add(frame.Pts);
+    }
+
+    /// <summary>
+    /// Removes the first <paramref name="count"/> frames into <paramref name="taken"/>, whose
+    /// ownership transfers to the caller, whatever the clock says.
+    /// </summary>
+    public void TakeInto(int count, List<IVideoFrame> taken)
+    {
+        ArgumentNullException.ThrowIfNull(taken);
+        for (int i = 0; i < count; i++)
+            taken.Add(_frames[i]);
+        _frames.RemoveRange(0, count);
+    }
+
     /// <summary>
     /// Removes and returns every buffered frame (ownership transfers to the
     /// caller to dispose). Used by the shell at a seek/loop discontinuity and on

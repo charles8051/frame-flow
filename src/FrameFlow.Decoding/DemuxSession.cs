@@ -8,6 +8,7 @@ using FrameFlow.Decoding.Core;
 using FrameFlow.Decoding.Diagnostics;
 using FrameFlow.Decoding.Internal;
 using FrameFlow.Media;
+using FrameFlow.Native.Core;
 using FrameFlow.Native.Interop;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -277,6 +278,31 @@ public sealed class DemuxSession : IDemuxSession
                 SeekContainer(landing, cancellationToken);
                 return;
             }
+        }
+    }
+
+    /// <summary>
+    /// Whether the opened container says it can be sought: its demuxer has not marked it unseekable,
+    /// and its byte stream, where it has one, can be sought by position.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="IMediaSource.IsSeekable"/> says what kind of source was asked for, and is false for
+    /// every URI that is not a file. This reads what was opened. A demuxer that seeks by another route,
+    /// such as a segmented stream whose playlist came over a connection with no byte ranges, can answer
+    /// false here and still seek. A caller that would leave a run it cannot replace errs that way.
+    /// </remarks>
+    // [[frame-step-adr/D9]]
+    internal unsafe bool CanSeek
+    {
+        get
+        {
+            if (_disposed || _formatCtx.IsInvalid)
+                return false;
+
+            var flags = Unsafe.AsRef<AVFormatContext>((void*)_formatCtx.DangerousGetHandle()).ctx_flags;
+            AVIOContext* io = Io;
+            return (flags & FFmpegConstants.FormatContextUnseekable) == 0
+                && (io == null || (io->seekable & FFmpegConstants.IoSeekableNormal) != 0);
         }
     }
 
@@ -750,15 +776,32 @@ public sealed class DemuxSession : IDemuxSession
     /// Media time, not container time (#358): a packet's timestamps are on the same scale as
     /// the positions the rest of the API takes and reports.
     /// </remarks>
-    private TimeSpan? ToMediaTime(long rawTimestamp, int timeBaseNum, int timeBaseDen)
-    {
-        if (rawTimestamp == FFAvUtil.AvNoPtsValue)
-            return null;
+    private TimeSpan? ToMediaTime(long rawTimestamp, int timeBaseNum, int timeBaseDen) =>
+        ToMediaTimestamp(rawTimestamp, timeBaseNum, timeBaseDen) is { } media
+            ? RescaleToTimeSpan(media, timeBaseNum, timeBaseDen)
+            : null;
 
-        long offset = _origin.InStreamUnits(timeBaseNum, timeBaseDen);
-        long media = MediaTimeOrigin.ToMediaTimestamp(rawTimestamp, hasTimestamp: true, offset);
-        return RescaleToTimeSpan(media, timeBaseNum, timeBaseDen);
-    }
+    /// <summary>
+    /// As <see cref="ToMediaTime"/>, at the precision of a decoded frame's time.
+    /// </summary>
+    /// <remarks>
+    /// A seek to the time a frame reported is compared with these. Placed any finer, a keyframe
+    /// could present after its own frame, and the search would go back one group of pictures too
+    /// far.
+    /// </remarks>
+    private TimeSpan? ToFrameTime(long rawTimestamp, int timeBaseNum, int timeBaseDen) =>
+        ToMediaTimestamp(rawTimestamp, timeBaseNum, timeBaseDen) is { } media
+            ? FrameTime.FromTimestamp(media, timeBaseNum, timeBaseDen) // [[frame-step-adr/D3]]
+            : null;
+
+    private long? ToMediaTimestamp(long rawTimestamp, int timeBaseNum, int timeBaseDen) =>
+        rawTimestamp == FFAvUtil.AvNoPtsValue
+            ? null
+            : MediaTimeOrigin.ToMediaTimestamp(
+                rawTimestamp,
+                hasTimestamp: true,
+                _origin.InStreamUnits(timeBaseNum, timeBaseDen)
+            );
 
     /// <summary>What a keyframe search reads of one packet.</summary>
     private readonly record struct ProbePacket(
@@ -769,8 +812,8 @@ public sealed class DemuxSession : IDemuxSession
     );
 
     /// <summary>
-    /// Reads the next packet's stream, keyframe flag and timestamps for a keyframe search,
-    /// without copying its data or counting it in the diagnostics.
+    /// Reads the next packet's stream, keyframe flag and times for a keyframe search, without
+    /// copying its data or counting it in the diagnostics.
     /// </summary>
     /// <returns>0 for a packet, <c>AVERROR_EOF</c> at the end, or another negative FFmpeg error code.</returns>
     /// <exception cref="OperationCanceledException">The seek's token was cancelled.</exception>
@@ -792,8 +835,8 @@ public sealed class DemuxSession : IDemuxSession
             packet = new ProbePacket(
                 pkt.stream_index,
                 (pkt.flags & FFmpegConstants.PktFlagKey) != 0,
-                ToMediaTime(pkt.pts, timeBaseNum, timeBaseDen),
-                ToMediaTime(pkt.dts, timeBaseNum, timeBaseDen)
+                ToFrameTime(pkt.pts, timeBaseNum, timeBaseDen),
+                ToFrameTime(pkt.dts, timeBaseNum, timeBaseDen)
             );
             return 0;
         }
@@ -918,6 +961,9 @@ public sealed class DemuxSession : IDemuxSession
                             (stream->sample_aspect_ratio.num, stream->sample_aspect_ratio.den),
                             codecParameters.SampleAspectRatio),
                         Rotation = DisplayGeometry.RotationOf(codecParameters.DisplayRotationDegrees),
+                        // An item whose video is one of these holds on a paused seek. [[frame-step-adr/D1]]
+                        IsAttachedPicture =
+                            (stream->disposition & FFmpegConstants.DispositionAttachedPic) != 0,
                     }
                 );
             }

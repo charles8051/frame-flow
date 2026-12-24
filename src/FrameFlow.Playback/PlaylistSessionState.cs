@@ -257,6 +257,7 @@ internal enum PlaylistItemCommand
     Play,
     Pause,
     Seek,
+    Step,
     Rewind,
 }
 

@@ -148,6 +148,9 @@ internal static class PlaylistSessionProtocol
                 case PlaylistSessionInput.Seek s:
                     OnSeek(s.Command, s.Position);
                     break;
+                case PlaylistSessionInput.StepFrame s:
+                    OnStepFrame(s.Command, s.Direction);
+                    break;
                 case PlaylistSessionInput.Rewind r:
                     OnRewind(r.Command);
                     break;
@@ -325,6 +328,22 @@ internal static class PlaylistSessionProtocol
             Await(
                 new PlaylistSessionAction.SeekItem(position, command),
                 new PlaylistSessionWork.ItemCommand(command, PlaylistItemCommand.Seek)
+            );
+        }
+
+        private void OnStepFrame(int command, StepDirection direction)
+        {
+            // As for a seek: a step at Ended was dispatched before the controller saw the end-of-stream,
+            // which so took its place. A step out of Ended has already warmed up. [[frame-step-adr/D9]]
+            if (Stopping || State.Item is null || State.Run == PlaylistRunState.Ended)
+            {
+                Complete(command, PlaylistCommandResult.Ok);
+                return;
+            }
+
+            Await(
+                new PlaylistSessionAction.StepItem(direction, command),
+                new PlaylistSessionWork.ItemCommand(command, PlaylistItemCommand.Step)
             );
         }
 
@@ -824,6 +843,9 @@ internal static class PlaylistSessionProtocol
 
             if (!failed && State.Item is { } item && decision.Kind == PlaylistQueue.NextKind.End)
             {
+                if (how == ItemEnding.Skip)
+                    Emit(new PlaylistSessionAction.SupersedeFrameRequest());
+
                 // Only a skip needs the pause. An item that reached its end has stopped, and pausing
                 // it would hold back the audio still queued on the device. An item that has not
                 // played has not opened its gates.

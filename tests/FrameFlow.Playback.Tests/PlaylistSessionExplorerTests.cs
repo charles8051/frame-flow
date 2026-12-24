@@ -124,6 +124,39 @@ public sealed class PlaylistSessionExplorerTests(ITestOutputHelper output)
             Load(ExplorerCommand.Seek, ExplorerCommand.Play),
             [Skip]
         ),
+        // A paused seek starts a still run, which may take a run number of its own before the play, and
+        // may reach its end before it. A play then goes on over it, and the end comes with the play.
+        new(
+            "A seek while paused, then a play to the end",
+            RepeatMode.All,
+            ["a", "b"],
+            Load(ExplorerCommand.Play, ExplorerCommand.Pause, ExplorerCommand.Seek, ExplorerCommand.Play),
+            [EndOfStream, EndOfStream, Skip]
+        ),
+        // A play over a still run that is cut short, with the end the run holds, and the play after it.
+        new(
+            "Plays over a still run that are cut short",
+            RepeatMode.Off,
+            ["a", "b"],
+            Load(ExplorerCommand.Play, ExplorerCommand.Pause, ExplorerCommand.Seek, ExplorerCommand.Play, ExplorerCommand.Play),
+            [EndOfStream, EndOfStream]
+        )
+        {
+            CommandsCanBeCancelled = true,
+        },
+        // Steps with the end of the item still on its way, or a skip or the end of the queue beside them,
+        // and a play after them.
+        new(
+            "Steps",
+            RepeatMode.Off,
+            ["a", "b"],
+            Load(ExplorerCommand.Play, ExplorerCommand.Pause, ExplorerCommand.Step, ExplorerCommand.Step, ExplorerCommand.Play),
+            [EndOfStream, EndOfStream, Skip]
+        )
+        {
+            CommandsCanBeCancelled = true,
+            Failures = ExplorerFailures.Step,
+        },
     ];
 
     public static TheoryData<string> ScenarioNames => new(Scenarios.Select(s => s.Name));

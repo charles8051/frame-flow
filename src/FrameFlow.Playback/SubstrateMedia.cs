@@ -134,9 +134,7 @@ internal sealed class SubstrateMedia : IItemMedia
     private readonly IReadOnlyList<ISeekResettable> _seekResettables;
 
     // ── Gates inserted into the graph for pause control. ──────────
-    // Gates start CLOSED so frames don't drain before the first play opens them.
-    private readonly PausableGate<IVideoFrame> _videoGate = new(initiallyOpen: false);
-    private readonly PausableGate<PcmAudioBuffer> _audioGate = new(initiallyOpen: false);
+    private readonly MediaGates _gates;
 
     // The graph topology BeginRun built. A graph instance is re-runnable: RunAsync re-wires fresh
     // edge channels and re-pumps every node each call, and the decoder source adapters re-create a
@@ -155,6 +153,16 @@ internal sealed class SubstrateMedia : IItemMedia
     private readonly RunFloor _videoFloor = new();
     private readonly RunFloor _audioFloor = new();
 
+    // The run's. Null for an item without both streams.
+    private HeldAudio? _heldAudio;
+
+    // Whether the video source has delivered a frame of the current run. Cleared before a run starts,
+    // and then the source's own.
+    private bool _videoPassed;
+
+    // Selects the frame of a still run at the video source. Armed before a run starts.
+    private readonly StillFrameSource _stillFrames = new();
+
     private SubstrateMedia(
         SubstrateMediaOpener settings,
         IDemuxSession demux,
@@ -170,6 +178,11 @@ internal sealed class SubstrateMedia : IItemMedia
         _audioDecoder = audioDecoder;
         _pipeline = pipeline;
         _duration = demux.MediaInfo?.Duration ?? TimeSpan.Zero;
+        _gates = new MediaGates(suspended =>
+        {
+            if (_videoDecoder is { } decoder)
+                decoder.PoolWatchdogSuspended = suspended;
+        });
 
         // ADR-0056: register every pre-seek-stateful participant once, here, next to where they're
         // constructed. Order matches the historical seek discipline (decoders before the
@@ -196,6 +209,21 @@ internal sealed class SubstrateMedia : IItemMedia
 
     /// <inheritdoc/>
     public TimeSpan Duration => _duration;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The decoder plays the source's first video stream, so that is the one asked about.
+    /// </remarks>
+    // [[frame-step-adr/D1]]
+    public bool HasMovingVideo =>
+        _videoDecoder is not null && _demux?.MediaInfo.VideoStreams is [{ IsAttachedPicture: false }, ..];
+
+    /// <inheritdoc/>
+    // [[frame-step-adr/D9]]
+    public bool CanSeek => _demux is DemuxSession { CanSeek: true };
+
+    /// <inheritdoc/>
+    public TimeSpan? LastShownFrame => _pacer?.LastShownFrame;
 
     /// <inheritdoc/>
     public Task? FirstFrameDecoded => _videoDecoder?.FirstFrameDecoded;
@@ -462,42 +490,12 @@ internal sealed class SubstrateMedia : IItemMedia
             onFaulted: _settings.OnPacerFaulted
         );
 
-        // Seat the cap on the gate state this pacer is born into — a runtime prepared while
-        // paused (a playlist advance mid-pause) must not arm the cap against a stopped clock.
-        // OpenGates/CloseGates keep the pair in step from here on (#127).
-        if (!_videoGate.IsOpen)
-            pacer.Pause();
+        _gates.Seat(pacer);
         _pacer = pacer;
     }
 
     /// <inheritdoc/>
-    /// <remarks>
-    /// The gates and the pacer's cap are one decision, so they move together here. The pacer
-    /// knows only the clock, and a clock that is stopped because the gates are shut looks exactly
-    /// like a stalled one — which is how a pause came to force-present the ring a frame at a time
-    /// (#127).
-    /// </remarks>
-    public void OpenGates()
-    {
-        if (_videoDecoder is { } decoder)
-            decoder.PoolWatchdogSuspended = false;
-        _pacer?.Resume();
-        _videoGate.Open();
-        _audioGate.Open();
-    }
-
-    /// <inheritdoc/>
-    public void CloseGates()
-    {
-        _videoGate.Close();
-        _audioGate.Close();
-        _pacer?.Pause();
-
-        // Holders stop releasing while the gates are shut, so a decoder parked at its pool
-        // budget is waiting on purpose (ADR-0081 decision 5).
-        if (_videoDecoder is { } decoder)
-            decoder.PoolWatchdogSuspended = true;
-    }
+    public void SetGates(ItemGates gates) => _gates.Set(gates, _pacer);
 
     /// <inheritdoc/>
     /// <remarks>
@@ -508,7 +506,15 @@ internal sealed class SubstrateMedia : IItemMedia
     public void FlushPacer() => _pacer?.Flush();
 
     /// <inheritdoc/>
-    public void BeginRun(TimelineId timeline, ItemGraphPolicy graph, TimeSpan floor, TimeSpan? end, bool holdForSettle)
+    public void BeginRun(
+        TimelineId timeline,
+        ItemGraphPolicy graph,
+        TimeSpan floor,
+        TimeSpan? end,
+        bool holdForSettle,
+        StillRun? still,
+        Action onAudioBlocks
+    )
     {
         // A seek builds a fresh graph topology; the loop's rewind runs the one it has again,
         // which skips the per-loop teardown and rebuild on a looping item.
@@ -529,19 +535,75 @@ internal sealed class SubstrateMedia : IItemMedia
         // The run starts at the seek floor. The sources refuse what comes before it, so a run
         // behind a closed gate decodes on to its start, and the pacer holds the same floor for the
         // destination frame it settles on.
-        _videoFloor.Arm(floor);
+        //
+        // A still run arms no video floor in any of the three places: the frame it wants starts at
+        // or before the target, and each of them would refuse it. Its selection takes their place.
+        // [[frame-step-adr/D3]]
+        var videoFloor = still is null ? floor : TimeSpan.Zero;
+        _videoFloor.Arm(videoFloor);
         _audioFloor.Arm(floor);
+        _videoPassed = false;
+        _stillFrames.Arm(still);
 
         // What the video floor refuses need not be decoded in full: up to the first frame at or
         // past the floor, the decoder skips the non-reference frames (#784).
         if (_videoDecoder is { } decoder)
-            decoder.PrerollFloor = floor;
+        {
+            decoder.PrerollFloor = videoFloor;
+
+            // A pump that no audio paces would drop video packets out of a still run, so it waits
+            // for room instead. [[frame-step-adr/D2]]
+            decoder.DropNewestWhenQueueFull = still is null && DropsWhenQueueFull;
+
+            // Every frame of a still run is decoded and read back, from its first packet. The
+            // recovery walk sets the same as it starts, and it starts beside the decode, not before.
+            if (still is not null)
+            {
+                decoder.ReadbackEveryN = LatenessRecoveryPolicy.Path[0].ReadbackEveryN;
+                decoder.SetDiscardLevel(LatenessRecoveryPolicy.Path[0].Discard);
+            }
+        }
+
+        // Audio from before the floor is released as it is decoded, so it blocks nothing.
+        // [[frame-step-adr/D2]]
+        if (_audioDecoder is { } audio && _videoDecoder is { } video)
+        {
+            _heldAudio = new HeldAudio(_audioFloor.Pending is null, onAudioBlocks);
+            audio.SendWaiting = _heldAudio.PumpWaits;
+            video.InputWaiting = _heldAudio.VideoWaits;
+        }
 
         // ADR-0057 Stage 2: reset the select-by-clock pacer's per-run drain state so a prior
         // run's "drained" signal can't satisfy this run's end of stream. Done for every run, so
         // a rewind over the retained graph re-arms it too.
-        _pacer?.BeginRun(floor, holdForSettle);
+        _pacer?.BeginRun(videoFloor, holdForSettle, still is not null);
     }
+
+    /// <inheritdoc/>
+    public void RequestStillFrame(StillFrameRequest request, Action<StillFrameLanding> answer) =>
+        _pacer?.RequestStillFrame(request, answer);
+
+    /// <inheritdoc/>
+    public void RequestFirstFrame(Action<StillFrameLanding> answer) => _pacer?.RequestFirstFrame(answer);
+
+    /// <inheritdoc/>
+    public void RetireStillFrame() => _pacer?.RetireStillFrame();
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The readback rate and the discard level of a still run are those a run that plays begins with,
+    /// and the lateness-recovery walk has left them there: it reads no lateness in a still run.
+    /// </remarks>
+    // [[frame-step-adr/D8]]
+    public void PlayStillRun()
+    {
+        if (_videoDecoder is { } decoder)
+            decoder.DropNewestWhenQueueFull = DropsWhenQueueFull;
+        _pacer?.PlayStillRun();
+    }
+
+    // What a run that plays does with a video packet when its decoder's queue is full (ADR-0060).
+    private bool DropsWhenQueueFull => _settings.AudioSink is not null;
 
     /// <summary>
     /// Has the decoders stamp the timeline of the run about to start on everything they decode from
@@ -877,11 +939,15 @@ internal sealed class SubstrateMedia : IItemMedia
             // edges and returns its trunk open.
             WireVideo(
                 graph,
-                BeforeRunEnd(
-                    FromRunFloor(_videoDecoder!.AsSourceNode("video-source"), AdmitVideo),
-                    static frame => frame.Pts
+                _stillFrames.Over(
+                    ToldWhenEmpty(
+                        BeforeRunEnd(
+                            FromRunFloor(_videoDecoder!.AsSourceNode("video-source"), AdmitVideo),
+                            static frame => frame.Pts
+                        )
+                    )
                 ),
-                _videoGate.AsOperator("video-gate"),
+                _gates.Video.AsOperator("video-gate"),
                 _settings.VideoConfigurator,
                 (_pacer ?? (IVideoSink)_settings.VideoSink!).AsSinkNode("video-sink")
             );
@@ -898,7 +964,7 @@ internal sealed class SubstrateMedia : IItemMedia
                         static buffer => buffer.PresentationTime
                     )
                 )
-                .Then(_audioGate.AsOperator("audio-gate"));
+                .Then(_gates.Audio.AsOperator("audio-gate"));
             if (_settings.AudioConfigurator is not null)
                 chain = _settings.AudioConfigurator(chain);
             chain.To(_settings.AudioSink!.AsSinkNode("audio-sink"));
@@ -929,6 +995,30 @@ internal sealed class SubstrateMedia : IItemMedia
                     item.Dispose();
                 }
                 return null;
+            },
+            source.OnError,
+            source.Cleanup,
+            source.OnBudget,
+            source.Emits
+        );
+
+    /// <summary>
+    /// The video <paramref name="source"/>, telling the pacer when it ends having delivered nothing. The
+    /// graph ends only once the audio has too, and a run that starts past the last frame can have a long
+    /// tail of it, so waiting for the graph would leave a request for its first frame open meanwhile.
+    /// </summary>
+    // [[frame-step-adr/D6]]
+    private SourceNode<IVideoFrame> ToldWhenEmpty(SourceNode<IVideoFrame> source) =>
+        new(
+            source.Id,
+            async ct =>
+            {
+                var frame = await source.Body(ct).ConfigureAwait(false);
+                if (frame is not null)
+                    _videoPassed = true;
+                else if (!_videoPassed && !ct.IsCancellationRequested)
+                    _pacer?.SignalNoFrames();
+                return frame;
             },
             source.OnError,
             source.Cleanup,
@@ -992,6 +1082,7 @@ internal sealed class SubstrateMedia : IItemMedia
         }
 
         _audioFloor.Spend();
+        _heldAudio?.ReachesStart();
         if (before == 0)
             return buffer;
         try
@@ -1029,6 +1120,31 @@ internal sealed class SubstrateMedia : IItemMedia
                 return false;
             Spend();
             return true;
+        }
+    }
+
+    /// <summary>
+    /// One run's <see cref="HeldAudioBlock"/>, which the pump's thread and both decode loops feed.
+    /// <paramref name="onBlocks"/> is called outside the lock, on the thread that brought the last part.
+    /// </summary>
+    private sealed class HeldAudio(bool holdsAudio, Action onBlocks)
+    {
+        private readonly Lock _gate = new();
+        private HeldAudioBlock _block = HeldAudioBlock.Start(holdsAudio);
+
+        public void PumpWaits(bool waits) => Take(waits ? HeldAudioEdge.PumpWaits : HeldAudioEdge.PumpGoesOn);
+
+        public void VideoWaits(bool waits) => Take(waits ? HeldAudioEdge.VideoRunsOut : HeldAudioEdge.VideoHasInput);
+
+        public void ReachesStart() => Take(HeldAudioEdge.AudioReachesStart);
+
+        private void Take(HeldAudioEdge edge)
+        {
+            bool blocks;
+            lock (_gate)
+                (_block, blocks) = _block.Step(edge);
+            if (blocks)
+                onBlocks();
         }
     }
 

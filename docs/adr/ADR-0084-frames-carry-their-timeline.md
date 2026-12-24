@@ -19,6 +19,17 @@ implementation: decision 5's table names the join's action on a secondary's new 
 > rule for the PRESENT GAP tracker alone: time the position clock stands still is left out of a
 > frame's wait (#680). A pause keeps the timeline, so following the timeline does not cover it.
 
+> **Amended 2026-12-23.** A paused seek on an item with moving video no longer waits for Play to start
+> a run. It starts one that shows the frame at the target, and that frame carries the run's id
+> ([decision 1 of the frame-step record](../feature-specs/frame-step/adr.md)). It amends decision 2's
+> paused seek and answers open question 4. The Play that follows goes on over that run, so a paused seek
+> and its Play still make one timeline, which starts with the frame the seek showed. A Play that finds the
+> run not complete starts another, with another id
+> ([decision 8 of the frame-step record](../feature-specs/frame-step/adr.md)). A pause that comes before a
+> run has shown a frame ends that run's timeline and starts one for the frame it shows
+> ([decision 7 of that record](../feature-specs/frame-step/adr.md)). No event names it, as none names a
+> seek's (#761). An id is still minted once per run number, after the previous run's work has ended.
+
 > **Amended 2026-10-16.** [Decision 7](#7-every-event-that-starts-a-timeline-names-it) answers open
 > question 5 (#756): the playlist transition and the loop event name the timeline their item presents
 > under, and a run's id is now given when the run takes its number rather than when it starts.
@@ -562,7 +573,9 @@ are decoded, and stamped, before promotion, and a frame is immutable once publis
    should drop an older-timeline frame from the slot.
 4. **A preview on a paused seek.** If any path presents the destination frame before Play, that
    frame must come from a run that minted the new id. The code read for this record found no such
-   path.
+   path. **Answered 2026-12-23 by [decision 1 of the frame-step
+   record](../feature-specs/frame-step/adr.md):** the frame is decoded by a run of its own and carries
+   that run's id.
 5. **Audio-only display.** Should the transport also expose the current timeline id, for example
    on `PlaylistTransition`, so a consumer with no presented frames (#669) can follow it?
    **Answered 2026-10-16 by [decision 7](#7-every-event-that-starts-a-timeline-names-it):** the

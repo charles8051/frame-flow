@@ -112,8 +112,8 @@ internal readonly record struct MediaTimeOrigin(long Microseconds)
 
     /// <summary>
     /// Converts a media-time position back to the container's domain, in microseconds,
-    /// which is the unit a whole-container seek takes.
+    /// which is the unit a whole-container seek takes. Any fraction of one is cut off.
     /// </summary>
     public long ToContainerMicroseconds(TimeSpan mediaTime) =>
-        checked((long)(mediaTime.TotalSeconds * MicrosecondsPerSecond) + Microseconds);
+        checked(mediaTime.Ticks / TimeSpan.TicksPerMicrosecond + Microseconds);
 }

@@ -352,6 +352,11 @@ result in a list, or the one under the cursor (#25).
 
 **Date:** 2026-10-17
 **Status:** Accepted
+**Amended by:** decision 3 of [the frame-step record](../frame-step/adr.md)
+
+*Amended 2026-12-23: "Every run" below is every run that plays. A paused seek starts a still run, whose
+frame can be a non-reference frame from before the seek's target, so that run arms no preroll floor and
+decodes every frame.*
 
 ### Context
 

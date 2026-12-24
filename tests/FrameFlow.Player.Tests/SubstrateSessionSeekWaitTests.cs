@@ -315,7 +315,8 @@ public sealed class SubstrateSessionSeekWaitTests
                     OnRecoverableError: error => _faults.Enqueue(error.Inner ?? new InvalidOperationException(error.Message)),
                     OnCurrentItemChanged: static _ => { },
                     OnLoopRestarted: static (_, _, _) => { },
-                    OnItemFailed: static (_, _, _) => { }
+                    OnItemFailed: static (_, _, _) => { },
+                    OnStillFrameLanded: static (_, _, _) => { }
                 ),
                 HardwareDecodeMode.Disabled
             )

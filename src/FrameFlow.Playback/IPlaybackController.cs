@@ -41,7 +41,79 @@ public interface IPlaybackController : IAsyncDisposable
     Task<Result> PauseAsync(CancellationToken cancellationToken = default);
 
     /// <summary>Seek to <paramref name="position"/> in the media timeline.</summary>
+    /// <remarks>Completes when the seek is accepted. <see cref="SeekToFrameAsync"/> waits for its frame.</remarks>
     Task<Result> SeekAsync(TimeSpan position, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Seek to <paramref name="position"/> in the media timeline, and complete when the frame there has
+    /// been handed to the video sink, or when it is known that none will be.
+    /// </summary>
+    /// <param name="position">Where to seek to.</param>
+    /// <param name="cancellationToken">
+    /// Cancels the returned task. Before the seek has started it cancels the seek too, and after that the
+    /// seek goes on.
+    /// </param>
+    /// <returns>
+    /// What became of the frame. A failed <see cref="Result{T}"/> when the seek was refused, such as one
+    /// with nothing loaded, or when the source, the decoder or the video sink failed before the frame was
+    /// shown.
+    /// </returns>
+    /// <remarks>
+    /// <para>
+    /// While paused, the frame is the last one at or before the position, or the item's first when there is
+    /// none, and the player stays paused. While playing, it is the first frame at or after the position. A
+    /// pause before that one shows completes the call with the frame the player paused on.
+    /// </para>
+    /// <para>
+    /// The wait blocks nothing. A newer seek or play before the frame is shown, or a skip, an unload or a
+    /// dispose, takes its place, and the call completes with <see cref="FrameLandingOutcome.Superseded"/>.
+    /// </para>
+    /// </remarks>
+    // [[frame-step-adr/D6]]
+    Task<Result<FrameLanding>> SeekToFrameAsync(
+        TimeSpan position,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Show the next frame of a paused player, or the one before, and complete when it has been handed to
+    /// the video sink, or when it is known that none will be. The position moves to the frame shown.
+    /// </summary>
+    /// <param name="direction">Which way to step.</param>
+    /// <param name="cancellationToken">
+    /// Cancels the returned task. Before the step has started it cancels the step too, and after that the
+    /// step goes on.
+    /// </param>
+    /// <returns>
+    /// What became of the frame. A failed <see cref="Result{T}"/> when the player cannot be stepped: with
+    /// <see cref="ErrorCategory.InvalidOperation"/> while it plays, or when it has no moving video or no
+    /// video sink, and with <see cref="ErrorCategory.Source"/> when the source cannot seek. Also when the
+    /// source, the decoder or the video sink failed before the frame was shown.
+    /// </returns>
+    /// <remarks>
+    /// <para>
+    /// Await a pause before the first step. One sent while the pause is still waiting its turn finds the
+    /// player playing, and is refused.
+    /// </para>
+    /// <para>
+    /// A step stays inside the item. With no frame left that way it completes with
+    /// <see cref="FrameLandingOutcome.NoFrame"/> and changes nothing. When no frame has been shown since the
+    /// last seek, load or jump, either direction shows the frame at the position.
+    /// </para>
+    /// <para>
+    /// From <see cref="PlaybackState.Ended"/>, a step backward shows the frame before the last one shown and
+    /// leaves the player <see cref="PlaybackState.Paused"/>, also when there is none. A step the item cannot
+    /// take leaves it <see cref="PlaybackState.Ended"/>.
+    /// </para>
+    /// <para>
+    /// One step at a time: a step sent before the last frame has been shown completes with
+    /// <see cref="FrameLandingOutcome.Busy"/> and does nothing. A newer seek or play, or a skip, an unload or
+    /// a dispose, takes the place of one under way, which completes with
+    /// <see cref="FrameLandingOutcome.Superseded"/>.
+    /// </para>
+    /// </remarks>
+    // [[frame-step-adr/D9]]
+    Task<Result<FrameLanding>> StepAsync(StepDirection direction, CancellationToken cancellationToken = default);
 
     /// <summary>Change the repeat/loop mode.</summary>
     Task<Result> SetRepeatModeAsync(RepeatMode mode, CancellationToken cancellationToken = default);

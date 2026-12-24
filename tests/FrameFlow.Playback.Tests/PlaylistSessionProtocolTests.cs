@@ -534,6 +534,38 @@ public sealed class PlaylistSessionProtocolTests
             Assert.Equal(new PlaylistSessionAction.SeekItem(position, Command), step.Awaited);
     }
 
+    [Theory]
+    [InlineData(Run.NotStarted, true)]
+    [InlineData(Run.Playing, true)] // the item refuses it
+    [InlineData(Run.Paused, true)]
+    // A step at Ended was dispatched before the controller saw the end-of-stream.
+    [InlineData(Run.Ended, false)]
+    public void AStep_ReachesTheItemExceptAtEnded(Run run, bool reaches)
+    {
+        var (state, queue) = Setup(run, Slot.Played, Next.Other);
+
+        var (_, afterQueue, step) = Step(state, queue, new PlaylistSessionInput.StepFrame(Command, StepDirection.Backward));
+
+        Assert.Equal(reaches ? Decision.ItemCall : Decision.Complete, Classify(queue, afterQueue, step));
+        if (reaches)
+            Assert.Equal(new PlaylistSessionAction.StepItem(StepDirection.Backward, Command), step.Awaited);
+    }
+
+    [Fact]
+    public void AStepsNewRun_IsTheOneAnEndOfStreamIsComparedWith()
+    {
+        var (state, queue) = Setup(Run.Paused, Slot.Played, Next.Other);
+        (state, queue, _) = Step(state, queue, new PlaylistSessionInput.StepFrame(Command, StepDirection.Backward));
+        (state, queue, _) = Step(state, queue, new PlaylistSessionInput.Outcome(PlaylistOutcome.Ok, CurrentRun + 1));
+
+        // The end the item had reached before the step comes after it.
+        var (after, _, step) = Step(state, queue, new PlaylistSessionInput.EndOfStream(CurrentGeneration, CurrentRun));
+
+        Assert.Null(step.Awaited);
+        Assert.Equal(PlaylistRunState.Paused, after.Run);
+        Assert.Contains(step.Actions, a => a is PlaylistSessionAction.Log { Event: PlaylistSessionLog.StaleEndOfStream });
+    }
+
     [Fact]
     public void WarmUp_LeavesEnded_OnlyOnceTheItemHasWarmed()
     {
@@ -1864,6 +1896,7 @@ public sealed class PlaylistSessionProtocolTests
             new PlaylistSessionInput.Play(Command),
             new PlaylistSessionInput.Pause(Command),
             new PlaylistSessionInput.Seek(Command, TimeSpan.FromSeconds(1)),
+            new PlaylistSessionInput.StepFrame(Command, StepDirection.Forward),
             new PlaylistSessionInput.Rewind(Command),
         ];
 

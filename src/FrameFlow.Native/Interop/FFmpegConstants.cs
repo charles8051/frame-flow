@@ -21,4 +21,16 @@ internal static class FFmpegConstants
     /// after opening and after each seek. Defined in <c>libavformat/avformat.h</c>.
     /// </summary>
     internal const int DispositionAttachedPic = 0x0400;
+
+    /// <summary>
+    /// <c>AVFMTCTX_UNSEEKABLE</c> — set in <c>AVFormatContext.ctx_flags</c> when the demuxer knows
+    /// that the stream cannot be sought. Defined in <c>libavformat/avformat.h</c>.
+    /// </summary>
+    internal const int FormatContextUnseekable = 0x0002;
+
+    /// <summary>
+    /// <c>AVIO_SEEKABLE_NORMAL</c> — set in <c>AVIOContext.seekable</c> when the byte stream can be
+    /// sought by position, as a local file can. Defined in <c>libavformat/avio.h</c>.
+    /// </summary>
+    internal const int IoSeekableNormal = 0x0001;
 }

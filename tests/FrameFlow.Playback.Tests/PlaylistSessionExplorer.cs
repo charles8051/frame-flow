@@ -23,6 +23,7 @@ internal enum ExplorerCommand
     Play,
     Pause,
     Seek,
+    Step,
 }
 
 /// <summary>
@@ -66,6 +67,7 @@ internal enum ExplorerFailures
     Pause = 8,
     Seek = 16,
     Rewind = 32,
+    Step = 64,
 }
 
 /// <summary>
@@ -208,8 +210,8 @@ internal sealed record ExplorerResult(int States, IReadOnlyList<ExplorerViolatio
 /// <b>The moves.</b> From each state, every move that could happen next is explored: the reader takes
 /// its next step (the next input, a continue, or an outcome of the action it awaits, one move per
 /// outcome the model allows); the controller makes its next call once its previous one has completed;
-/// or one of the scenario's events happens. The shell's loop is run over the core exactly as
-/// <see cref="PlaylistSession"/> runs it, one step per move, so events interleave between steps.
+/// a still run starts again further back, or its frame lands; or one of the scenario's events happens.
+/// The shell's loop is run over the core exactly as <see cref="PlaylistSession"/> runs it, one step per move, so events interleave between steps.
 /// </para>
 /// <para>
 /// <b>Pruning.</b> A visited set holds a hash of each state, including the inputs still to arrive, so
@@ -338,6 +340,7 @@ internal sealed class PlaylistSessionExplorer
                 ExplorerCommand.WarmUp => new PlaylistSessionInput.WarmUp(id),
                 ExplorerCommand.Play => new PlaylistSessionInput.Play(id),
                 ExplorerCommand.Pause => new PlaylistSessionInput.Pause(id),
+                ExplorerCommand.Step => new PlaylistSessionInput.StepFrame(id, StepDirection.Forward),
                 _ => new PlaylistSessionInput.Seek(id, SeekPosition),
             };
             yield return (
@@ -348,6 +351,23 @@ internal sealed class PlaylistSessionExplorer
                     NextCall = world.NextCall + 1,
                     AwaitingCommand = id,
                 }
+            );
+        }
+
+        // A still run going further back, as its walk may at any point, with nobody asking.
+        if (world.Runtime is { Opened: true, Model.CanGoFurtherBack: true } still)
+        {
+            yield return (
+                "the still run goes further back",
+                world with { Runtime = still with { Model = still.Model.WentFurtherBack() } }
+            );
+        }
+
+        if (world.Runtime is { Opened: true, Model.CanLand: true } landing)
+        {
+            yield return (
+                "the still run's frame lands",
+                world with { Runtime = landing with { Model = landing.Model.Landed() } }
             );
         }
 
@@ -431,6 +451,11 @@ internal sealed class PlaylistSessionExplorer
                     ),
                 };
 
+            // The play that goes on over the run raises it.
+            case ExplorerEvent.EndOfStream
+                when !world.Disposing && world.Runtime is { Opened: true } still && still.Model.CanReachAnEndItHolds:
+                return world with { Runtime = still with { Model = still.Model.ReachedAnEndItHolds() } };
+
             case ExplorerEvent.Fault
                 when !world.Disposing && world.Runtime is { Opened: true } runtime && !runtime.Model.Disposed:
                 return world with
@@ -496,10 +521,13 @@ internal sealed class PlaylistSessionExplorer
             PlaylistSessionAction.WarmUpItem => ("warm-up", ExplorerFailures.WarmUp, model),
             PlaylistSessionAction.PlayItem => ("play", ExplorerFailures.Play, model.Played()),
             PlaylistSessionAction.PauseItem => ("pause", ExplorerFailures.Pause, model.PausedNow()),
-            PlaylistSessionAction.SeekItem => ("seek", ExplorerFailures.Seek, model.Repositioned()),
+            PlaylistSessionAction.SeekItem => ("seek", ExplorerFailures.Seek, model.Sought()),
+            PlaylistSessionAction.StepItem => ("step", ExplorerFailures.Step, model.CanStep ? model.Stepped() : model),
             _ => ("rewind", ExplorerFailures.Rewind, model.Repositioned()),
         };
-        var repositions = action is PlaylistSessionAction.SeekItem or PlaylistSessionAction.RewindItem;
+        var repositions =
+            action is PlaylistSessionAction.SeekItem or PlaylistSessionAction.RewindItem
+            || (action is PlaylistSessionAction.StepItem && model.CanStep);
 
         // Only a play, or a seek or rewind of an item that is playing, starts a run that presents.
         // A seek or rewind before an item's first play once launched one while the controller
@@ -507,12 +535,32 @@ internal sealed class PlaylistSessionExplorer
         if (succeeded.Launched && !model.Launched && world.State.Run != PlaylistRunState.Playing)
             Violate(ExplorerInvariants.LaunchesWhileNotPlaying, $"{Describe(action)} at {world.State.Run}");
 
-        yield return ($"{name} succeeds", With(world, runtime, succeeded), Ok(succeeded.Run));
+        // An end the run reached while it was still is raised as the play goes on over it, before the
+        // play has completed.
+        var raised = world;
+        if (action is PlaylistSessionAction.PlayItem && succeeded.EndHeld)
+        {
+            succeeded = succeeded.RaisedEndOfStream();
+            raised = world with
+            {
+                Channel = world.Channel.Add(new PlaylistSessionInput.EndOfStream(runtime.Generation, succeeded.Run)),
+            };
+        }
+
+        var cutShort = action is PlaylistSessionAction.PlayItem ? With(world, runtime, model.PlayCutShort()) : world;
+        yield return ($"{name} succeeds", With(raised, runtime, succeeded), Ok(succeeded.Run));
+        if (action is PlaylistSessionAction.PauseItem && model.CanPauseBeforeItsFirstFrame)
+        {
+            var showing = model.PausedBeforeItsFirstFrame();
+            yield return ($"{name} succeeds before the first frame", With(world, runtime, showing), Ok(showing.Run));
+        }
+        if (action is PlaylistSessionAction.StepItem && model.CanStepOn)
+            yield return ($"{name} goes on in the still run", With(world, runtime, model.SteppedOn()), Ok(model.Run));
         if (_scenario.Failures.HasFlag(flag))
-            yield return ($"{name} fails", world, Failed(model.Run));
+            yield return ($"{name} fails", cutShort, Failed(model.Run));
         if (cancellable)
         {
-            var cancelled = world with { AnyCancellation = true };
+            var cancelled = cutShort with { AnyCancellation = true };
             yield return ($"{name} is cancelled", cancelled, Cancelled(model.Run));
             if (repositions)
             {
@@ -639,7 +687,10 @@ internal sealed class PlaylistSessionExplorer
                 && before.Run == PlaylistRunState.Ended
                 && after.Run != PlaylistRunState.Ended
             );
-        if (endReported && awaited is PlaylistSessionAction.PlayItem or PlaylistSessionAction.SeekItem)
+        if (
+            endReported
+            && awaited is PlaylistSessionAction.PlayItem or PlaylistSessionAction.SeekItem or PlaylistSessionAction.StepItem
+        )
         {
             Violate(
                 ExplorerInvariants.PlaysOrSeeksAfterTheEnd,
@@ -897,6 +948,7 @@ internal sealed class PlaylistSessionExplorer
             PlaylistSessionAction.PlayItem a => a.Command,
             PlaylistSessionAction.PauseItem a => a.Command,
             PlaylistSessionAction.SeekItem a => a.Command,
+            PlaylistSessionAction.StepItem a => a.Command,
             PlaylistSessionAction.RewindItem a => a.Command,
             _ => null,
         };

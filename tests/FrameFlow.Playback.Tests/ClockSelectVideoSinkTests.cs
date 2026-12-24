@@ -975,6 +975,9 @@ public sealed partial class ClockSelectVideoSinkTests
         private readonly List<(int Count, TaskCompletionSource Signal)> _waiters = [];
         public bool IsDisposed { get; private set; }
 
+        /// <summary>Runs inside each present call, before the frame is counted.</summary>
+        public Action? OnPresent { get; init; }
+
         public IReadOnlyList<TimeSpan> PresentedPts
         {
             get { lock (_lock) return _pts.ToArray(); }
@@ -982,6 +985,7 @@ public sealed partial class ClockSelectVideoSinkTests
 
         public ValueTask PresentAsync(IVideoFrame frame, CancellationToken ct)
         {
+            OnPresent?.Invoke();
             List<TaskCompletionSource>? ready = null;
             lock (_lock)
             {

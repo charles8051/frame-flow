@@ -1,5 +1,6 @@
 using FrameFlow.Media;
 using FrameFlow.Playback;
+using FrameFlow.Playback.Core;
 using Xunit;
 
 namespace FrameFlow.Playback.Tests;
@@ -63,6 +64,27 @@ public class PlaybackProtocolTests
         );
         // The auto-chain follow-up is HeadersReceived.
         Assert.Equal(PlaybackTrigger.HeadersReceived, d.Actions[^1].FollowUp);
+    }
+
+    [Fact]
+    public void AStep_IsForTheSessionWhilePaused_AndIsSettledAtTheEnd_AndIsInvalidAnywhereElse()
+    {
+        foreach (var state in Enum.GetValues<InternalPlaybackState>())
+        foreach (var direction in Enum.GetValues<StepDirection>())
+        foreach (var refusal in new[] { ItemRefusal.None, ItemRefusal.CannotStep, ItemRefusal.CannotSeek })
+        {
+            var route = PlaybackProtocol.RouteStep(state, direction, hasSession: true, refusal);
+            var expected = state switch
+            {
+                InternalPlaybackState.Paused => StepRoute.Session,
+                InternalPlaybackState.Ended when refusal != ItemRefusal.None => StepRoute.Refused,
+                InternalPlaybackState.Ended when direction == StepDirection.Forward => StepRoute.NoFrame,
+                InternalPlaybackState.Ended => StepRoute.SessionOutOfEnded,
+                _ => StepRoute.InvalidState,
+            };
+            Assert.Equal(expected, route);
+            Assert.Equal(StepRoute.InvalidState, PlaybackProtocol.RouteStep(state, direction, hasSession: false, refusal));
+        }
     }
 
     [Fact]

@@ -313,6 +313,66 @@
     "hasAudio": false
   },
   {
+    "filename": "test-video-h264-vfr.mp4",
+    "durationSeconds": 3,
+    "durationToleranceMs": 350,
+    "width": 320,
+    "height": 240,
+    "expectedVideoFrames": 40,
+    "hasVideo": true,
+    "hasAudio": false
+  },
+  {
+    "filename": "test-av-audio-tail.mp4",
+    "durationSeconds": 3,
+    "durationToleranceMs": 350,
+    "width": 320,
+    "height": 240,
+    "fps": 24,
+    "expectedVideoFrames": 24,
+    "audioSampleRate": 44100,
+    "audioChannels": 2,
+    "hasVideo": true,
+    "hasAudio": true
+  },
+  {
+    "filename": "test-av-sparse-video.mp4",
+    "durationSeconds": 20,
+    "durationToleranceMs": 350,
+    "width": 320,
+    "height": 240,
+    "expectedVideoFrames": 4,
+    "audioSampleRate": 48000,
+    "audioChannels": 2,
+    "hasVideo": true,
+    "hasAudio": true
+  },
+  {
+    "filename": "test-av-long-gop.mp4",
+    "durationSeconds": 12,
+    "durationToleranceMs": 350,
+    "width": 320,
+    "height": 240,
+    "fps": 30,
+    "expectedVideoFrames": 360,
+    "audioSampleRate": 48000,
+    "audioChannels": 2,
+    "hasVideo": true,
+    "hasAudio": true
+  },
+  {
+    "filename": "test-audio-cover.m4a",
+    "durationSeconds": 3,
+    "durationToleranceMs": 350,
+    "width": 320,
+    "height": 240,
+    "expectedVideoFrames": 1,
+    "audioSampleRate": 44100,
+    "audioChannels": 2,
+    "hasVideo": true,
+    "hasAudio": true
+  },
+  {
     "filename": "test-subsecond.mp4",
     "durationSeconds": 0.5,
     "durationToleranceMs": 500,

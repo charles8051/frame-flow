@@ -5,7 +5,9 @@ type: feature-spec
 
 # Frame step: a paused player shows the frame it is on
 
-**Status:** Proposed. Nothing is built. Living document, rewritten as the feature changes.
+**Status:** Accepted. Implemented: a paused seek shows its frame, a pause before the first frame shows one,
+Play goes on from it, a caller can wait for the frame, as the seek bar's drag does, and a paused player
+steps by one frame. See [Phases](#phases). Living document, rewritten as the feature changes.
 
 **Date:** 2026-12-23.
 
@@ -25,18 +27,15 @@ can then scrub a paused video, and an application can step through it.
 
 ## Where it falls short today
 
-- **A paused seek shows nothing.** `ItemRuntimeProtocol` repositions the item and starts no run until
-  Play. The sink keeps the frame from before the seek.
-- **A caller cannot tell when a seek has landed.** `IMediaTransport.SeekAsync` completes when the
-  seek is accepted. `ScrubSeekDispatcher` awaits it to keep one seek in flight, so it sends the next
-  target at once, and each seek cancels the one before it. While a drag goes on, a seek whose walk
-  from the keyframe is longer than the time to the next pointer event may show no frame.
-- **There is no step.** `IMediaTransport` has play, pause and seek (#544).
-- **A seek lands on the frame after the one asked for.** The run's floor admits the first frame at or
-  after the target. The frame on screen at time T is the last one at or before T.
-- **A seek past the last frame's time shows nothing**, because no frame reaches the floor.
-- **Nothing identifies the previous frame.** The only rate is `VideoStreamInfo.FrameRate`, one number
-  for the stream. Subtracting its interval is wrong for a variable frame rate.
+A paused seek shows the frame at its target, also past the last frame. So does a pause that comes before
+a playing item has shown a frame. `SeekToFrameAsync` completes when the frame has been shown, and a drag on
+the seek bar waits for it before it sends the next target. `StepAsync` moves by one frame either way.
+What is left:
+
+- **A playing seek starts on the frame after the one asked for.** The run's floor admits the first frame
+  at or after the target. This stays (decision 3).
+- **On a source that cannot seek, a pause before the first frame shows nothing.** The old picture stays
+  until Play. Some segmented network streams count as such a source (decision 7).
 
 ## Requirements
 
@@ -48,7 +47,8 @@ can then scrub a paused video, and an application can step through it.
 3. **A clip shows its own frames.** A seek to a time in an item's range never shows a frame from
    before the item's start. A seek to the start shows the first frame at or after it.
 4. **`Position` is where Play starts.** After a paused seek it is the target. After a step it is the
-   time of the frame shown. Playing from there has audio and video together.
+   time of the frame shown. A pause never moves it back over sound the audio sink has timed. Playing from
+   there has audio and video together.
 5. **A step moves one frame time.** Forward shows the first frame with a later time than the one shown.
    Backward shows the last frame with an earlier time. Where every frame has its own time, that is the
    next or the previous frame. Neither uses a frame rate, so both hold for a variable one.
@@ -68,6 +68,7 @@ can then scrub a paused video, and an application can step through it.
 ```csharp
 namespace FrameFlow.Player;
 
+// FrameFlow.Playback.IPlaybackController gains the same two.
 public interface IMediaTransport
 {
     // Seeks, and completes when the destination frame has landed. Playing or paused.
@@ -78,6 +79,9 @@ public interface IMediaTransport
     Task<Result<FrameLanding>> StepAsync(
         StepDirection direction, CancellationToken cancellationToken = default);
 }
+
+// In FrameFlow.Playback, next to IPlaybackController, which Player references.
+namespace FrameFlow.Playback;
 
 public enum StepDirection { Forward, Backward }
 
@@ -121,16 +125,21 @@ if (step is { IsSuccess: true, Value.Outcome: FrameLandingOutcome.Shown })
 
 | Case | Result |
 |---|---|
-| Step while `Playing` or `Rebuffering` | Fails, `InvalidOperation`. The caller pauses first. |
-| Step with nothing loaded, in `Error`, on an item with no video, or on a player with no video sink | Fails, `InvalidOperation`. |
-| Step on a source that cannot seek | Fails, `Source`, before anything is stopped (decision 9). |
+| Step while `Playing` or `Rebuffering` | Fails, `InvalidOperation`. The caller pauses first, and awaits the pause: a step sent while the pause still waits its turn, behind a playing seek for example, finds the player playing. |
+| Step with nothing loaded, in `Error`, on an item with no video, or on a player with no video sink | Fails, `InvalidOperation`. A player at `Ended` stays there. |
+| Step on a source that cannot seek | Fails, `Source`, before anything is stopped (decision 9). A player at `Ended` stays there. |
 | Forward on the last frame, or from `Ended` | `NoFrame`. |
 | Forward past the item's end, or backward past its start | `NoFrame`. A step stays in the clip (decision 9). |
 | Backward from `Ended` | Shows the frame before the last one shown. The player is `Paused`, also when there is none. |
+| A step sent as the queue ends, before the player has reached `Ended` | `Superseded`, as a seek is. The next one is a step from `Ended`. |
 | Either step when no frame has been shown since the last seek, load or jump | Shows the frame at `Position`. |
 | A step while another frame has not landed | `Busy`. |
-| A newer seek or play before the frame lands, or a skip or unload that takes effect | The older call completes `Superseded`. A skip before the first play only records itself and supersedes nothing. |
-| Pause before a playing seek's frame lands | The player shows the seek's frame, paused, and the call completes `Shown` (decision 7). |
+| A newer seek or play before the frame lands, or a skip or unload that takes effect | The older call completes `Superseded`. A skip that ends the queue keeps its last item, which still shows its frame. A skip before the first play only records itself and supersedes nothing. |
+| Pause before a playing seek's frame lands, on an item whose clock is the wallclock | The player shows the frame at the seek's target, paused there. The call completes `Shown` with that frame's time (decision 7). |
+| The same, on an item whose clock is the audio sink's | The player shows the frame at the position the sound had reached, and `Position` stays there. The call completes `Shown` with the time of the frame shown, which can be later than the frame at the target (decision 7). |
+| The same, where the pause can show no frame: the source cannot seek, or the position is already at the item's end | The old picture stays. The call completes `Superseded`. |
+| Pause just after Play, before any frame | As the three rows above, from where the run started. |
+| Pause while a paused seek's frame has not landed, or after it has | Nothing changes. The frame still comes. |
 | Dispose, or an error, before the frame lands | Dispose completes the call `Superseded`. An error fails it. |
 | The caller's token is cancelled before the command starts | The command does not run. The task is cancelled. |
 | The caller's token is cancelled later | The task is cancelled. The seek or step goes on. |
@@ -148,6 +157,9 @@ if (step is { IsSuccess: true, Value.Outcome: FrameLandingOutcome.Shown })
 - **`PositionTick` stays silent while paused.** `FrameFlowPositionLabel` polls, so it follows a step.
 - **Timelines.** Each still run has a timeline, and its frames carry it. A forward step that continues
   a still run stays on its timeline.
+- **A refusal comes before `Busy`.** A step that could not be done anyway is told so, also when another
+  frame has not landed.
+- **"Has not landed"** covers a frame that a pause asked for, and a seek that is still being carried out.
 
 ## Cost
 
@@ -157,7 +169,8 @@ if (step is { IsSuccess: true, Value.Outcome: FrameLandingOutcome.Shown })
   that those numbers may skip (decision 3), so phase 1 measures it again.
 - **Later forward steps** cost a hand-off when the next frame is buffered, and one frame's decode
   otherwise.
-- **Play after a paused seek** resumes with no seek once the frame has landed. It costs a walk on an
+- **A pause before the first frame** costs a seek and the decode from the keyframe again (decision 7).
+- **Play after a paused seek** or such a pause resumes with no seek once the frame has landed. It costs a walk on an
   item that has not played before, and when audio had to be dropped (decision 8).
 - **Play after a step** costs a walk on an item with audio.
 - **A stream whose first decodable frame is late**, such as one that refreshes without keyframes, is
@@ -169,8 +182,9 @@ if (step is { IsSuccess: true, Value.Outcome: FrameLandingOutcome.Shown })
 
 1. **A paused seek shows its frame.** The still run, its selection and delivery, the landing inside
    the runtime, a pause before the first frame, and Play from a still run (decisions 1 to 8).
-2. **Waiting for it.** `SeekToFrameAsync`, and the seek bar's drag (decision 6).
-3. **Stepping**, in both directions and from `Ended` (decision 9). Fix #680 first.
+   Built.
+2. **Waiting for it.** `SeekToFrameAsync`, and the seek bar's drag (decision 6). Built.
+3. **Stepping**, in both directions and from `Ended` (decision 9). Built.
 
 Each phase is usable alone.
 
@@ -185,17 +199,23 @@ Each phase is usable alone.
 - **Delivery** (decision 4), a pure step function, checked for each of present, wait and none.
 - **`ItemRuntimeProtocolWalkTests`** gains the still inputs and these invariants:
   - no clock runs and no audio resumes in a still run;
-  - no end of stream is raised by a still run before Play;
+  - no end of stream is raised by a still run before Play, and a run that Play resumes raises its end
+    once;
+  - a Play over a complete still run stops no run and starts none, so nothing plays twice;
   - every request gets one landing, whichever of play, pause, seek, rewind, fault and dispose follows;
   - a delivery with an older number changes nothing;
-  - `Position` moves only by a seek's commit or a step's landing.
+  - a pause starts a still run only over a run that has shown no frame, and a pause of an item that has a
+    still run changes nothing;
+  - `Position` moves only by a seek's commit, a step's landing, or a pause that goes back to the run's
+    start, which only an item paced by the wallclock does.
 - **`PlaylistItemModel`** and the ordering explorer learn the still run and forward its landings.
 - **Shell tests** cover a cancelled token, a sink that throws, and a frame held inside the sink across
   a pause and a step. They wait on the landing or the sink's own signal, never on time (ADR-0072).
 - **Integration,** each by comparing the times of steps with those of a pass over the file: B-frames, a
   start offset, and a step back across a keyframe use corpus files that exist. A variable frame rate,
   audio that outlasts the video, sparse video with audio, and a cover image need new entries in
-  `scripts/generate-test-corpus.cs`.
+  `scripts/generate-test-corpus.cs`. A pause over the gap in the sparse file, and over the audio's tail,
+  wait on the audio sink's first block at the target.
 
 ## Out of scope
 

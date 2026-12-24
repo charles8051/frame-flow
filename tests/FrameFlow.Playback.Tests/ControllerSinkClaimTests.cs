@@ -352,6 +352,12 @@ public sealed class ControllerSinkClaimTests
         public ValueTask SeekAsync(TimeSpan position, CancellationToken cancellationToken = default) =>
             ValueTask.CompletedTask;
 
+        public ValueTask SeekToFrameAsync(TimeSpan position, long request, CancellationToken cancellationToken) =>
+            SeekAsync(position, cancellationToken);
+
+        public ValueTask StepAsync(StepDirection direction, long request, CancellationToken cancellationToken) =>
+            throw new NotSupportedException("Nothing here steps.");
+
         public ValueTask DisposeAsync()
         {
             log.Add("session disposed");

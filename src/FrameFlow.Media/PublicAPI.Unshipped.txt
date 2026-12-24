@@ -517,10 +517,13 @@ FrameFlow.Media.SampleAspectRatio.SampleAspectRatio() -> void
 FrameFlow.Media.SampleAspectRatio.SampleAspectRatio(int Numerator, int Denominator) -> void
 FrameFlow.Media.SampleAspectRatio.Value.get -> double
 FrameFlow.Media.ScrubSeekDispatcher
+FrameFlow.Media.ScrubSeekDispatcher.Drag(System.TimeSpan target) -> void
+FrameFlow.Media.ScrubSeekDispatcher.EndDrag() -> void
 FrameFlow.Media.ScrubSeekDispatcher.IsSeeking.get -> bool
 FrameFlow.Media.ScrubSeekDispatcher.LastRequested.get -> System.TimeSpan
 FrameFlow.Media.ScrubSeekDispatcher.Request(System.TimeSpan target) -> void
 FrameFlow.Media.ScrubSeekDispatcher.ScrubSeekDispatcher(System.Func<System.TimeSpan, System.Threading.Tasks.Task!>! seek) -> void
+FrameFlow.Media.ScrubSeekDispatcher.ScrubSeekDispatcher(System.Func<System.TimeSpan, System.Threading.Tasks.Task!>! seek, System.Func<System.TimeSpan, System.Threading.CancellationToken, System.Threading.Tasks.Task!>! seekToFrame) -> void
 FrameFlow.Media.SeekState
 FrameFlow.Media.SeekState.NotSeeking = 0 -> FrameFlow.Media.SeekState
 FrameFlow.Media.SeekState.SeekInProgress = 2 -> FrameFlow.Media.SeekState
@@ -562,6 +565,8 @@ FrameFlow.Media.VideoStreamInfo.FrameRate.get -> double
 FrameFlow.Media.VideoStreamInfo.FrameRate.init -> void
 FrameFlow.Media.VideoStreamInfo.Height.get -> int
 FrameFlow.Media.VideoStreamInfo.Height.init -> void
+FrameFlow.Media.VideoStreamInfo.IsAttachedPicture.get -> bool
+FrameFlow.Media.VideoStreamInfo.IsAttachedPicture.init -> void
 FrameFlow.Media.VideoStreamInfo.Rotation.get -> FrameFlow.Media.VideoRotation
 FrameFlow.Media.VideoStreamInfo.Rotation.init -> void
 FrameFlow.Media.VideoStreamInfo.SampleAspectRatio.get -> FrameFlow.Media.SampleAspectRatio

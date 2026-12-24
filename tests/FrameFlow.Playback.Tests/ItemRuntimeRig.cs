@@ -36,6 +36,9 @@ internal sealed class ItemRuntimeRig : IAsyncDisposable
     private readonly List<(string Work, int Count, TaskCompletionSource Done)> _awaitedLetGo = [];
     private readonly ConcurrentQueue<bool> _endsOfStreamInStep = new();
     private readonly bool _latenessRecovery;
+    private readonly List<(StillFrameLanding Landing, TimelineId Timeline)> _landings = [];
+    private readonly List<long?> _landedRequests = [];
+    private readonly List<(int Count, TaskCompletionSource<(StillFrameLanding, TimelineId)> Landed)> _awaitedLandings = [];
 
     private ItemRuntimeRig(
         MediaShape shape,
@@ -51,7 +54,7 @@ internal sealed class ItemRuntimeRig : IAsyncDisposable
         Log = new RigLog();
         Media = new FakeItemMedia(shape, Log);
         Opener = new FakeMediaOpener(Media, Log);
-        Audio = new RecordingAudioSink(Log);
+        Audio = shape.AudioMasters ? new RecordingClockAudioSink(Log) : new RecordingAudioSink(Log);
         Clock = new RigClock(clockTime);
         Session = new SubstrateSession(
             videoSink,
@@ -75,7 +78,8 @@ internal sealed class ItemRuntimeRig : IAsyncDisposable
                 },
                 OnCurrentItemChanged: static _ => { },
                 OnLoopRestarted: static (_, _, _) => { },
-                OnItemFailed: static (_, _, _) => { }
+                OnItemFailed: static (_, _, _) => { },
+                OnStillFrameLanded: OnStillFrameLanded
             ),
             HardwareDecodeMode.Disabled,
             loggerFactory: Warnings,
@@ -222,6 +226,59 @@ internal sealed class ItemRuntimeRig : IAsyncDisposable
         lock (_gate)
             _awaitedSteps.Add((step, taken));
         return taken.Task;
+    }
+
+    /// <summary>Completes with the <paramref name="count"/>-th answer to a paused seek's request for its frame.</summary>
+    public Task<(StillFrameLanding Landing, TimelineId Timeline)> Landed(int count = 1)
+    {
+        var landed = new TaskCompletionSource<(StillFrameLanding, TimelineId)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_gate)
+        {
+            if (_landings.Count >= count)
+                landed.TrySetResult(_landings[count - 1]);
+            else
+                _awaitedLandings.Add((count, landed));
+        }
+        return landed.Task;
+    }
+
+    /// <summary>Every answer so far.</summary>
+    public IReadOnlyList<(StillFrameLanding Landing, TimelineId Timeline)> Landings
+    {
+        get
+        {
+            lock (_gate)
+                return [.. _landings];
+        }
+    }
+
+    /// <summary>The number of the request each answer so far was for, in the order they came.</summary>
+    public IReadOnlyList<long?> LandedRequests
+    {
+        get
+        {
+            lock (_gate)
+                return [.. _landedRequests];
+        }
+    }
+
+    private void OnStillFrameLanded(long? request, StillFrameLanding landing, TimelineId timeline)
+    {
+        List<TaskCompletionSource<(StillFrameLanding, TimelineId)>> landed = [];
+        lock (_gate)
+        {
+            _landedRequests.Add(request);
+            _landings.Add((landing, timeline));
+            _awaitedLandings.RemoveAll(a =>
+            {
+                if (a.Count != _landings.Count)
+                    return false;
+                landed.Add(a.Landed);
+                return true;
+            });
+        }
+        foreach (var l in landed)
+            l.TrySetResult((landing, timeline));
     }
 
     /// <summary>Completes once the session has raised <paramref name="count"/> ends of stream.</summary>
@@ -377,6 +434,12 @@ internal sealed class WarningLog : ILoggerFactory, ILogger
 /// <summary>What the fake media holds: which streams have a decoder, and whether there is a pacer.</summary>
 internal sealed record MediaShape(bool Video, bool Audio, bool Pacer)
 {
+    /// <summary>The video is an attached picture, as an audio file's cover is.</summary>
+    public bool Picture { get; init; }
+
+    /// <summary>The audio sink is a clock source, so it masters the item's clock.</summary>
+    public bool AudioMasters { get; init; }
+
     public static readonly MediaShape AudioAndVideo = new(Video: true, Audio: true, Pacer: true);
     public static readonly MediaShape VideoOnly = new(Video: true, Audio: false, Pacer: true);
     public static readonly MediaShape AudioOnly = new(Video: false, Audio: true, Pacer: false);
@@ -561,6 +624,12 @@ internal sealed class FakeItemMedia : IItemMedia
     private int _runs;
     private TimeSpan _floor;
     private TaskCompletionSource? _seekHold;
+    private readonly List<StillRun> _stillRuns = [];
+    private readonly List<Action> _audioBlocks = [];
+    private readonly List<Action<StillFrameLanding>> _stillRequests = [];
+    private readonly List<(int Count, TaskCompletionSource<Action<StillFrameLanding>> Asked)> _awaitedRequests = [];
+    private readonly List<Action<StillFrameLanding>> _firstFrameRequests = [];
+    private readonly List<(int Count, TaskCompletionSource<Action<StillFrameLanding>> Asked)> _awaitedFirstFrames = [];
 
     public FakeItemMedia(MediaShape shape, RigLog log)
     {
@@ -673,6 +742,22 @@ internal sealed class FakeItemMedia : IItemMedia
     public TimeSpan Duration { get; init; } = TimeSpan.FromSeconds(10);
 
     public Task? FirstFrameDecoded => _shape.Video ? _firstFrame.Task : null;
+
+    public bool HasMovingVideo => _shape is { Video: true, Picture: false };
+
+    public bool CanSeek { get; set; } = true;
+
+    /// <summary>
+    /// Whether the run begun last has shown a frame, if it plays, as the test sets it. True by default.
+    /// </summary>
+    public bool HasShownFrame { get; set; } = true;
+
+    /// <summary>The time of that frame, as the test sets it.</summary>
+    public TimeSpan ShownAt { get; set; } = TimeSpan.FromSeconds(1);
+
+    private volatile bool _stillRun;
+
+    public TimeSpan? LastShownFrame => HasShownFrame && !_stillRun ? ShownAt : null;
 
     /// <summary>The shared device the video decoder decodes on, as the test set it. Null by default.</summary>
     public HardwareDevice? BoundDevice { get; set; }
@@ -791,11 +876,11 @@ internal sealed class FakeItemMedia : IItemMedia
         }
     }
 
-    public void OpenGates() => _log.Add("OpenGates");
-
-    public void CloseGates()
+    public void SetGates(ItemGates gates)
     {
-        _log.Add("CloseGates");
+        _log.Add($"SetGates({gates})");
+        if (gates != ItemGates.Closed)
+            return;
         Task? hold;
         lock (_gate)
             hold = _closeGatesHold?.Task;
@@ -807,9 +892,19 @@ internal sealed class FakeItemMedia : IItemMedia
 
     public void FlushPacer() => Native("FlushPacer");
 
-    public void BeginRun(TimelineId timeline, ItemGraphPolicy graph, TimeSpan floor, TimeSpan? end, bool holdForSettle)
+    public void BeginRun(
+        TimelineId timeline,
+        ItemGraphPolicy graph,
+        TimeSpan floor,
+        TimeSpan? end,
+        bool holdForSettle,
+        StillRun? still,
+        Action onAudioBlocks
+    )
     {
-        Native($"BeginRun({graph}, floor {floor.TotalSeconds:0.###}, end {end?.TotalSeconds.ToString("0.###") ?? "none"}, hold {holdForSettle})");
+        var wanted = still?.Start.Bound is { Kind: not StillFrameBoundKind.Covering } step ? $" {step.Kind} {step.Time.TotalSeconds:0.###}" : "";
+        var selects = still is null ? "" : $", still{wanted} from {(still.Start.FromSourceStart ? "the start" : "the target or before")}";
+        Native($"BeginRun({graph}, floor {floor.TotalSeconds:0.###}, end {end?.TotalSeconds.ToString("0.###") ?? "none"}, hold {holdForSettle}{selects})");
         if (FailBeginRun is { } failure)
         {
             FailBeginRun = null;
@@ -820,7 +915,105 @@ internal sealed class FakeItemMedia : IItemMedia
             _runs++;
             _floor = floor;
             _timelines.Add(timeline);
+            _audioBlocks.Add(onAudioBlocks);
+            _stillRun = still is not null;
+            if (still is not null)
+                _stillRuns.Add(still);
         }
+    }
+
+    /// <summary>Has the <paramref name="run"/>-th run, counted from one, say that its audio blocks its video.</summary>
+    public void BlockOnTheAudio(int run)
+    {
+        Action waiting;
+        lock (_gate)
+            waiting = _audioBlocks[run - 1];
+        waiting();
+    }
+
+    /// <summary>The still runs started, in order. A test ends the walk of one through its callback.</summary>
+    public IReadOnlyList<StillRun> StillRuns
+    {
+        get
+        {
+            lock (_gate)
+                return [.. _stillRuns];
+        }
+    }
+
+    public void RequestStillFrame(StillFrameRequest request, Action<StillFrameLanding> answer)
+    {
+        var after = request.After is { } shown ? $", after {shown.TotalSeconds:0.###}" : "";
+        _log.Add($"RequestStillFrame({request.Number}{after})");
+        List<TaskCompletionSource<Action<StillFrameLanding>>> asked = [];
+        lock (_gate)
+        {
+            _stillRequests.Add(answer);
+            _awaitedRequests.RemoveAll(a =>
+            {
+                if (a.Count != _stillRequests.Count)
+                    return false;
+                asked.Add(a.Asked);
+                return true;
+            });
+        }
+        foreach (var a in asked)
+            a.TrySetResult(answer);
+    }
+
+    public void RequestFirstFrame(Action<StillFrameLanding> answer)
+    {
+        _log.Add("RequestFirstFrame");
+        List<TaskCompletionSource<Action<StillFrameLanding>>> asked = [];
+        lock (_gate)
+        {
+            _firstFrameRequests.Add(answer);
+            _awaitedFirstFrames.RemoveAll(a =>
+            {
+                if (a.Count != _firstFrameRequests.Count)
+                    return false;
+                asked.Add(a.Asked);
+                return true;
+            });
+        }
+        foreach (var a in asked)
+            a.TrySetResult(answer);
+    }
+
+    /// <summary>Completes with what answers the <paramref name="count"/>-th request for the first frame of a run that plays.</summary>
+    public Task<Action<StillFrameLanding>> FirstFrameAsked(int count = 1)
+    {
+        var asked = new TaskCompletionSource<Action<StillFrameLanding>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_gate)
+        {
+            if (_firstFrameRequests.Count >= count)
+                asked.TrySetResult(_firstFrameRequests[count - 1]);
+            else
+                _awaitedFirstFrames.Add((count, asked));
+        }
+        return asked.Task;
+    }
+
+    public void RetireStillFrame() => _log.Add("RetireStillFrame");
+
+    public void PlayStillRun()
+    {
+        _log.Add("PlayStillRun");
+        _stillRun = false;
+    }
+
+    /// <summary>Completes with what answers the <paramref name="count"/>-th delivery asked of the pacer.</summary>
+    public Task<Action<StillFrameLanding>> StillFrameAsked(int count = 1)
+    {
+        var asked = new TaskCompletionSource<Action<StillFrameLanding>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_gate)
+        {
+            if (_stillRequests.Count >= count)
+                asked.TrySetResult(_stillRequests[count - 1]);
+            else
+                _awaitedRequests.Add((count, asked));
+        }
+        return asked.Task;
     }
 
     /// <summary>The timeline each run started on, in the order the runs started.</summary>
@@ -899,7 +1092,12 @@ internal sealed class FakeItemMedia : IItemMedia
         if (hold is not null)
             await hold.ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
+        if (FailSeek is { } ex)
+            throw ex;
     }
+
+    /// <summary>Set, a demuxer seek throws it.</summary>
+    public Exception? FailSeek { get; set; }
 
     public void ResetForSeek() => Native("ResetForSeek");
 
@@ -1001,10 +1199,29 @@ internal sealed class FakeMediaOpener(FakeItemMedia media, RigLog log) : IItemMe
 }
 
 /// <summary>An audio sink that records each call into the rig's log.</summary>
-internal sealed class RecordingAudioSink(RigLog log) : IAudioSink
+internal class RecordingAudioSink(RigLog log) : IAudioSink
 {
     /// <summary>The call that throws: "Activate", "Pause", "Resume" or "Deactivate".</summary>
     public string? Fail { get; set; }
+
+    private readonly TaskCompletionSource _resumeEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _resumeReleased = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private volatile bool _holdResume;
+
+    /// <summary>
+    /// Holds each resume from now on until <see cref="ReleaseResume"/>, or until its token is cancelled.
+    /// Completes once one is held.
+    /// </summary>
+    public Task HoldResume()
+    {
+        _holdResume = true;
+        return _resumeEntered.Task;
+    }
+
+    public void ReleaseResume() => _resumeReleased.TrySetResult();
+
+    /// <summary>Runs once inside the next pause, as what goes on while the sink pauses.</summary>
+    public Action? WhilePausing { get; set; }
 
     public ValueTask PresentAsync(IAudioBuffer buffer, CancellationToken ct)
     {
@@ -1023,12 +1240,32 @@ internal sealed class RecordingAudioSink(RigLog log) : IAudioSink
     private ValueTask Call(string what, CancellationToken cancellationToken)
     {
         log.Add($"Audio.{what}");
+        if (what == "Pause" && WhilePausing is { } during)
+        {
+            WhilePausing = null;
+            during();
+        }
         if (Fail == what)
             return ValueTask.FromException(new InvalidOperationException($"The audio sink's {what} failed."));
+        if (what == "Resume" && _holdResume)
+        {
+            _resumeEntered.TrySetResult();
+            return new ValueTask(_resumeReleased.Task.WaitAsync(cancellationToken));
+        }
         return ValueTask.CompletedTask;
     }
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+}
+
+/// <summary>One that is a clock source too, so the session paces the item by it.</summary>
+internal sealed class RecordingClockAudioSink(RigLog log) : RecordingAudioSink(log), IClockSource
+{
+    public TimeSpan Latest => TimeSpan.Zero;
+
+    // Nothing in the rig waits on it: the fake media paces no frames.
+    public ValueTask WaitUntilAsync(TimeSpan target, CancellationToken cancellationToken = default) =>
+        new(new TaskCompletionSource().Task.WaitAsync(cancellationToken));
 }
 
 /// <summary>The position clock, whose position read can be made to throw, as an app's clock may.</summary>

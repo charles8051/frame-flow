@@ -120,22 +120,57 @@ public sealed class TimelineBreakTests : IClassFixture<FfmpegBootstrapFixture>
     }
 
     [RequiresFfmpegAndCorpusFact]
-    public async Task ASeekWhilePaused_StartsANewTimeline_AtThePlayThatFollows()
+    public async Task ASeekWhilePaused_StartsANewTimelineForItsFrame_WhichThePlayThatFollowsGoesOnOver()
     {
-        var rig = await Rig.BuildAsync(Corpus(Fixture));
-        await using (rig)
+        // The seek shows its frame in a run of its own, and the play goes on over that run, so its
+        // frame, the frames after it and the audio from the target are one timeline. The play waits
+        // for the seek's answer, which the player does not give, so this drives the item's session: a
+        // play that arrives as the frame reaches the sink may be ahead of the answer, and starts a run.
+        var video = new TimelineRecordingVideoSink();
+        var audio = new TimelineRecordingAudioSink();
+        var landed = new TaskCompletionSource<TimelineId>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var session = new SubstrateSession(
+            video,
+            audio,
+            new PlaybackClock(),
+            new SessionCallbacks(
+                OnEndOfStream: static () => { },
+                OnWorkerFaulted: error => landed.TrySetException(error),
+                OnBufferReady: static () => { },
+                OnBufferUnderrun: static () => { },
+                OnRecoverableError: static _ => { },
+                OnCurrentItemChanged: static _ => { },
+                OnLoopRestarted: static (_, _, _) => { },
+                OnItemFailed: static (_, _, _) => { },
+                OnStillFrameLanded: (_, _, timeline) => landed.TrySetResult(timeline)
+            ),
+            HardwareDecodeMode.Disabled
+        );
+        await using (session)
         {
-            await rig.PlayAsync();
-            await rig.WhenBothReach(Played, skip: (0, 0));
-            Assert.True((await rig.Player.PauseAsync()).IsSuccess);
-            var mark = rig.Mark();
+            await session.InitializeAsync(Corpus(Fixture)).AsTask().WaitAsync(Bound);
+            await session.PlayAsync().AsTask().WaitAsync(Bound);
+            await WhenBothReach(Played);
+            await session.PauseAsync().AsTask().WaitAsync(Bound);
 
-            Assert.True((await rig.Player.SeekAsync(Target)).IsSuccess);
-            Assert.True((await rig.Player.PlayAsync()).IsSuccess);
-            await rig.WhenBothReach(PastTarget, skip: mark);
+            await session.SeekAsync(Target).AsTask().WaitAsync(Bound);
+            var timeline = await landed.Task.WaitAsync(Bound);
+            await session.PlayAsync().AsTask().WaitAsync(Bound);
+            await WhenBothReach(PastTarget, timeline);
         }
 
-        AssertOneBreak(rig, after: Target);
+        AssertOneBreak(
+            AssertEachBreakStartsANewTimeline(video.Recorder.Items, "video"),
+            AssertEachBreakStartsANewTimeline(audio.Recorder.Items, "audio"),
+            after: Target
+        );
+
+        Task WhenBothReach(TimeSpan pts, TimelineId? on = null) =>
+            Task.WhenAll(
+                    video.Recorder.WhenDelivered(i => i.Pts >= pts && (on is null || i.Timeline == on), 0),
+                    audio.Recorder.WhenDelivered(i => i.Pts >= pts && (on is null || i.Timeline == on), 0)
+                )
+                .WaitAsync(Bound);
     }
 
     [RequiresFfmpegAndCorpusFact]
@@ -378,6 +413,11 @@ public sealed class TimelineBreakTests : IClassFixture<FfmpegBootstrapFixture>
     private static void AssertOneBreak(Rig rig, TimeSpan after)
     {
         var (video, audio) = rig.Segments();
+        AssertOneBreak(video, audio, after);
+    }
+
+    private static void AssertOneBreak(IReadOnlyList<Segment> video, IReadOnlyList<Segment> audio, TimeSpan after)
+    {
         Assert.Equal(2, video.Count);
         Assert.Equal(2, audio.Count);
         AssertSameTimelines(video, audio);

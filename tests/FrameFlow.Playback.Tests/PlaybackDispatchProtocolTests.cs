@@ -2,6 +2,7 @@ using Microsoft.Extensions.Time.Testing;
 using System.Collections.Concurrent;
 using FrameFlow.Media;
 using FrameFlow.Playback;
+using FrameFlow.Playback.Core;
 using FrameFlow.Playback.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
@@ -1365,12 +1366,113 @@ public sealed class PlaybackDispatchProtocolTests
             "Ended-seek did not re-warm through the InitialBuffering re-entry."
         );
 
-        // The real seek to the requested position ran on the background seek runner.
+        // The real seek to the requested position reached the session.
         await CompletesWithin(session.FirstSeek.Task, TimeSpan.FromSeconds(5));
         Assert.True(
             Volatile.Read(ref session.SeekCalls) >= 1,
             "Ended-seek did not launch the session seek runner."
         );
+    }
+
+    // ── The order commands reach the session in ─────────────────────────────
+
+    [Fact]
+    public async Task ASeek_HasReachedTheSession_WhenItIsAccepted_SoWhatFollowsCannotOvertakeIt()
+    {
+        var (controller, session) = NewController();
+        await using var _ = controller;
+        await controller.LoadAsync(new FakeSource());
+
+        // Nothing is waited for but the acceptance, after which a pool thread may still have to start.
+        Assert.True((await controller.SeekAsync(TimeSpan.FromSeconds(3))).IsSuccess);
+        Assert.Equal(["seek 3"], session.Calls);
+
+        var play = controller.PlayAsync();
+        var second = controller.SeekAsync(TimeSpan.FromSeconds(4));
+        var pause = controller.PauseAsync();
+        foreach (var command in new[] { play, second, pause })
+            Assert.True((await command.WaitAsync(TimeSpan.FromSeconds(30))).IsSuccess);
+        Assert.Equal(["seek 3", "play", "seek 4", "pause"], session.Calls);
+    }
+
+    [Fact]
+    public async Task AStepReachesTheSession_AfterTheSeekBeforeIt_AndBeforeThePlayAfterIt()
+    {
+        var (controller, session) = NewController();
+        await using var _ = controller;
+        await controller.LoadAsync(new FakeSource());
+
+        // Each is sent without waiting for the one before.
+        var seek = controller.SeekAsync(TimeSpan.FromSeconds(3));
+        var step = controller.StepAsync(StepDirection.Forward);
+        var play = controller.PlayAsync();
+        await Task.WhenAll(seek, step, play).WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Equal(["seek 3", "step Forward", "play"], session.Calls);
+    }
+
+    [Fact]
+    public async Task AStepTheSessionThrowsOnAtOnce_FailsItsCall_AndThePlayer_AndTheDispatchLoopGoesOn()
+    {
+        var thrown = new InvalidOperationException("Refused before any await.");
+        var session = new FakeSession { StepThrows = thrown };
+        var (controller, _, _) = NewControllerWithFactory(session);
+        await using var _d = controller;
+        var raised = new TaskCompletionSource<PlaybackError>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var errors = controller.ErrorOccurred.Subscribe(new Relay<PlaybackError>(e => raised.TrySetResult(e)));
+        await controller.LoadAsync(new FakeSource());
+
+        var step = await controller.StepAsync(StepDirection.Backward).WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Same(thrown, step.Error?.Inner);
+        Assert.Same(thrown, (await raised.Task.WaitAsync(TimeSpan.FromSeconds(30))).Inner);
+        Assert.True((await controller.SetRepeatModeAsync(RepeatMode.One).WaitAsync(TimeSpan.FromSeconds(30))).IsSuccess);
+        Assert.Equal(PlaybackState.Error, controller.State);
+    }
+
+    [Fact]
+    public async Task ASeekTheSessionThrowsOnAtOnce_FailsThePlayer_AndTheDispatchLoopGoesOn()
+    {
+        var thrown = new InvalidOperationException("Refused before any await.");
+        var session = new FakeSession { SeekThrows = thrown };
+        var (controller, _, _) = NewControllerWithFactory(session);
+        await using var _d = controller;
+        var raised = new TaskCompletionSource<PlaybackError>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var errors = controller.ErrorOccurred.Subscribe(new Relay<PlaybackError>(e => raised.TrySetResult(e)));
+        await controller.LoadAsync(new FakeSource());
+
+        // Accepted, as any seek is: the failure is its outcome.
+        Assert.True((await controller.SeekAsync(TimeSpan.FromSeconds(3))).IsSuccess);
+
+        Assert.Same(thrown, (await raised.Task.WaitAsync(TimeSpan.FromSeconds(30))).Inner);
+        Assert.True((await controller.SetRepeatModeAsync(RepeatMode.One).WaitAsync(TimeSpan.FromSeconds(30))).IsSuccess);
+        Assert.Equal(PlaybackState.Error, controller.State);
+        Assert.Equal(SeekState.NotSeeking, controller.SeekingState);
+    }
+
+    [Fact]
+    public async Task AnOutcomeThatIsThereAtOnce_DoesNotHoldTheDispatchLoop_WhenItsQueueIsFull()
+    {
+        var session = new FakeSession
+        {
+            PlayBlocker = new(TaskCreationOptions.RunContinuationsAsynchronously),
+            SeekThrows = new InvalidOperationException("Refused before any await."),
+        };
+        var (controller, _, _) = NewControllerWithFactory(session);
+        await using var _d = controller;
+        await controller.LoadAsync(new FakeSource());
+
+        // The loop is inside a play while a seek and more commands than the queue holds pile up. The
+        // seek's outcome then finds no room until the loop makes some.
+        var commands = new List<Task<Result>> { controller.PlayAsync() };
+        await session.PlayEntered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        commands.Add(controller.SeekAsync(TimeSpan.FromSeconds(3)));
+        for (var i = 0; i < 200; i++)
+            commands.Add(controller.SetRepeatModeAsync(i % 2 == 0 ? RepeatMode.One : RepeatMode.Off));
+        session.PlayBlocker.SetResult();
+
+        foreach (var result in await Task.WhenAll(commands).WaitAsync(TimeSpan.FromSeconds(30)))
+            Assert.True(result.IsSuccess, result.Error?.Message);
     }
 
     // Waits for a signal without throwing when it does not come, so the assertion that follows
@@ -1444,6 +1546,14 @@ public sealed class PlaybackDispatchProtocolTests
         public bool Disposed;
         public Exception? InitializeThrows;
         public Exception? WarmUpThrows;
+
+        /// <summary>When set, <see cref="SeekAsync"/> throws it before it returns a task.</summary>
+        public Exception? SeekThrows;
+
+        private readonly ConcurrentQueue<string> _calls = new();
+
+        /// <summary>The plays, pauses, seeks and steps, in the order they came.</summary>
+        public string[] Calls => [.. _calls];
 
         /// <summary>The run the session reports. A test advances it to stand for a seek.</summary>
         public int RunNumber { get; set; }
@@ -1524,6 +1634,7 @@ public sealed class PlaybackDispatchProtocolTests
 
         public ValueTask PlayAsync(CancellationToken cancellationToken = default)
         {
+            _calls.Enqueue("play");
             Interlocked.Increment(ref PlayCalls);
             if (PlayBlocker is { } blocker)
             {
@@ -1544,7 +1655,27 @@ public sealed class PlaybackDispatchProtocolTests
 
         public ValueTask PauseAsync(CancellationToken cancellationToken = default)
         {
+            _calls.Enqueue("pause");
             Interlocked.Increment(ref PauseCalls);
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask SeekToFrameAsync(TimeSpan position, long request, CancellationToken cancellationToken) =>
+            SeekAsync(position, cancellationToken);
+
+        /// <summary>When set, <see cref="StepAsync"/> throws it before it returns a task.</summary>
+        public Exception? StepThrows;
+
+        public ValueTask StepAsync(StepDirection direction, long request, CancellationToken cancellationToken)
+        {
+            _calls.Enqueue($"step {direction}");
+            _callbacks.OnStillFrameLanded(
+                request,
+                StepThrows is { } failure ? StillFrameLanding.Failed(failure) : StillFrameLanding.Superseded,
+                TimelineId.None
+            );
+            if (StepThrows is { } ex)
+                throw ex;
             return ValueTask.CompletedTask;
         }
 
@@ -1553,15 +1684,16 @@ public sealed class PlaybackDispatchProtocolTests
             CancellationToken cancellationToken = default
         )
         {
+            _calls.Enqueue($"seek {position.TotalSeconds}");
             Interlocked.Increment(ref SeekCalls);
             FirstSeek.TrySetResult();
+            if (SeekThrows is { } ex)
+                throw ex;
             return ValueTask.CompletedTask;
         }
 
         /// <summary>
-        /// Completes on the first <see cref="SeekAsync"/>. The controller runs seeks on a
-        /// background runner, so a test waits on this rather than polling
-        /// <see cref="SeekCalls"/> against a deadline.
+        /// Completes on the first <see cref="SeekAsync"/>.
         /// </summary>
         public TaskCompletionSource FirstSeek { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);

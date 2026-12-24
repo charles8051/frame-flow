@@ -19,9 +19,9 @@ Terms used throughout:
 ## Decision 1: a paused item can have a still run
 
 **Date:** 2026-12-23
-**Status:** Proposed
-**Amends, when accepted:** ADR-0076's item model and ADR-0084 decision 2, which both say a paused seek
-starts no run until Play.
+**Status:** Accepted. Implemented (2026-12-23) for a paused seek.
+**Amends:** ADR-0076's item model and ADR-0084 decision 2, which both said a paused seek starts no run
+until Play.
 
 ### Context
 
@@ -68,9 +68,8 @@ picture, which the demuxer has to report on `VideoStreamInfo`.
 ## Decision 2: a still run keeps its audio until the audio blocks the picture
 
 **Date:** 2026-12-23
-**Status:** Proposed
-**Amends, when accepted:** ADR-0060, which has video packets dropped on a full queue whenever audio is
-consumed.
+**Status:** Accepted. Implemented (2026-12-23).
+**Amends:** ADR-0060, which has video packets dropped on a full queue whenever audio is consumed.
 
 ### Context
 
@@ -82,16 +81,44 @@ target and never reach that. Sparse video, audio muxed far ahead, and a series o
 
 - **The audio is held at the gate.** The audio floor has already trimmed it to the target, so Play can
   start from it.
-- **It is dropped when it blocks.** When the pump waits on the audio queue while a delivery is
-  outstanding, the core has the audio gate release what reaches it, for the rest of the run. The run is
-  marked as having no audio, and Play repositions (decision 8).
+- **It is dropped when it blocks.** When the audio blocks the picture while a delivery is outstanding, the
+  core has the audio gate release what reaches it, for the rest of the run. The run is marked as having no
+  audio, and Play repositions (decision 8).
+- **It blocks when the pump waits on the audio queue and the video decoder has no packet left.** *Amended
+  2026-12-23.* The pump's wait alone was the signal at first. The pump reads far faster than the video
+  decoder decodes, so on a file longer than a few seconds it has queued the 2.7 s of audio past the target
+  while most of the packets that lead to the frame still wait for the video decoder. Nearly every paused
+  seek then lost its audio, and the Play after it repositioned. The two waits begin on two threads in
+  either order, so a pure state takes in both and answers once, whichever comes last (`HeldAudioBlock`).
+- **Only held audio counts.** On a long walk the audio queue also fills while the audio before the target is
+  being thrown away, and that wait ends by itself. So the state takes in a third thing, that the audio at
+  the target has been decoded, and that too can come last.
+- **In doubt it answers early.** Each wait counts until its own thread says that it has ended, so a wait
+  that is just ending can count beside one that has just begun. An early answer costs the resume. A missed
+  one would leave the landing waiting for good.
+- **Every run says so, once.** *Amended 2026-12-23, for #885.* A warm-up decodes behind the same shut gates, so
+  the same audio can keep its first frame from being read. The warm-up ends on this answer without the frame,
+  and the first play goes on from its run, with all its audio.
+- **A walk further back has its audio again.** It is a new run, and the gate holds its audio from the
+  first of it.
+- **A step lets its run's audio go at once.** *Amended 2026-12-23, with decision 9.* Play repositions after
+  a step whatever became of the audio (decision 8). Held audio would also keep the graph from ending, and
+  the pacer learns that its input is complete only from that end, so a forward step from the last frame
+  would never be answered (decision 4).
 - **The pump blocks on video for the whole still run.** `DropNewestWhenQueueFull` is off from before the
   run starts until playback resumes. A pump that no audio paces would otherwise drop video packets.
 
 ### Consequences
 
 - The common paused seek keeps its audio, and Play after it is immediate.
-- The audio decoder has to report that a send is waiting. That is a new signal.
+- The audio decoder has to report that a send is waiting, and the video decoder that it waits for a packet.
+  Those are new signals.
+- **The video decoder's delay counts too.** The frame that settles the choice comes out of the decoder
+  later than its packet goes in. A software decoder on n threads gives its first frame n - 1 packets late
+  (#788), eight threads being the most it chooses by itself. The pump reads on for that many more video
+  packets, and the audio beside them is held as well. At an ordinary frame rate that is a fraction of a
+  second. On a file with a frame every 5 s it is the rest of the file, so such a seek drops its audio
+  however close the target is to the next frame.
 
 ### Alternatives considered
 
@@ -103,8 +130,9 @@ target and never reach that. Sparse video, audio muxed far ahead, and a series o
 ## Decision 3: decoded frames select the frame, by an explicit bound
 
 **Date:** 2026-12-23
-**Status:** Proposed
-**Amends, when accepted:** media-clips decision 9, for still runs.
+**Status:** Accepted. Implemented (2026-12-23) for a paused seek. The selection has all three bounds, and
+only "covering" is used so far.
+**Amends:** media-clips decision 9, for still runs.
 
 ### Context
 
@@ -176,8 +204,8 @@ pacer. Any one of them would refuse the frame wanted here.
 ## Decision 4: the pacer presents one frame per numbered request
 
 **Date:** 2026-12-23
-**Status:** Proposed
-**Amends, when accepted:** the draft [video pacer as a pure core](../../adr/video-pacer-as-a-pure-core.md),
+**Status:** Accepted. Implemented (2026-12-23).
+**Amends:** the draft [video pacer as a pure core](../../adr/video-pacer-as-a-pure-core.md),
 invariant 6, which has nothing presented while paused that the master has not reached.
 
 ### Context
@@ -218,7 +246,7 @@ both belong to the same run.
 ## Decision 5: a seek sets `Position` to its target, and a step to its frame
 
 **Date:** 2026-12-23
-**Status:** Proposed
+**Status:** Accepted. Implemented (2026-12-23).
 
 ### Context
 
@@ -248,7 +276,7 @@ the last picture.
 ## Decision 6: each request has one landing, which the item runtime decides
 
 **Date:** 2026-12-23
-**Status:** Proposed
+**Status:** Accepted. Implemented (2026-12-23).
 
 ### Context
 
@@ -274,6 +302,35 @@ its frame landed, a Play sent after it would wait for the whole walk.
   time and the latest next. When the drag ends it cancels its wait and sends the last target with
   `SeekAsync`. A click and a key use `SeekAsync`.
 
+As implemented:
+
+- **A seek says whether its caller waits.** An ordinary playing seek opens no request and asks the pacer for
+  nothing. Every paused seek opens one, as before.
+- **The number is asked for before the gates open.** The run a playing seek starts is up by then, and nothing
+  of it can have reached the pacer, so the next frame presented is its first.
+- **"None" comes from one of three places.** An item with no moving video or no video sink has it as the seek
+  ends. A run whose video ends with no frame has it then, though its audio may play on. A run whose frames
+  are all taken by a configurator has it when the whole run ends.
+- **A pause over a source that cannot seek answers "superseded"** when no frame has been shown. It starts no
+  still run, and the frame waits behind the gate for as long as the pause lasts. A pause over a run that stops
+  at the item's end answers the same when the position is there already.
+- **The caller's number goes down with the seek and comes back with the landing,** so no layer matches the two
+  by order or by position. A session answers every number it is given, also when it never carries the seek out.
+  The controller answers what it gave to no session.
+- **The wait is outside the command queue.** The seek's command completes as any seek's does. The landing does
+  not go through the queue, and it completes the caller's task off the thread it arrives on.
+- **A skip that ends the queue answers "superseded", and the item it keeps still shows its frame** when the skip
+  came before it (decision 7). The playlist session gives that answer before it pauses the item.
+- **A pause of a paused player no longer cancels a seek under way.** The controller cancels an active seek for a
+  pause, so that the pause need not wait for it. It did so for a pause it then refused as well, and the frame
+  never came.
+- **The end of a drag does not wait for its cancelled wait to end.** The dispatcher sends the last target at
+  once and ignores how the abandoned seek ends, so a transport that is slow to cancel holds nothing. The last
+  target is sent also when its frame has landed: while playing, the position has moved on since.
+- **The seek bar takes the press on its track and on its thumb from the slider's own parts,** which handle it.
+  It did not see either before, so a drag could not be told from a click, and the refresh moved the thumb
+  while the pointer held it.
+
 ### Consequences
 
 - On a file with long keyframe intervals, a drag shows one frame per walk.
@@ -291,7 +348,11 @@ its frame landed, a Play sent after it would wait for the whole walk.
 ## Decision 7: a pause before the first frame shows that frame
 
 **Date:** 2026-12-23
-**Status:** Proposed
+**Status:** Accepted. Implemented (2026-12-23).
+**Amended:** 2026-12-23, while it was built. The still run starts at the position clock where the audio
+masters it. The decision as first written had it start at the run's start on every item.
+**Amends:** ADR-0076's item model and ADR-0084 decision 2, by a pause that starts a run, and decision 4,
+which has a pause retire the number. A pause over a still run leaves the request open.
 
 ### Context
 
@@ -301,27 +362,74 @@ gate, the old picture stays, and a request waiting on it is never answered.
 ### Decision
 
 When a pause finds a committed run that has shown no frame, on a source that can seek, the item gets a
-still run at that run's start. An open request moves to it. This covers a pause after a seek and a pause
-just after Play.
+still run. An open request moves to it. This covers a pause after a seek and a pause just after Play.
+
+Where that run starts depends on what masters the item's clock:
+
+- **The wallclock masters it: at the run's start.** The clock ran on through the walk to a frame nobody
+  has seen, and the settle that corrects it had not come.
+- **The audio masters it: at the position clock,** and never before the run's start. The clock moved
+  because sound was heard. The frame shown is the one that covers the position.
+
+An open request is answered `Shown` with the time of the frame shown, which in the second case can be later
+than the frame at its target.
 
 A seek that the pause cancels before its reposition has committed is superseded. The item keeps its old
 position and its old picture, which agree.
 
+As implemented:
+
+- **The item is paused first, as by any pause.** The audio sink, the gates and the clocks stop, and then the
+  item takes the steps of a paused seek. The position clock and whether a frame has been shown are read again
+  once the audio sink has paused, since the item plays on until then. The position a caller reads after the
+  pause is the one the clock had reached.
+- **"Masters" is the condition the settle uses.** The runtime owns a wallclock only for an item whose clock
+  the audio sink does not give. An item whose audio nobody consumes, or whose sink is not a clock source,
+  takes the wallclock case.
+- **"Shown" is the pacer's answer for this run.** It is true from before the call to the sink, so a frame on
+  its way there counts.
+- **A request moves only from a seek that has committed.** That includes one cut short between its commit and
+  the start of its run: it stays open for the command that follows, which is the pause.
+- **A pause after the frame leaves the answer to the pacer.** "After" is from the call to the sink, as above.
+- **A second pause changes nothing** while the still run is under way or resting on its frame.
+- **A run whose graph has ended is left as it is,** and so is one that stops at the item's end when the
+  position is there already. The still run would have no end to stop at, and Play over it would leave the
+  clip.
+- **The pause completes when the still run has started.** A failure on the way there is reported as a
+  recoverable error, the pause succeeds, and the next Play repositions.
+- **"Can seek" is read from the opened container,** as decision 9 describes: its unseekable flag, and whether
+  its byte stream can seek. It answers false for some segmented network streams that can seek, and a pause
+  on those keeps the old picture.
+
 ### Consequences
 
 - The walk under way is thrown away and started again.
-- `Position` returns to the run's start. On an item with audio, sound that was heard during the walk is
-  heard again on Play.
+- **`Position` returns to the run's start where the wallclock masters.** The part of the walk it goes back
+  over had no picture. An item whose audio plays through a sink that is not a clock source is in this case
+  too, so sound heard during its walk is heard again on Play.
+- **`Position` stays where the audio masters,** and Play repeats no sound. The position clock is wall time
+  from its last seat, and can lead the sound by the time the sink took to start. Play then leaves out that
+  much.
+- Where the video has a gap or has ended, a pause after a seek there shows the frame before the gap, or the
+  last one, as a paused seek to that position does.
+- The pause starts a new timeline, and no event names it, as with a paused seek (#761).
+- The pause takes as long as a paused seek does to be accepted: the run's stop, the demuxer's seek and the
+  start of a run. It does not wait for the frame.
+- An item skipped at the end of the queue before its first frame shows that frame, since the skip pauses it.
 
 ### Alternatives considered
 
+- **The run's start on every item,** as first written. In a file with a frame every 5 s, or with sound past
+  its last frame, a seek can play for seconds and show nothing. A pause there would send `Position` back by
+  all of it, and Play would repeat the sound.
 - **Turn the run into a still run in place.** It saves the second walk. The run has selected by the
   playing rule, and its clock may have run on without the settle that corrects it.
 
 ## Decision 8: Play resumes a still run when it is complete, and repositions otherwise
 
 **Date:** 2026-12-23
-**Status:** Proposed
+**Status:** Accepted. Implemented (2026-12-23).
+**Amends:** decision 4, which has Play retire the number. A Play that resumes finds none to retire.
 
 ### Decision
 
@@ -338,9 +446,35 @@ and raises an end of stream that was held.
 In every other case Play supersedes an open request, repositions at the position clock and starts a
 playing run. A play after a seek that was cut short already takes this route (#714).
 
+As implemented:
+
+- **The still run becomes a paused run as the Play is accepted,** before anything of the Play can fail.
+  In one step the gates shut, dropping goes back on, the pacer goes back to the clock, and the state
+  holds no still run. What is left is what a pause leaves, and the Play resumes it by the route a Play
+  after a pause takes. A resume that fails or is cancelled, and a pause, seek or dispose that comes during
+  it, meet a paused run and need no rules of their own.
+- **"Landed" means shown.** A run whose request was answered with none, or with the sink's failure,
+  has no frame on screen to go on from, and Play repositions.
+- **The frame shown counts as presented.** Its end goes into the pacer's end-of-content test as the frame
+  is taken, so a last frame has its time on screen before the run ends. The pacer's lateness and its
+  underrun timer count from it once the run plays.
+- **The condition on steps is the one on audio.** A step lets its run's audio go (decision 2), so the run
+  no longer has it.
+- **A step's run has to stop where a run from its frame would.** A step back into the clip from a frame
+  past its end leaves a run that reads to the end of the source. Play repositions then, on an item without
+  audio too.
+- **The held end follows the gates.** A run that reached its end while it was still raises it as soon as
+  the resume has opened them. A resume that fails leaves it held for the next Play.
+- **The clocks need nothing.** The paused seek seated them on the target and left the audio sink
+  activated and paused, as a paused seek always has. Resuming the sink starts its clock at the target,
+  and the audio floor has cut what waits at the gate at the target.
+
 ### Consequences
 
 - The usual paused seek then Play costs one walk, as it does today, and the walk happens at the seek.
+- The frames after the one shown come at their own times and stay on its timeline.
+- A Play sent as soon as the frame reaches the sink can arrive before the sink's call has returned. The
+  frame has not landed then, and Play repositions.
 - The first Play of an item takes a walk after a paused seek. Its start-up also seats and starts clocks
   that have never run, which resuming does not do.
 - After a step on an item with audio, the sink holds sound from before the frame shown, so Play costs a
@@ -355,7 +489,7 @@ playing run. A play after a seek that was cut short already takes this route (#7
 ## Decision 9: a step is a still seek from the frame shown
 
 **Date:** 2026-12-23
-**Status:** Proposed
+**Status:** Accepted. Implemented (2026-12-23).
 
 ### Decision
 
@@ -369,7 +503,7 @@ playing run. A play after a seek that was cut short already takes this route (#7
 - **A step needs a source that can seek**, and is refused before the run is stopped. A failed seek leaves
   the demuxer refusing reads, and the item could not play on. `IMediaSource.IsSeekable` is false for every
   URI that is not a file, so the test reads the opened container instead: its unseekable flag, and whether
-  its byte stream can seek. Nothing exposes those today.
+  its byte stream can seek. *Amended 2026-12-23: `DemuxSession.CanSeek` exposes both, for decision 7.*
 - **A step that finds nothing leaves the clocks and the frame shown as they were.** The still run ends,
   and the next step or Play starts from the same place.
 - **From `Ended`** a backward step goes to `Paused` by the route a seek from `Ended` takes. That move
@@ -378,6 +512,33 @@ playing run. A play after a seek that was cut short already takes this route (#7
   over in both directions. A step that told them apart would need a frame's place in the stream, which a
   walk from a keyframe does not give.
 - **One frame per call.** A step sent before the last one has landed is answered `Busy`, and does nothing.
+
+As implemented:
+
+- **The frame shown is read once the run that showed it has ended** and the pacer is flushed. The sink can
+  still be taking a frame as the step arrives, and that frame is the one on screen afterwards.
+- **The clocks move only at the landing.** The step's reposition leaves them, so a step that is superseded,
+  fails or finds nothing has nothing to put back. If it ends before its run has started, the item counts
+  as stopped, and the next Play or step repositions.
+- **A step with no frame to count from also takes `Position` to the frame it shows** (requirement 4).
+- **"Not landed" covers every frame on its way,** also one that a pause asked for, and a command that has
+  not finished. A warm-up that waits for the first decoded frame is not one: a step takes its place, as a
+  seek does.
+- **A refusal comes before `Busy`.**
+- **A forward step goes on in the still run only when a run from the frame shown would end where that one
+  does.** A seek past the clip's end can show a frame from inside the clip, over a run with no end.
+- **A step that is refused is answered, and its command completes.** The controller can then tell it from a
+  step whose seek failed, which leaves the source refusing reads and so fails the player, as a seek's
+  failure does.
+- **At `Ended` the controller settles a forward step, and a step the item cannot take, by itself.** It asks
+  what keeps the item from being stepped before it leaves `Ended`, so a step that is refused leaves the
+  player there. While paused the session decides, because a skip may be replacing the item.
+- **A step the controller sends just before it learns that the queue has ended** is answered `Superseded`,
+  as a seek is.
+- **Leaving `Ended` starts no run.** Its warm-up has nothing to do for an item that has played, so the pacer
+  still has the time of the last frame shown, and the step counts from that and not from `Position`.
+- **`SeekingState` does not change for a step.** A newer seek cancels a step that is still being carried
+  out, as it cancels a seek.
 
 ### Consequences
 

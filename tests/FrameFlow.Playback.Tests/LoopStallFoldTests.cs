@@ -309,6 +309,12 @@ public sealed class LoopStallFoldTests
         public ValueTask SeekAsync(TimeSpan position, CancellationToken ct = default) =>
             ValueTask.CompletedTask;
 
+        public ValueTask SeekToFrameAsync(TimeSpan position, long request, CancellationToken cancellationToken) =>
+            SeekAsync(position, cancellationToken);
+
+        public ValueTask StepAsync(StepDirection direction, long request, CancellationToken cancellationToken) =>
+            throw new NotSupportedException("Nothing here steps.");
+
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
