@@ -49,7 +49,13 @@ internal abstract record ItemRuntimeInput
     /// Whether the position clock is paused, read when the seek arrived. A seek on an item that is
     /// playing plays on from the target; one on an item that is paused, or has not played, holds.
     /// </param>
-    public sealed record Seek(int Command, TimeSpan Target, bool ClockPaused) : CommandInput(Command);
+    /// <param name="WantsFrame">
+    /// Whether the caller waits to hear of its frame. Such a seek gets one
+    /// <see cref="ItemRuntimeAction.LandStillFrame"/>, however it ends, one that is refused included.
+    /// </param>
+    // [[frame-step-adr/D6]]
+    public sealed record Seek(int Command, TimeSpan Target, bool ClockPaused, bool WantsFrame = false)
+        : CommandInput(Command);
 
     /// <summary>Rewind in place to the start of the item the runtime now plays.</summary>
     /// <param name="Command">The shell's number for the command.</param>
@@ -355,7 +361,18 @@ internal abstract record ItemRuntimeAction
     /// </summary>
     public sealed record RequestStillFrame(StillFrameRequest Request) : ItemRuntimeAction;
 
-    /// <summary>The delivery asked of the pacer is no longer wanted. It presents nothing for it.</summary>
+    /// <summary>
+    /// Have the pacer of a run that plays answer, with <paramref name="Number"/>, when it presents the
+    /// run's first frame, or once it knows that there is none. The clock still chooses the frame and its
+    /// moment. Asked for while the gates are shut, so no frame has reached the pacer yet.
+    /// </summary>
+    // [[frame-step-adr/D6]]
+    public sealed record RequestFirstFrame(long Number) : ItemRuntimeAction;
+
+    /// <summary>
+    /// The delivery asked of the pacer is no longer wanted. It answers nothing for it, and in a still run
+    /// presents nothing for it either.
+    /// </summary>
     public sealed record RetireStillFrame : ItemRuntimeAction;
 
     /// <summary>
@@ -365,7 +382,7 @@ internal abstract record ItemRuntimeAction
     /// </summary>
     public sealed record PlayStillRun : ItemRuntimeAction;
 
-    /// <summary>Answer the request that the paused seek <paramref name="Seek"/> made for its frame.</summary>
+    /// <summary>Answer the request that seek <paramref name="Seek"/> made for its frame.</summary>
     public sealed record LandStillFrame(int Seek, StillFrameLanding Landing) : ItemRuntimeAction;
 
     /// <summary>

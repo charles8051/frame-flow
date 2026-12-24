@@ -43,6 +43,16 @@ public sealed class ScrubSeekDispatcherTests
             return gate.Task;
         }
 
+        /// <summary>The tokens the seeks were sent with, for those sent with one.</summary>
+        public List<CancellationToken> Tokens { get; } = new();
+
+        /// <summary>A seek that ends only when the test says so, whatever its token does.</summary>
+        public Task SeekToFrame(TimeSpan target, CancellationToken ct)
+        {
+            Tokens.Add(ct);
+            return Seek(target);
+        }
+
         public void CompleteOne()
         {
             Assert.True(_gates.Count > 0, "no outstanding seek to complete");
@@ -178,8 +188,144 @@ public sealed class ScrubSeekDispatcherTests
     }
 
     [Fact]
+    public void ADragsTarget_IsSentOnceTheFrameBeforeItHasLanded_AndOnlyTheLatest()
+    {
+        Deterministic();
+        var (accepted, landed) = (new FakeSeek(), new FakeSeek());
+        var d = new ScrubSeekDispatcher(accepted.Seek, landed.SeekToFrame);
+
+        d.Drag(S(1));
+        d.Drag(S(2));
+        d.Drag(S(3));
+        Assert.Equal([S(1)], landed.Targets);
+        Assert.Equal(S(3), d.LastRequested);
+
+        landed.CompleteOne();
+        Assert.Equal([S(1), S(3)], landed.Targets);
+        landed.CompleteOne();
+        Assert.False(d.IsSeeking);
+
+        d.Drag(S(4)); // the drag goes on after a rest
+        Assert.Equal([S(1), S(3), S(4)], landed.Targets);
+        Assert.Empty(accepted.Targets);
+    }
+
+    [Fact]
+    public void TheEndOfADrag_SendsItsLastTargetAtOnce_ThoughTheFrameNeverLands()
+    {
+        Deterministic();
+        var (accepted, landed) = (new FakeSeek(), new FakeSeek());
+        var d = new ScrubSeekDispatcher(accepted.Seek, landed.SeekToFrame);
+        d.Drag(S(1));
+        d.Drag(S(2));
+
+        d.EndDrag();
+        Assert.True(landed.Tokens[0].IsCancellationRequested);
+        Assert.Equal([S(2)], accepted.Targets);
+        Assert.True(d.IsSeeking);
+
+        accepted.CompleteOne();
+        Assert.False(d.IsSeeking); // the thumb is let go, with the frame still outstanding
+
+        d.Drag(S(5));
+        landed.CompleteOne(); // the first frame after all, which ends nothing that came since
+        Assert.True(d.IsSeeking);
+        Assert.Equal([S(1), S(5)], landed.Targets);
+        Assert.Equal([S(2)], accepted.Targets);
+    }
+
+    [Fact]
+    public void TheEndOfADrag_WhoseFrameHasLanded_SendsTheTargetToStay_Once()
+    {
+        Deterministic();
+        var (accepted, landed) = (new FakeSeek(), new FakeSeek());
+        var d = new ScrubSeekDispatcher(accepted.Seek, landed.SeekToFrame);
+        d.Drag(S(1));
+        landed.CompleteOne();
+
+        d.EndDrag();
+        d.EndDrag();
+
+        Assert.Equal([S(1)], accepted.Targets);
+        accepted.CompleteOne();
+        Assert.False(d.IsSeeking);
+    }
+
+    [Fact]
+    public void AClick_IsSentOnce_AndADragBeyondItWaitsForItToBeAccepted()
+    {
+        Deterministic();
+        var (accepted, landed) = (new FakeSeek(), new FakeSeek());
+        var d = new ScrubSeekDispatcher(accepted.Seek, landed.SeekToFrame);
+
+        d.Request(S(1));
+        d.EndDrag(); // the release of a click
+        Assert.Equal([S(1)], accepted.Targets);
+
+        d.Drag(S(2));
+        Assert.Empty(landed.Targets);
+        accepted.CompleteOne();
+        Assert.Equal([S(2)], landed.Targets);
+        Assert.Equal([S(1)], accepted.Targets);
+    }
+
+    [Fact]
+    public void AKeyDuringADragsWait_IsSentAtOnce()
+    {
+        Deterministic();
+        var (accepted, landed) = (new FakeSeek(), new FakeSeek());
+        var d = new ScrubSeekDispatcher(accepted.Seek, landed.SeekToFrame);
+        d.Drag(S(1));
+
+        d.Request(S(9));
+
+        Assert.True(landed.Tokens[0].IsCancellationRequested);
+        Assert.Equal([S(9)], accepted.Targets);
+    }
+
+    [Fact]
+    public void AWaitThatEndsAsItIsCancelled_DoesNotDisturbTheFinalTarget()
+    {
+        Deterministic();
+        var accepted = new FakeSeek();
+        var d = new ScrubSeekDispatcher(
+            accepted.Seek,
+            static (_, ct) =>
+            {
+                var landed = new TaskCompletionSource();
+                ct.Register(() => landed.SetCanceled(ct));
+                return landed.Task;
+            }
+        );
+        d.Drag(S(1));
+
+        d.EndDrag();
+
+        Assert.Equal([S(1)], accepted.Targets);
+        Assert.True(d.IsSeeking);
+        accepted.CompleteOne();
+        Assert.False(d.IsSeeking);
+    }
+
+    [Fact]
+    public void WithOneSeek_ADragUsesItToo()
+    {
+        Deterministic();
+        var fake = new FakeSeek();
+        var d = new ScrubSeekDispatcher(fake.Seek);
+
+        d.Drag(S(1));
+        d.Drag(S(2));
+        fake.CompleteOne();
+
+        Assert.Equal([S(1), S(2)], fake.Targets);
+    }
+
+    [Fact]
     public void Constructor_NullSeek_Throws()
     {
         Assert.Throws<ArgumentNullException>(() => new ScrubSeekDispatcher(null!));
+        Assert.Throws<ArgumentNullException>(() => new ScrubSeekDispatcher(null!, static (_, _) => Task.CompletedTask));
+        Assert.Throws<ArgumentNullException>(() => new ScrubSeekDispatcher(static _ => Task.CompletedTask, null!));
     }
 }

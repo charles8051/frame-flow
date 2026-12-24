@@ -103,6 +103,9 @@ internal sealed class ControllerRig : IAsyncDisposable
         public ValueTask SeekAsync(TimeSpan position, CancellationToken cancellationToken = default) =>
             ValueTask.CompletedTask;
 
+        public ValueTask SeekToFrameAsync(TimeSpan position, long request, CancellationToken cancellationToken) =>
+            SeekAsync(position, cancellationToken);
+
         public ValueTask DisposeAsync()
         {
             Interlocked.Increment(ref _disposals);

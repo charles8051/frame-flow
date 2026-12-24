@@ -37,6 +37,7 @@ internal sealed class ItemRuntimeRig : IAsyncDisposable
     private readonly ConcurrentQueue<bool> _endsOfStreamInStep = new();
     private readonly bool _latenessRecovery;
     private readonly List<(StillFrameLanding Landing, TimelineId Timeline)> _landings = [];
+    private readonly List<long?> _landedRequests = [];
     private readonly List<(int Count, TaskCompletionSource<(StillFrameLanding, TimelineId)> Landed)> _awaitedLandings = [];
 
     private ItemRuntimeRig(
@@ -246,11 +247,22 @@ internal sealed class ItemRuntimeRig : IAsyncDisposable
         }
     }
 
-    private void OnStillFrameLanded(StillFrameLanding landing, TimelineId timeline)
+    /// <summary>The number of the request each answer so far was for, in the order they came.</summary>
+    public IReadOnlyList<long?> LandedRequests
+    {
+        get
+        {
+            lock (_gate)
+                return [.. _landedRequests];
+        }
+    }
+
+    private void OnStillFrameLanded(long? request, StillFrameLanding landing, TimelineId timeline)
     {
         List<TaskCompletionSource<(StillFrameLanding, TimelineId)>> landed = [];
         lock (_gate)
         {
+            _landedRequests.Add(request);
             _landings.Add((landing, timeline));
             _awaitedLandings.RemoveAll(a =>
             {
@@ -610,6 +622,8 @@ internal sealed class FakeItemMedia : IItemMedia
     private readonly List<StillRun> _stillRuns = [];
     private readonly List<Action<StillFrameLanding>> _stillRequests = [];
     private readonly List<(int Count, TaskCompletionSource<Action<StillFrameLanding>> Asked)> _awaitedRequests = [];
+    private readonly List<Action<StillFrameLanding>> _firstFrameRequests = [];
+    private readonly List<(int Count, TaskCompletionSource<Action<StillFrameLanding>> Asked)> _awaitedFirstFrames = [];
 
     public FakeItemMedia(MediaShape shape, RigLog log)
     {
@@ -918,6 +932,39 @@ internal sealed class FakeItemMedia : IItemMedia
             a.TrySetResult(answer);
     }
 
+    public void RequestFirstFrame(Action<StillFrameLanding> answer)
+    {
+        _log.Add("RequestFirstFrame");
+        List<TaskCompletionSource<Action<StillFrameLanding>>> asked = [];
+        lock (_gate)
+        {
+            _firstFrameRequests.Add(answer);
+            _awaitedFirstFrames.RemoveAll(a =>
+            {
+                if (a.Count != _firstFrameRequests.Count)
+                    return false;
+                asked.Add(a.Asked);
+                return true;
+            });
+        }
+        foreach (var a in asked)
+            a.TrySetResult(answer);
+    }
+
+    /// <summary>Completes with what answers the <paramref name="count"/>-th request for the first frame of a run that plays.</summary>
+    public Task<Action<StillFrameLanding>> FirstFrameAsked(int count = 1)
+    {
+        var asked = new TaskCompletionSource<Action<StillFrameLanding>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_gate)
+        {
+            if (_firstFrameRequests.Count >= count)
+                asked.TrySetResult(_firstFrameRequests[count - 1]);
+            else
+                _awaitedFirstFrames.Add((count, asked));
+        }
+        return asked.Task;
+    }
+
     public void RetireStillFrame() => _log.Add("RetireStillFrame");
 
     public void PlayStillRun() => _log.Add("PlayStillRun");
@@ -1119,6 +1166,22 @@ internal class RecordingAudioSink(RigLog log) : IAudioSink
     /// <summary>The call that throws: "Activate", "Pause", "Resume" or "Deactivate".</summary>
     public string? Fail { get; set; }
 
+    private readonly TaskCompletionSource _resumeEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _resumeReleased = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private volatile bool _holdResume;
+
+    /// <summary>
+    /// Holds each resume from now on until <see cref="ReleaseResume"/>, or until its token is cancelled.
+    /// Completes once one is held.
+    /// </summary>
+    public Task HoldResume()
+    {
+        _holdResume = true;
+        return _resumeEntered.Task;
+    }
+
+    public void ReleaseResume() => _resumeReleased.TrySetResult();
+
     /// <summary>Runs once inside the next pause, as what goes on while the sink pauses.</summary>
     public Action? WhilePausing { get; set; }
 
@@ -1146,6 +1209,11 @@ internal class RecordingAudioSink(RigLog log) : IAudioSink
         }
         if (Fail == what)
             return ValueTask.FromException(new InvalidOperationException($"The audio sink's {what} failed."));
+        if (what == "Resume" && _holdResume)
+        {
+            _resumeEntered.TrySetResult();
+            return new ValueTask(_resumeReleased.Task.WaitAsync(cancellationToken));
+        }
         return ValueTask.CompletedTask;
     }
 

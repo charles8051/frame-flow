@@ -77,8 +77,13 @@ namespace FrameFlow.Playback.Core;
 /// for, the gate releases the audio for the rest of the run, and none of it reaches the sink.
 /// </para>
 /// <para>
-/// <b>Its request.</b> Every paused seek of an open item asks for a frame and gets one answer:
-/// shown, none, superseded or failed.
+/// <b>A request for a frame.</b> Every paused seek of an open item asks for its frame, and so does any
+/// seek whose caller waits for it. Each gets one answer: shown, none, superseded or failed. A still run
+/// answers with its frame, and a run that plays with the first it presents. A pause before that frame
+/// takes the request with it to its still run, or answers it when it starts none. A seek cut short
+/// answers at once if it had not committed. If it had, the request stays open for the command that cut
+/// it short, which is the pause or one that takes its place. Every other command, a fault and a dispose
+/// answer the request that is open.
 /// </para>
 /// <para>
 /// <b>Superseding commands coalesce.</b> A command waiting for work, a stop or a first frame, is
@@ -224,6 +229,7 @@ internal static class ItemRuntimeProtocol
             if (State.Phase is ItemRuntimePhase.Disposing or ItemRuntimePhase.Disposed || State.DisposeRequested)
             {
                 Complete(input.Command, ItemCommandResult.Refused(ItemRefusal.Disposed));
+                AnswerUnopened(input, StillFrameLanding.Superseded);
                 return;
             }
 
@@ -238,6 +244,7 @@ internal static class ItemRuntimeProtocol
             if (State.Command is { IsWaiting: false })
             {
                 Complete(input.Command, ItemCommandResult.Refused(ItemRefusal.Busy));
+                AnswerUnopened(input, StillFrameLanding.Failed(null));
                 return;
             }
 
@@ -264,10 +271,20 @@ internal static class ItemRuntimeProtocol
             else
                 EndStill(StillFrameLanding.Superseded);
 
-            // Every paused seek asks for its frame, from here, so whatever ends it answers.
-            // [[frame-step-adr/D6]]
-            if (input is ItemRuntimeInput.Seek seek && State.Phase == ItemRuntimePhase.Open && !PlaysOn(seek.ClockPaused))
-                State = State with { OpenRequest = seek.Command };
+            // A pause decides what becomes of a request once it knows whether the frame was shown.
+            // [[frame-step-adr/D7]]
+            if (input is not ItemRuntimeInput.Pause)
+                EndRequest(StillFrameLanding.Superseded);
+
+            // Every paused seek asks for its frame, from here, so whatever ends it answers. One that
+            // plays on asks only when its caller waits. [[frame-step-adr/D6]]
+            if (input is ItemRuntimeInput.Seek seek)
+            {
+                if (State.Phase != ItemRuntimePhase.Open)
+                    AnswerUnopened(seek, StillFrameLanding.None);
+                else if (seek.WantsFrame || !PlaysOn(seek.ClockPaused))
+                    State = State with { OpenRequest = seek.Command };
+            }
 
             // The walk's action is the runtime's own, so the command waits for it rather than being
             // refused: its caller has nothing under way.
@@ -379,9 +396,16 @@ internal static class ItemRuntimeProtocol
             FollowAudio(ItemCommandStage.PausingAudio);
             if (StillOfPause() is not { } start)
             {
+                // A frame that has reached the sink answers a request that is open. One that has not is
+                // held behind the gate for as long as the pause lasts, so the request is not left to it.
+                if (State.FirstFrame is null || !Command.Progress.FrameShown)
+                    EndRequest(StillFrameLanding.Superseded);
                 Finish();
                 return;
             }
+
+            // The run is given up, and an open request goes on to the still run. [[frame-step-adr/D7]]
+            RetireFirstFrame();
 
             // The item is paused. What is left is what a paused seek does once its audio is, so the frame
             // comes the same way, and the next play treats it as one. [[frame-step-adr/D7]]
@@ -576,6 +600,7 @@ internal static class ItemRuntimeProtocol
                 )
                 {
                     Emit(new ItemRuntimeAction.ReportStillFailed(error));
+                    Land(StillFrameLanding.Failed(error));
                     Finish();
                     return;
                 }
@@ -701,6 +726,7 @@ internal static class ItemRuntimeProtocol
                     when State.DisposeRequested:
                     break;
                 case ItemCommandStage.RepositionStartingRun:
+                    RequestFirstFrame();
                     SetGates(ItemGates.Open);
                     break;
                 case ItemCommandStage.StartingRun when command.Kind == ItemCommandKind.Play:
@@ -761,6 +787,7 @@ internal static class ItemRuntimeProtocol
                 case ItemCommandStage.RepositionStartingRun:
                     // The sink was activated before the run started, and an activated sink plays, so
                     // the gates open over sound whatever the resume below does.
+                    RequestFirstFrame();
                     SetGates(ItemGates.Open);
                     if (State.HasAudio)
                         Await(ItemCommandStage.RepositionResumingAudio, new ItemRuntimeAction.ResumeAudio());
@@ -1217,6 +1244,13 @@ internal static class ItemRuntimeProtocol
         private void OnStillFrameAnswered(ItemRuntimeInput.StillFrameAnswered answered)
         {
             // [[frame-step-adr/D4]]
+            if (State.FirstFrame == answered.Number)
+            {
+                State = State with { FirstFrame = null };
+                Land(answered.Landing);
+                return;
+            }
+
             if (State.Still is not { } still || still.Delivery != answered.Number)
                 return;
 
@@ -1268,6 +1302,45 @@ internal static class ItemRuntimeProtocol
             State = State with { Still = null };
             SetGates(ItemGates.Closed);
             Emit(new ItemRuntimeAction.PlayStillRun());
+        }
+
+        // ── The request of a run that plays ─────────────────────────────────
+
+        // The run a seek relaunched is up, and its gates are still shut, so nothing of it has reached
+        // the pacer. An item with no moving video, or no pacer, has no frame to wait for, and the end of
+        // the seek says so. [[frame-step-adr/D6]]
+        private void RequestFirstFrame()
+        {
+            if (State.OpenRequest is null || !State.ShowsStills)
+                return;
+
+            // [[frame-step-adr/D4]]
+            var number = State.LastDelivery + 1;
+            State = State with { LastDelivery = number, FirstFrame = number };
+            Emit(new ItemRuntimeAction.RequestFirstFrame(number));
+        }
+
+        private void RetireFirstFrame()
+        {
+            if (State.FirstFrame is null)
+                return;
+
+            State = State with { FirstFrame = null };
+            Emit(new ItemRuntimeAction.RetireStillFrame());
+        }
+
+        // Ends the request that is open, if there is one, whatever run was to answer it.
+        private void EndRequest(StillFrameLanding landing)
+        {
+            RetireFirstFrame();
+            Land(landing);
+        }
+
+        // Answers a seek whose request never opened, and leaves the one that is open alone.
+        private void AnswerUnopened(ItemRuntimeInput.CommandInput input, StillFrameLanding landing)
+        {
+            if (input is ItemRuntimeInput.Seek { WantsFrame: true })
+                Emit(new ItemRuntimeAction.LandStillFrame(input.Command, landing));
         }
 
         // Answers the open request, if there is one. [[frame-step-adr/D6]]
@@ -1397,7 +1470,7 @@ internal static class ItemRuntimeProtocol
 
             State = State with { Faulted = true, StopOwed = true };
             Emit(new ItemRuntimeAction.ReportFault(run, work, error));
-            Land(StillFrameLanding.Failed(error));
+            EndRequest(StillFrameLanding.Failed(error));
             EndStill(StillFrameLanding.Failed(error));
         }
 
@@ -1454,6 +1527,7 @@ internal static class ItemRuntimeProtocol
         {
             State = State with { Phase = ItemRuntimePhase.Disposing, DisposeRequested = false };
             EndStill(StillFrameLanding.Superseded);
+            EndRequest(StillFrameLanding.Superseded);
 
             // The gates stay as they are. The cancellation ends a wait at a shut one, and opening it
             // would race with that: what waits there could reach the sinks of an item that is paused.
@@ -1532,8 +1606,13 @@ internal static class ItemRuntimeProtocol
             Complete(command.Id, result);
             State = State with { Command = null };
 
-            // A paused seek that started no still run has its answer in how it ended.
-            if (State.OpenRequest == command.Id && State.Still is null)
+            // A seek whose request no run is to answer has its answer in how it ended, and so has the
+            // pause that took a request over.
+            if (
+                State is { OpenRequest: { } request, Still: null, FirstFrame: null }
+                && (request == command.Id || command.Kind == ItemCommandKind.Pause)
+                && !AwaitsWhatCutItShort(command, result)
+            )
             {
                 Land(
                     result.Outcome switch
@@ -1548,5 +1627,13 @@ internal static class ItemRuntimeProtocol
             if (State.DisposeRequested)
                 BeginDispose();
         }
+
+        // A seek that was to play on, or a pause that took its request over, cut short once it had
+        // committed and before its run was up: the item is at the target with nothing shown. What cut it
+        // short is on its way, and if that is a pause its still run shows the frame. [[frame-step-adr/D7]]
+        private bool AwaitsWhatCutItShort(ItemCommand command, ItemCommandResult result) =>
+            result.Outcome == ItemCommandOutcome.Cancelled
+            && command is { Kind: ItemCommandKind.Pause } or { Reposition.Relaunch: true }
+            && State is { Played: true, Status: ItemRunStatus.Idle, DisposeRequested: false, ShowsStills: true };
     }
 }

@@ -33,7 +33,11 @@ internal sealed record FireTriggerCommand(PlaybackTrigger Trigger) : IPlayerComm
 /// <summary>
 /// Requests a seek to <paramref name="Position"/>.
 /// </summary>
-internal sealed record SeekCommand(TimeSpan Position) : IPlayerCommand
+/// <param name="Position">Target position in media time.</param>
+/// <param name="FrameRequest">
+/// The number of the request for its frame, or null when the caller does not wait for it.
+/// </param>
+internal sealed record SeekCommand(TimeSpan Position, long? FrameRequest = null) : IPlayerCommand
 {
     public TaskCompletionSource<Result> Completion { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);

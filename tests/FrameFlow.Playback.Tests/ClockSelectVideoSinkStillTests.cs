@@ -140,8 +140,7 @@ public sealed partial class ClockSelectVideoSinkTests
         await pacer.PresentAsync(frame, default);
         await pacer.PresentAsync(new CountedFrame(At7 + Frame), default);
 
-        var failed = await Ask(pacer, 1);
-        Assert.Equal(StillFrameLanding.Failed(sink.Thrown[0]), failed);
+        AssertTheSinksFailure(sink, await Ask(pacer, 1));
         Assert.Equal(0, frame.References);
         Assert.Same(sink.Thrown[0], (await failures.WaitForReportAsync(1)).Inner);
 
@@ -294,6 +293,130 @@ public sealed partial class ClockSelectVideoSinkTests
         pacer.Flush();
         pacer.BeginRun();
         Assert.False(pacer.HasShownFrame);
+    }
+
+    // ── The first frame of a run that plays ─────────────────────────────────
+
+    [Fact]
+    public async Task ARunThatPlays_AnswersWithItsFirstFrame_WhenTheClockShowsIt_AndOnce()
+    {
+        var clock = new FakeClock();
+        var sink = new RecordingSink();
+        await using var pacer = new ClockSelectVideoSink(sink, clock, capacity: 4);
+        pacer.BeginRun();
+        var answers = new List<StillFrameLanding>();
+        var answer = AskFirst(pacer, answers.Add);
+
+        var parked = await pacer.ParkedGenerationAsync();
+        await pacer.PresentAsync(new CountedFrame(At7), default);
+        await pacer.WaitForParkAfterAsync(parked);
+        Assert.False(answer.IsCompleted, "the frame is in the ring, and not yet due");
+
+        clock.Advance(At7);
+        Assert.Equal(StillFrameLanding.Shown(At7), await answer);
+
+        // The loop answers before it goes on to the next frame, so a second answer would be in by its park.
+        parked = await pacer.ParkedGenerationAsync();
+        clock.Advance(At7 + Frame);
+        await pacer.PresentAsync(new CountedFrame(At7 + Frame), default);
+        await sink.WaitForCountAsync(2);
+        await pacer.WaitForParkAfterAsync(parked);
+        Assert.Single(answers);
+    }
+
+    [Fact]
+    public async Task ASinkThatThrowsOnTheFirstFrame_FailsTheAnswer_AndIsReported()
+    {
+        var sink = new ScriptedSink { FailPresent = call => call == 1 };
+        var failures = new SinkFailureRecorder();
+        await using var pacer = NewPacer(sink, failures);
+        pacer.BeginRun();
+        var answer = AskFirst(pacer);
+
+        await pacer.PresentAsync(new CountedFrame(TimeSpan.Zero), default);
+
+        AssertTheSinksFailure(sink, await answer);
+        Assert.Same(sink.Thrown[0], (await failures.WaitForReportAsync(1)).Inner);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task ARunThatPlaysToItsEndWithNoFrame_AnswersThatThereIsNone(bool askedFirst, bool videoEndsAlone)
+    {
+        await using var pacer = new ClockSelectVideoSink(new RecordingSink(), new FakeClock(), capacity: 4);
+        pacer.BeginRun();
+        void End()
+        {
+            if (videoEndsAlone)
+                pacer.SignalNoFrames(); // the audio plays on
+            else
+                pacer.SignalInputComplete();
+        }
+
+        if (!askedFirst)
+            End();
+        var answer = AskFirst(pacer);
+        if (askedFirst)
+            End();
+
+        Assert.Equal(StillFrameLanding.None, await answer);
+    }
+
+    [Fact]
+    public async Task AnInputThatEndsWithTheFirstFrameStillToShow_LeavesTheAnswerToTheFrame()
+    {
+        var clock = new FakeClock();
+        await using var pacer = new ClockSelectVideoSink(new RecordingSink(), clock, capacity: 4);
+        pacer.BeginRun();
+        var answer = AskFirst(pacer);
+        await pacer.PresentAsync(new CountedFrame(At7), default);
+        pacer.SignalInputComplete();
+        Assert.False(answer.IsCompleted);
+
+        clock.Advance(At7);
+        Assert.Equal(StillFrameLanding.Shown(At7), await answer);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFirstFrameNoLongerWanted_IsShown_AndNotAnswered(bool byTheNextRun)
+    {
+        var sink = new RecordingSink();
+        var pacer = new ClockSelectVideoSink(sink, new FakeClock(), capacity: 4);
+        pacer.BeginRun();
+        var answers = 0;
+        pacer.RequestFirstFrame(_ => Interlocked.Increment(ref answers));
+
+        if (byTheNextRun)
+            pacer.BeginRun();
+        else
+            pacer.RetireStillFrame();
+        await pacer.PresentAsync(new CountedFrame(TimeSpan.Zero), default);
+        await sink.WaitForCountAsync(1);
+        await pacer.DisposeAsync(); // waits for the loop, which answers before it goes on
+
+        Assert.Equal(0, answers);
+    }
+
+    private static void AssertTheSinksFailure(ScriptedSink sink, StillFrameLanding landing)
+    {
+        Assert.Equal(StillFrameLandingKind.Failed, landing.Kind);
+        Assert.Same(sink.Thrown[0], Assert.IsType<SinkFailedException>(landing.Error).InnerException);
+    }
+
+    private static Task<StillFrameLanding> AskFirst(ClockSelectVideoSink pacer, Action<StillFrameLanding>? also = null)
+    {
+        var answered = new TaskCompletionSource<StillFrameLanding>(TaskCreationOptions.RunContinuationsAsynchronously);
+        pacer.RequestFirstFrame(landing =>
+        {
+            also?.Invoke(landing);
+            answered.TrySetResult(landing);
+        });
+        return answered.Task.WaitAsync(ItemRuntimeRig.Bound);
     }
 
     private static async Task<StillFrameLanding> Ask(ClockSelectVideoSink pacer, long number, TimeSpan? after = null)

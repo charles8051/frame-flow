@@ -824,6 +824,9 @@ internal static class PlaylistSessionProtocol
 
             if (!failed && State.Item is { } item && decision.Kind == PlaylistQueue.NextKind.End)
             {
+                if (how == ItemEnding.Skip)
+                    Emit(new PlaylistSessionAction.SupersedeFrameRequest());
+
                 // Only a skip needs the pause. An item that reached its end has stopped, and pausing
                 // it would hold back the audio still queued on the device. An item that has not
                 // played has not opened its gates.

@@ -201,6 +201,7 @@ public sealed class ControllerDisposeTests
         var session = new HeldSession { HoldSeek = true };
         var controller = NewController(session);
         Assert.True((await controller.LoadAsync(new FakeSource()).WaitAsync(Bound)).IsSuccess);
+        Assert.True((await controller.PlayAsync().WaitAsync(Bound)).IsSuccess); // a pause of a paused player is not queued
         Assert.True((await controller.SeekAsync(TimeSpan.FromSeconds(0.25)).WaitAsync(Bound)).IsSuccess);
         await session.SeekEntered.WaitAsync(Bound);
         var pause = controller.PauseAsync();
@@ -361,6 +362,9 @@ public sealed class ControllerDisposeTests
             await _seekReleased.Task.ConfigureAwait(false);
             _log.Enqueue("seek ended");
         }
+
+        public ValueTask SeekToFrameAsync(TimeSpan position, long request, CancellationToken cancellationToken) =>
+            SeekAsync(position, cancellationToken);
 
         public ValueTask DisposeAsync()
         {

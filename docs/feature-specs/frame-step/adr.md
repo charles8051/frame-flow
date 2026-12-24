@@ -265,9 +265,7 @@ the last picture.
 ## Decision 6: each request has one landing, which the item runtime decides
 
 **Date:** 2026-12-23
-**Status:** Accepted. Implemented (2026-12-23) inside the runtime, for a paused seek: the landing reaches
-`SessionCallbacks.OnStillFrameLanded`, and the controller ignores it. A playing seek's landing,
-`SeekToFrameAsync` and the seek bar are not built.
+**Status:** Accepted. Implemented (2026-12-23). `Busy` comes with the step (decision 9).
 
 ### Context
 
@@ -293,6 +291,35 @@ its frame landed, a Play sent after it would wait for the whole walk.
   time and the latest next. When the drag ends it cancels its wait and sends the last target with
   `SeekAsync`. A click and a key use `SeekAsync`.
 
+As implemented:
+
+- **A seek says whether its caller waits.** An ordinary playing seek opens no request and asks the pacer for
+  nothing. Every paused seek opens one, as before.
+- **The number is asked for before the gates open.** The run a playing seek starts is up by then, and nothing
+  of it can have reached the pacer, so the next frame presented is its first.
+- **"None" comes from one of three places.** An item with no moving video or no video sink has it as the seek
+  ends. A run whose video ends with no frame has it then, though its audio may play on. A run whose frames
+  are all taken by a configurator has it when the whole run ends.
+- **A pause over a source that cannot seek answers "superseded"** when no frame has been shown. It starts no
+  still run, and the frame waits behind the gate for as long as the pause lasts. A pause over a run that stops
+  at the item's end answers the same when the position is there already.
+- **The caller's number goes down with the seek and comes back with the landing,** so no layer matches the two
+  by order or by position. A session answers every number it is given, also when it never carries the seek out.
+  The controller answers what it gave to no session.
+- **The wait is outside the command queue.** The seek's command completes as any seek's does. The landing does
+  not go through the queue, and it completes the caller's task off the thread it arrives on.
+- **A skip that ends the queue answers "superseded", and the item it keeps still shows its frame** when the skip
+  came before it (decision 7). The playlist session gives that answer before it pauses the item.
+- **A pause of a paused player no longer cancels a seek under way.** The controller cancels an active seek for a
+  pause, so that the pause need not wait for it. It did so for a pause it then refused as well, and the frame
+  never came.
+- **The end of a drag does not wait for its cancelled wait to end.** The dispatcher sends the last target at
+  once and ignores how the abandoned seek ends, so a transport that is slow to cancel holds nothing. The last
+  target is sent also when its frame has landed: while playing, the position has moved on since.
+- **The seek bar takes the press on its track and on its thumb from the slider's own parts,** which handle it.
+  It did not see either before, so a drag could not be told from a click, and the refresh moved the thumb
+  while the pointer held it.
+
 ### Consequences
 
 - On a file with long keyframe intervals, a drag shows one frame per walk.
@@ -310,8 +337,7 @@ its frame landed, a Play sent after it would wait for the whole walk.
 ## Decision 7: a pause before the first frame shows that frame
 
 **Date:** 2026-12-23
-**Status:** Accepted. Implemented (2026-12-23), but for moving an open request, which waits for the playing
-seek's requests of decision 6.
+**Status:** Accepted. Implemented (2026-12-23).
 **Amended:** 2026-12-23, while it was built. The still run starts at the position clock where the audio
 masters it. The decision as first written had it start at the run's start on every item.
 **Amends:** ADR-0076's item model and ADR-0084 decision 2, by a pause that starts a run, and decision 4,
@@ -351,6 +377,9 @@ As implemented:
   takes the wallclock case.
 - **"Shown" is the pacer's answer for this run.** It is true from before the call to the sink, so a frame on
   its way there counts.
+- **A request moves only from a seek that has committed.** That includes one cut short between its commit and
+  the start of its run: it stays open for the command that follows, which is the pause.
+- **A pause after the frame leaves the answer to the pacer.** "After" is from the call to the sink, as above.
 - **A second pause changes nothing** while the still run is under way or resting on its frame.
 - **A run whose graph has ended is left as it is,** and so is one that stops at the item's end when the
   position is there already. The still run would have no end to stop at, and Play over it would leave the

@@ -237,6 +237,14 @@ internal abstract record PlaylistSessionAction
         Exception? Error
     ) : PlaylistSessionAction;
 
+    /// <summary>
+    /// Answer the seek that waits for its frame, if there is one, that a newer command took its place.
+    /// Any other command reaches the item's runtime, which answers. A skip that ends the queue only
+    /// pauses the item, and that pause may still show the frame.
+    /// </summary>
+    // [[frame-step-adr/D7]]
+    public sealed record SupersedeFrameRequest : PlaylistSessionAction;
+
     /// <summary>Tell the controller the queue has ended.</summary>
     public sealed record ReportEndOfStream : PlaylistSessionAction;
 

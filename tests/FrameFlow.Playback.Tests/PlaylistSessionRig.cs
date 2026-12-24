@@ -1,3 +1,5 @@
+using FrameFlow.Playback.Core;
+
 namespace FrameFlow.Playback.Tests;
 
 /// <summary>
@@ -14,7 +16,8 @@ namespace FrameFlow.Playback.Tests;
 ///   </description></item>
 ///   <item><description>
 ///   <c>ctl.EndOfStream</c>, <c>ctl.Fatal(message)</c>, <c>ctl.RecoverableError(message)</c>,
-///   <c>ctl.ItemChanged(b)</c>: a report to the controller.
+///   <c>ctl.ItemChanged(b)</c>, <c>ctl.FrameLanded(7,Shown)</c>: a report to the controller. The last
+///   is the answer to request 7 for a seek's frame.
 ///   </description></item>
 ///   <item><description>
 ///   <c>clock.Stop</c>: a call on the controller's position clock.
@@ -80,7 +83,12 @@ internal sealed class PlaylistSessionRig : IAsyncDisposable
                 },
                 OnItemFailed: (item, failure, error) =>
                     Record($"ctl.ItemFailed({item},{failure},{error.Message})"),
-                OnStillFrameLanded: (landing, _) => Record($"ctl.StillFrameLanded({landing.Kind})")
+                OnStillFrameLanded: (request, landing, _) =>
+                    Record(
+                        request is { } number
+                            ? $"ctl.FrameLanded({number},{landing.Kind})"
+                            : $"ctl.StillFrameLanded({landing.Kind})"
+                    )
             ),
             new FakeItemFactory(this),
             scheduler: _scheduler,
@@ -482,6 +490,13 @@ internal sealed class PlaylistSessionRig : IAsyncDisposable
         {
             await rig.RepositionAsync(this, ItemOp.Seek, $"Seek({position})", cancellationToken);
         }
+
+        public async ValueTask SeekToFrameAsync(TimeSpan position, long request, CancellationToken cancellationToken) =>
+            await rig.RepositionAsync(this, ItemOp.Seek, $"SeekToFrame({position},{request})", cancellationToken);
+
+        /// <summary>Answers a seek's request for its frame, or reports an ordinary paused seek's with null.</summary>
+        public void Land(long? request, StillFrameLanding landing) =>
+            callbacks.OnStillFrameLanded(request, landing, Timeline);
 
         public ValueTask RewindToStartAsync(CancellationToken cancellationToken = default) =>
             RewindToAsync(TimeSpan.Zero, end: null, cancellationToken);

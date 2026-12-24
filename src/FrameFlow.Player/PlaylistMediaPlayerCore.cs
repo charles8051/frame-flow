@@ -136,6 +136,11 @@ internal sealed class PlaylistMediaPlayerCore : IMediaPlayer
         CancellationToken cancellationToken = default
     ) => _controller.SeekAsync(position, cancellationToken);
 
+    public Task<Result<FrameLanding>> SeekToFrameAsync(
+        TimeSpan position,
+        CancellationToken cancellationToken = default
+    ) => _controller.SeekToFrameAsync(position, cancellationToken);
+
     public async Task<Result> SetRepeatModeAsync(
         RepeatMode mode,
         CancellationToken cancellationToken = default

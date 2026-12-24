@@ -76,8 +76,8 @@ internal sealed class ItemRuntimeTranscript(ItemRuntimeState initial)
     public int Pause(TimeSpan clock = default, bool frameShown = true) =>
         Command(id => new Input.Pause(id, new ItemRunProgress(clock, frameShown)));
 
-    public int Seek(TimeSpan target, bool clockPaused = false) =>
-        Command(id => new Input.Seek(id, target, clockPaused));
+    public int Seek(TimeSpan target, bool clockPaused = false, bool wantsFrame = false) =>
+        Command(id => new Input.Seek(id, target, clockPaused, wantsFrame));
 
     public int Rewind(TimeSpan position = default, TimeSpan? end = null, bool clockPaused = false) =>
         Command(id => new Input.Rewind(id, position, end, clockPaused));
@@ -181,6 +181,22 @@ internal sealed class ItemRuntimeTranscript(ItemRuntimeState initial)
         t.OkUntilIdle();
         Assert.Equal(ItemGates.Still, t.State.Gates);
         Assert.NotNull(t.State.Still!.Delivery);
+        return t;
+    }
+
+    /// <summary>
+    /// Playing, and sought to <paramref name="target"/> by a caller that waits for the frame: the new run
+    /// is going, and the pacer has been asked to answer with its first frame.
+    /// </summary>
+    public static ItemRuntimeTranscript AwaitingFirstFrame(TimeSpan target, out int seek, ItemResources resources = AudioAndVideo)
+    {
+        var t = Playing(resources);
+        seek = t.Seek(target, wantsFrame: true);
+        t.OkUntilIdle();
+        t.RunEnds();
+        t.OkUntilIdle();
+        Assert.Equal(ItemGates.Open, t.State.Gates);
+        Assert.NotNull(t.State.FirstFrame);
         return t;
     }
 

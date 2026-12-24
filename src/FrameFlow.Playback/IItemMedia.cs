@@ -121,7 +121,15 @@ internal interface IItemMedia
     /// </summary>
     void RequestStillFrame(StillFrameRequest request, Action<StillFrameLanding> answer);
 
-    /// <summary>Retires the request the pacer has not answered, if there is one.</summary>
+    /// <summary>
+    /// Has the pacer of a run that plays answer as it presents the run's first frame, or once it knows
+    /// that there is none. It changes nothing about what is presented or when. Called while the gates are
+    /// shut, before anything of the run can have reached the pacer. <paramref name="answer"/> is called
+    /// once, off the session's thread, unless a retirement or the next run comes first.
+    /// </summary>
+    void RequestFirstFrame(Action<StillFrameLanding> answer);
+
+    /// <summary>Retires the request of either kind the pacer has not answered, if there is one.</summary>
     void RetireStillFrame();
 
     /// <summary>

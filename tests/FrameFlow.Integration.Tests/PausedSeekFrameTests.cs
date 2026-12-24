@@ -481,7 +481,7 @@ public sealed class PausedSeekFrameTests : IClassFixture<FfmpegBootstrapFixture>
     private static TimeSpan Midway(TimeSpan a, TimeSpan b) => a + (b - a) / 2;
 
     /// <summary>The time of every frame of the file, as a pass over it delivers them.</summary>
-    private static async Task<List<TimeSpan>> FramesOfAsync(string file)
+    internal static async Task<List<TimeSpan>> FramesOfAsync(string file)
     {
         var sink = new PtsRecordingVideoSink();
         await using var pass = await FrameFlowPass
@@ -535,7 +535,7 @@ public sealed class PausedSeekFrameTests : IClassFixture<FfmpegBootstrapFixture>
                     OnCurrentItemChanged: static _ => { },
                     OnLoopRestarted: static (_, _, _) => { },
                     OnItemFailed: static (_, _, _) => { },
-                    OnStillFrameLanded: (landing, _) => Land(landing)
+                    OnStillFrameLanded: (_, landing, _) => Land(landing)
                 ),
                 HardwareDecodeMode.Disabled
             );

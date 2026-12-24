@@ -142,7 +142,7 @@ public sealed class TimelineBreakTests : IClassFixture<FfmpegBootstrapFixture>
                 OnCurrentItemChanged: static _ => { },
                 OnLoopRestarted: static (_, _, _) => { },
                 OnItemFailed: static (_, _, _) => { },
-                OnStillFrameLanded: (_, timeline) => landed.TrySetResult(timeline)
+                OnStillFrameLanded: (_, _, timeline) => landed.TrySetResult(timeline)
             ),
             HardwareDecodeMode.Disabled
         );

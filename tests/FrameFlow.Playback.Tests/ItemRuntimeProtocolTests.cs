@@ -935,6 +935,190 @@ public sealed class ItemRuntimeProtocolTests
         Assert.IsType<Action.PauseClocks>(t.Actions[^2]);
     }
 
+    // ── A seek whose caller waits for its frame ─────────────────────────────
+
+    [Fact]
+    public void ASeekThatPlaysOn_IsAnsweredByItsRunsFirstFrame_AskedForBeforeTheGatesOpen()
+    {
+        var t = ItemRuntimeTranscript.AwaitingFirstFrame(At3, out var seek);
+        var asked = Assert.Single(t.All.OfType<Action.RequestFirstFrame>());
+        var all = t.All.ToList();
+        var at = all.IndexOf(asked);
+        Assert.Equal(new Action.SetGates(ItemGates.Open), all[at + 1]);
+        Assert.IsType<Action.StartRun>(all[at - 1]);
+        Assert.Equal([ItemCommandResult.Ok], t.ResultsOf(seek));
+        Assert.Empty(t.Landings); // the seek does not wait for the frame
+
+        t.Answers(StillFrameLanding.Shown(At3));
+
+        Assert.Equal([(seek, StillFrameLanding.Shown(At3))], t.Landings);
+        Assert.Equal(ItemRunStatus.Running, t.State.Status);
+        Assert.Null(t.State.OpenRequest);
+        Assert.Null(t.State.FirstFrame);
+    }
+
+    [Fact]
+    public void ASeekThatPlaysOn_ForACallerThatDoesNotWait_AsksForNothing()
+    {
+        var t = PlayingFrom(At3, ItemRuntimeTranscript.AudioAndVideo);
+        Assert.Empty(t.All.OfType<Action.RequestFirstFrame>());
+        Assert.Empty(t.Landings);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ASeekThatPlaysOn_WithNoVideoToShow_IsAnsweredWithNoneAsItEnds(bool picture)
+    {
+        var t = picture
+            ? ItemRuntimeTranscript.Playing(movingVideo: false)
+            : ItemRuntimeTranscript.Playing(ItemResources.Demux | ItemResources.AudioDecoder | ItemResources.Pipeline);
+        var seek = t.Seek(At3, wantsFrame: true);
+        t.OkUntilIdle();
+        t.RunEnds();
+        t.OkUntilIdle();
+
+        Assert.Equal([(seek, StillFrameLanding.None)], t.Landings);
+        Assert.Equal([ItemCommandResult.Ok], t.ResultsOf(seek));
+        Assert.Empty(t.All.OfType<Action.RequestFirstFrame>());
+    }
+
+    [Fact]
+    public void APauseBeforeTheFirstFrame_TakesTheRequestToItsStillRun()
+    {
+        var t = ItemRuntimeTranscript.AwaitingFirstFrame(At3, out var seek);
+        var ofTheRun = t.State.FirstFrame!.Value;
+        var pause = t.Pause(clock: At3, frameShown: false);
+        t.OkUntilIdle();
+        t.RunEnds();
+        t.OkUntilIdle();
+        Assert.Equal([ItemCommandResult.Ok], t.ResultsOf(pause));
+        Assert.Equal(1, t.Count<Action.RetireStillFrame>());
+
+        t.Answers(StillFrameLanding.Shown(At3), ofTheRun); // on its way as it was retired
+        Assert.Empty(t.Landings);
+
+        t.Answers(StillFrameLanding.Shown(At3));
+        Assert.Equal([(seek, StillFrameLanding.Shown(At3))], t.Landings);
+    }
+
+    [Fact]
+    public void APauseAsTheSinkTakesTheFirstFrame_LeavesTheAnswerToIt()
+    {
+        var t = ItemRuntimeTranscript.AwaitingFirstFrame(At3, out var seek);
+        t.Pause(clock: At3, frameShown: true);
+        t.OkUntilIdle();
+        Assert.Empty(t.Landings);
+        Assert.Equal(0, t.Count<Action.RetireStillFrame>());
+
+        t.Answers(StillFrameLanding.Shown(At3));
+        Assert.Equal([(seek, StillFrameLanding.Shown(At3))], t.Landings);
+    }
+
+    [Fact]
+    public void APauseThatCannotShowTheFrame_SupersedesTheRequest()
+    {
+        // No still run can start on a source that cannot seek, and the run that plays is held.
+        var t = ItemRuntimeTranscript.Playing(canSeek: false);
+        var seek = t.Seek(At3, wantsFrame: true);
+        t.OkUntilIdle();
+        t.RunEnds();
+        t.OkUntilIdle();
+        Assert.NotNull(t.State.FirstFrame);
+
+        t.Pause(clock: At3, frameShown: false);
+        t.OkUntilIdle();
+
+        Assert.Equal([(seek, StillFrameLanding.Superseded)], t.Landings);
+        Assert.Null(t.State.Still);
+    }
+
+    [Fact]
+    public void ASeekCutShortByAPauseOnceItHasCommitted_IsAnsweredByThePausesFrame()
+    {
+        // The controller cancels the seek, then sends the pause once it has ended.
+        var t = ItemRuntimeTranscript.Playing();
+        var seek = t.Seek(At3, wantsFrame: true);
+        t.OkUntilIdle();
+        t.RunEnds();
+        while (t.Last.Awaited is not Action.ActivateAudio)
+            t.Ok();
+        t.CallerCancels(seek); // the position has moved, and the run has yet to start
+        t.Ok();
+        Assert.Equal([ItemCommandResult.Cancelled], t.ResultsOf(seek));
+        Assert.Empty(t.Landings);
+
+        t.Pause(clock: At3, frameShown: false);
+        t.OkUntilIdle();
+        t.Answers(StillFrameLanding.Shown(At3));
+
+        Assert.Equal([(seek, StillFrameLanding.Shown(At3))], t.Landings);
+    }
+
+    [Fact]
+    public void ASeekCutShortBeforeItHasCommitted_IsSuperseded()
+    {
+        var t = ItemRuntimeTranscript.Playing();
+        var seek = t.Seek(At3, wantsFrame: true);
+        t.Ok(); // the audio has paused, and the run is stopping
+        t.CallerCancels(seek);
+
+        Assert.Equal([(seek, StillFrameLanding.Superseded)], t.Landings);
+    }
+
+    [Theory]
+    [InlineData("play")]
+    [InlineData("seek")]
+    [InlineData("rewind")]
+    [InlineData("dispose")]
+    public void WhateverMovesOnBeforeTheFirstFrame_SupersedesTheRequest(string next)
+    {
+        var t = ItemRuntimeTranscript.AwaitingFirstFrame(At3, out var seek);
+        switch (next)
+        {
+            case "play":
+                t.Play(At3);
+                break;
+            case "seek":
+                t.Seek(At6);
+                break;
+            case "rewind":
+                t.Rewind();
+                break;
+            default:
+                t.Dispose();
+                break;
+        }
+
+        Assert.Equal([(seek, StillFrameLanding.Superseded)], t.Landings);
+        Assert.Equal(1, t.Count<Action.RetireStillFrame>());
+    }
+
+    [Fact]
+    public void AFaultBeforeTheFirstFrame_FailsTheRequest()
+    {
+        var t = ItemRuntimeTranscript.AwaitingFirstFrame(At3, out var seek);
+        var error = new InvalidOperationException("The graph broke.");
+        t.Ends(ItemWork.Graph, ItemWorkEnding.Faulted, error);
+
+        Assert.Equal([(seek, StillFrameLanding.Failed(error))], t.Landings);
+    }
+
+    [Fact]
+    public void ASeekThatIsRefused_IsAnswered_AndLeavesTheRequestThatIsOpen()
+    {
+        var t = ItemRuntimeTranscript.Playing();
+        var seek = t.Seek(At3, wantsFrame: true); // its audio pause is under way
+        var refused = t.Seek(At6, wantsFrame: true);
+        Assert.Equal([ItemCommandResult.Refused(ItemRefusal.Busy)], t.ResultsOf(refused));
+        Assert.Equal([(refused, StillFrameLanding.Failed(null))], t.Landings);
+        Assert.Equal(seek, t.State.OpenRequest);
+
+        t.Dispose();
+        var late = t.Seek(At6, wantsFrame: true);
+        Assert.Contains((late, StillFrameLanding.Superseded), t.Landings);
+    }
+
     // ── Superseding seeks coalesce ──────────────────────────────────────────
 
     [Fact]

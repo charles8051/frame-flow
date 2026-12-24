@@ -41,7 +41,39 @@ public interface IPlaybackController : IAsyncDisposable
     Task<Result> PauseAsync(CancellationToken cancellationToken = default);
 
     /// <summary>Seek to <paramref name="position"/> in the media timeline.</summary>
+    /// <remarks>Completes when the seek is accepted. <see cref="SeekToFrameAsync"/> waits for its frame.</remarks>
     Task<Result> SeekAsync(TimeSpan position, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Seek to <paramref name="position"/> in the media timeline, and complete when the frame there has
+    /// been handed to the video sink, or when it is known that none will be.
+    /// </summary>
+    /// <param name="position">Where to seek to.</param>
+    /// <param name="cancellationToken">
+    /// Cancels the returned task. Before the seek has started it cancels the seek too, and after that the
+    /// seek goes on.
+    /// </param>
+    /// <returns>
+    /// What became of the frame. A failed <see cref="Result{T}"/> when the seek was refused, such as one
+    /// with nothing loaded, or when the source, the decoder or the video sink failed before the frame was
+    /// shown.
+    /// </returns>
+    /// <remarks>
+    /// <para>
+    /// While paused, the frame is the last one at or before the position, or the item's first when there is
+    /// none, and the player stays paused. While playing, it is the first frame at or after the position. A
+    /// pause before that one shows completes the call with the frame the player paused on.
+    /// </para>
+    /// <para>
+    /// The wait blocks nothing. A newer seek or play before the frame is shown, or a skip, an unload or a
+    /// dispose, takes its place, and the call completes with <see cref="FrameLandingOutcome.Superseded"/>.
+    /// </para>
+    /// </remarks>
+    // [[frame-step-adr/D6]]
+    Task<Result<FrameLanding>> SeekToFrameAsync(
+        TimeSpan position,
+        CancellationToken cancellationToken = default
+    );
 
     /// <summary>Change the repeat/loop mode.</summary>
     Task<Result> SetRepeatModeAsync(RepeatMode mode, CancellationToken cancellationToken = default);

@@ -316,7 +316,7 @@ public sealed class SubstrateSessionSeekWaitTests
                     OnCurrentItemChanged: static _ => { },
                     OnLoopRestarted: static (_, _, _) => { },
                     OnItemFailed: static (_, _, _) => { },
-                    OnStillFrameLanded: static (_, _) => { }
+                    OnStillFrameLanded: static (_, _, _) => { }
                 ),
                 HardwareDecodeMode.Disabled
             )

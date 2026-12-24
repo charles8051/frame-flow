@@ -70,7 +70,45 @@ public interface IMediaTransport : IAsyncDisposable
     /// <see cref="Result.Error"/> says why the command was refused, such as
     /// a seek with nothing loaded.
     /// </returns>
+    /// <remarks>
+    /// Completes when the seek is accepted, before its frame is shown. <see cref="SeekToFrameAsync"/> waits
+    /// for the frame.
+    /// </remarks>
     Task<Result> SeekAsync(TimeSpan position, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Seek to the given position in media time, and complete when the frame there has been handed to the
+    /// video sink, or when it is known that none will be.
+    /// </summary>
+    /// <param name="position">Where to seek to, in the current item.</param>
+    /// <param name="cancellationToken">
+    /// Cancels the returned task. Before the seek has started it cancels the seek too, and after that the
+    /// seek goes on.
+    /// </param>
+    /// <returns>
+    /// What became of the frame. A failed <see cref="Result{T}"/> when the seek was refused, such as one
+    /// with nothing loaded, or when the source, the decoder or the video sink failed before the frame was
+    /// shown.
+    /// </returns>
+    /// <remarks>
+    /// <para>
+    /// While paused, the frame is the last one at or before the position, or the item's first when there is
+    /// none, and the player stays paused. While playing, it is the first frame at or after the position. A
+    /// pause before that one shows completes the call with the frame the player paused on.
+    /// </para>
+    /// <para>
+    /// The wait blocks nothing. A newer seek or play before the frame is shown, or a skip, an unload or a
+    /// dispose, takes its place, and the call completes with <see cref="FrameLandingOutcome.Superseded"/>.
+    /// </para>
+    /// <para>
+    /// A frame handed to the sink may not be on the screen yet. This is
+    /// <see cref="IPlaybackController.SeekToFrameAsync"/> unprojected.
+    /// </para>
+    /// </remarks>
+    Task<Result<FrameLanding>> SeekToFrameAsync(
+        TimeSpan position,
+        CancellationToken cancellationToken = default
+    );
 
     /// <summary>Change repeat/loop behavior.</summary>
     /// <returns>

@@ -5,8 +5,10 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.ExceptionServices;
 using System.Threading.Channels;
+using FrameFlow.Graph;
 using FrameFlow.Media;
 using FrameFlow.Media.Core;
+using FrameFlow.Playback.Core;
 using FrameFlow.Playback.Diagnostics;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -98,6 +100,13 @@ internal sealed class PlaylistSession : IPlaybackSession
 
     // Returned by the coordinator when this session attaches its skip and jump handlers.
     private object? _sessionToken;
+
+    // The requests for a seek's frame not yet answered, by the caller's number, and whether an item
+    // runtime was given each. [[frame-step-adr/D6]]
+    private readonly ConcurrentDictionary<long, bool> _frameRequests = new();
+
+    // The last request an item runtime was given. The reader's only.
+    private long? _lastFrameRequest;
 
     // Inputs posted and not yet handled.
     private int _inFlight;
@@ -217,6 +226,34 @@ internal sealed class PlaylistSession : IPlaybackSession
     public ValueTask SeekAsync(TimeSpan position, CancellationToken cancellationToken = default) =>
         RunCommandAsync(id => new PlaylistSessionInput.Seek(id, position), cancellationToken);
 
+    /// <inheritdoc/>
+    public async ValueTask SeekToFrameAsync(TimeSpan position, long request, CancellationToken cancellationToken)
+    {
+        _frameRequests[request] = false;
+        var untaken = StillFrameLanding.Superseded;
+        try
+        {
+            await RunCommandAsync(
+                    id => new PlaylistSessionInput.Seek(id, position),
+                    cancellationToken,
+                    frameRequest: request
+                )
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not (OperationCanceledException or ObjectDisposedException))
+        {
+            untaken = StillFrameLanding.Failed(ex);
+            throw;
+        }
+        finally
+        {
+            // A runtime that was given the request answers it, perhaps later than this. No runtime was
+            // given one that was cancelled while it waited, or that found nothing to seek.
+            if (_frameRequests.TryGetValue(request, out var handedOn) && !handedOn)
+                OnFrameLanded(request, untaken, TimelineId.None);
+        }
+    }
+
     public ValueTask RewindToStartAsync(CancellationToken cancellationToken = default) =>
         RunCommandAsync(id => new PlaylistSessionInput.Rewind(id), cancellationToken);
 
@@ -305,7 +342,8 @@ internal sealed class PlaylistSession : IPlaybackSession
         Func<int, PlaylistSessionInput> create,
         CancellationToken cancellationToken,
         bool cancellable = true,
-        Func<int, PlaylistSessionInput>? cancelledAfterTaken = null
+        Func<int, PlaylistSessionInput>? cancelledAfterTaken = null,
+        long? frameRequest = null
     )
     {
         // As a wait on a gate would, a command already cancelled has no effect.
@@ -313,7 +351,7 @@ internal sealed class PlaylistSession : IPlaybackSession
             cancellationToken.ThrowIfCancellationRequested();
 
         var id = Interlocked.Increment(ref _nextCommand);
-        var command = new PendingCommand(cancellationToken);
+        var command = new PendingCommand(cancellationToken) { FrameRequest = frameRequest };
         _commands[id] = command;
         try
         {
@@ -394,8 +432,16 @@ internal sealed class PlaylistSession : IPlaybackSession
             OnLoopRestarted: static (_, _, _) => { },
             OnItemFailed: static (_, _, _) => { },
             // Whatever item it is from: one that is replaced still answers what it was asked.
-            OnStillFrameLanded: _controllerCallbacks.OnStillFrameLanded
+            OnStillFrameLanded: OnFrameLanded
         );
+
+    // Passes on the first answer to each request, and every answer to a seek nobody waits on. A request
+    // this session answered itself may still get the runtime's.
+    private void OnFrameLanded(long? request, StillFrameLanding landing, TimelineId timeline)
+    {
+        if (request is not { } asked || _frameRequests.TryRemove(asked, out _))
+            _controllerCallbacks.OnStillFrameLanded(request, landing, timeline);
+    }
 
     /// <summary>
     /// The coordinator's skip entry point. The skip is tagged with the generation and run state
@@ -593,6 +639,11 @@ internal sealed class PlaylistSession : IPlaybackSession
                 ReportItemFailed(failed);
                 break;
 
+            case PlaylistSessionAction.SupersedeFrameRequest:
+                if (_lastFrameRequest is { } waiting)
+                    OnFrameLanded(waiting, StillFrameLanding.Superseded, TimelineId.None);
+                break;
+
             case PlaylistSessionAction.ReportEndOfStream:
                 _controllerCallbacks.OnEndOfStream();
                 break;
@@ -701,8 +752,7 @@ internal sealed class PlaylistSession : IPlaybackSession
                     .ConfigureAwait(false);
 
             case PlaylistSessionAction.SeekItem seek:
-                return await RunItemAsync(seek.Command, t => _runtime!.SeekAsync(seek.Position, t))
-                    .ConfigureAwait(false);
+                return await RunItemAsync(seek.Command, t => SeekItemAsync(seek, t)).ConfigureAwait(false);
 
             case PlaylistSessionAction.RewindItem rewind:
                 return await RunItemAsync(rewind.Command, t => _runtime!.RewindToAsync(rewind.Position, rewind.End, t))
@@ -734,6 +784,21 @@ internal sealed class PlaylistSession : IPlaybackSession
             default:
                 throw new InvalidOperationException($"'{action}' is not an awaited action.");
         }
+    }
+
+    private ValueTask SeekItemAsync(PlaylistSessionAction.SeekItem seek, CancellationToken cancellationToken)
+    {
+        if (
+            seek.Command is not { } id
+            || !_commands.TryGetValue(id, out var command)
+            || command.FrameRequest is not { } request
+        )
+            return _runtime!.SeekAsync(seek.Position, cancellationToken);
+
+        // Marked first: the runtime may answer before the call returns.
+        _frameRequests[request] = true;
+        _lastFrameRequest = request;
+        return _runtime!.SeekToFrameAsync(seek.Position, request, cancellationToken);
     }
 
     // Runs an operation on the runtime with the command's token, if any, linked to the disposal
@@ -1133,7 +1198,7 @@ internal sealed class PlaylistSession : IPlaybackSession
             },
             OnLoopRestarted: static (_, _, _) => { },
             OnItemFailed: static (_, _, _) => { },
-            OnStillFrameLanded: _controllerCallbacks.OnStillFrameLanded
+            OnStillFrameLanded: OnFrameLanded
         );
 
     private void CompleteCommand(int command, PlaylistSessionInput.Outcome outcome)
@@ -1273,6 +1338,9 @@ internal sealed class PlaylistSession : IPlaybackSession
         private int _state;
 
         public CancellationToken Token => token;
+
+        /// <summary>The number of a seek's request for its frame, or null when its caller does not wait.</summary>
+        public long? FrameRequest { get; init; }
 
         public Task<PlaylistCommandResult> Completion => _completion.Task;
 
