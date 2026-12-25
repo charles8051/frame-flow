@@ -192,6 +192,10 @@ public interface IMediaTransport : IAsyncDisposable
     PlaybackState State { get; }
 
     /// <summary>Current playback position.</summary>
+    /// <remarks>
+    /// From a play or a seek it stands at its target until the item's first sound, where the audio sink
+    /// masters the clock.
+    /// </remarks>
     TimeSpan Position { get; }
 
     /// <summary>Total duration of the loaded media.</summary>

@@ -267,6 +267,11 @@ land.
   named as missing when it rejected reusable blueprints. The costs are the typed `Connect`'s
   compile-time proof and a break across 80 construction sites. `FrameFlow.Graph` has shipped
   nothing, so that break is free until it does.
+- [The position waits for the audio clock](position-waits-for-the-audio-clock.md) — `Position` was
+  wall time from the moment a play or a seek was accepted, while the audio clock and the picture
+  waited for the first frame, so it stayed ahead of both by the walk to that frame (#903). It now
+  stands where the item was set playing from until the audio clock moves, and takes its reading. The
+  wait ends inside a read, and nothing watches for the first sound.
 - [Every playlist event names the item it is about](playlist-events-name-their-item.md) —
   `ErrorOccurred` and `LoopRestarted` carry no `PlaylistItem`, so a host that keeps its own model of
   the queue cannot say which entry an event belongs to, and reading `GetPlaylist()` inside the

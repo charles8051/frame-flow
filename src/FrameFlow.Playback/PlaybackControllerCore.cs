@@ -187,14 +187,15 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
     }
 
     // ── Position ticker worker ─────────────────────────────────────────
-    private readonly IPlaybackClock _clock;
+    private readonly HoldingPlaybackClock _clock;
+    private readonly IPlaybackClock _givenClock;
 
     /// <summary>
     /// The clock pacing playback: the one the caller injected, or the one the controller built for
     /// itself. Exposed for the tests that check a caller's clock is kept and that an injected
     /// TimeProvider drives the one it builds (#323).
     /// </summary>
-    internal IPlaybackClock Clock => _clock;
+    internal IPlaybackClock Clock => _givenClock;
     private readonly WorkerBinding<PositionTickerWorker> _tickerBinding;
 
     /// <summary>Whether a position ticker is running or stopping. For tests.</summary>
@@ -249,7 +250,8 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
         );
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _sessionFactory = sessionFactory ?? throw new ArgumentNullException(nameof(sessionFactory));
-        _clock = clock ?? throw new ArgumentNullException(nameof(clock));
+        _givenClock = clock ?? throw new ArgumentNullException(nameof(clock));
+        _clock = new HoldingPlaybackClock(_givenClock);
         _sinkClaims = sinkClaims;
         _tickerBinding = new WorkerBinding<PositionTickerWorker>(
             () =>
