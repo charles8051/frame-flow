@@ -153,8 +153,9 @@ results=$(
         if [ "$check_corpus" -eq 1 ]; then
           args+=( --results-directory "$logdir/trx" --logger "trx;LogFileName=${slug}.trx" )
         fi
-        out=$(dotnet test "${args[@]}" 2>&1 | tr -d "\r")
+        out=$(dotnet test "${args[@]}" 2>&1)
         rc=$?
+        out=$(printf "%s" "$out" | tr -d "\r")
         line=$(printf "%s\n" "$out" | awk "NF{l=\$0} END{print l}")
 
         if [ "$rc" -ne 0 ] \
