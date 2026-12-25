@@ -211,7 +211,7 @@ public sealed class PausedFrameCacheTests
     }
 
     [RequiresFfmpegFact]
-    public void OnceTheDeviceIsLost_ItAnswersNothing()
+    public void OnceTheDeviceIsLost_ItAnswersNothing_AndTheNextRunLetsGoOfTheCopies()
     {
         var copies = new Copies();
         var cache = new PausedFrameCache(Roomy, copies);
@@ -222,8 +222,11 @@ public sealed class PausedFrameCacheTests
         copies.DeviceLost = true;
 
         Assert.Same(PausedFrameWindow.Empty, cache.Window);
-        cache.Drop();
+
+        // A run that keeps nothing itself, such as a plain seek's, lets go of them too.
+        cache.BeginRun(fills: false, fromSourceStart: true);
         Assert.Equal(nint.Zero, Assert.Single(copies.Made).NativeAvFrame);
+        Assert.Equal(1, copies.Releases);
     }
 
     /// <summary>A 2 x 2 NV12 frame, of six bytes, with no surface behind it.</summary>

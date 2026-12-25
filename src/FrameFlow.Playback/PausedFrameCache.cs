@@ -55,6 +55,9 @@ internal sealed class PausedFrameCache(long maxBytes, IGpuFrameCopies copies)
     {
         lock (_gate)
         {
+            // Copies on a lost device answer nothing, and a run that does not fault would leave them held.
+            if (copies.DeviceLost)
+                LetGoOfAll();
             _filling = fills && maxBytes > 0;
             if (_filling)
                 _window = _window.BeginWalk(fromSourceStart);

@@ -181,7 +181,7 @@ about 4 ms and 20 ms.
 - **A lost device makes every request a miss.** The runtime asks the device before it answers from GPU frames,
   whether the device was lent or the decoder created it. The walk then fails, and the loss is reported as it is
   today (ADR-0089). A presenter that is given a frame of a lost device drops it, and the landing would say
-  `Shown`.
+  `Shown`. The run that follows lets go of the copies.
 
 ### Consequences
 
