@@ -1,142 +1,183 @@
 #!/usr/bin/env bash
-# Parallel test runner. Spawns one `dotnet test` process per test
-# project via xargs -P, leaning on three layers of parallelism:
-#
-#   1. Per-project (this script): one OS process per test assembly,
-#      up to 8 concurrent. Lets short projects (Video, Avalonia, Media)
-#      finish in parallel with the long Integration suite instead of
-#      stacking after it sequentially.
-#   2. Per-class within each project (xUnit default): test classes
-#      run in parallel up to Environment.ProcessorCount. The
-#      integration tests now opt in by using IClassFixture rather than
-#      a shared [Collection], so 16 test classes parallelize instead
-#      of serializing through one collection gate.
-#   3. Per-method within each class (xUnit default): serial, kept that
-#      way because per-method parallelism would need v3 + audit of
-#      every fixture for in-class mutation.
-#
-# Baseline (sequential `dotnet test`):  ~2m 38s
-# This script:                           ~25s
-#
-# Requires a prior `dotnet build` since each invocation uses
-# --no-build --no-restore to skip the per-process MSBuild overhead.
+# Parallel batch test runner. Spawns one `dotnet test` process per test project
+# via xargs -P. Requires a prior `dotnet build` unless --build is passed.
 
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-if [ "${1:-}" = "--build" ]; then
-  echo "==> dotnet build FrameFlow.slnx"
-  dotnet build FrameFlow.slnx -nologo -clp:NoSummary -v:q
+config="Debug"
+framework=""
+jobs=8
+do_build=0
+filter=""
+project_pattern=""
+settings="tests/frameflow.runsettings"
+use_settings=1
+use_blame=0
+check_corpus=0
+show_skips=0
+keep_logs=0
+
+usage() {
+  cat <<'EOF'
+Usage: scripts/run-tests.sh [options]
+
+Options:
+  --build                    Build FrameFlow.slnx first (-p:FrameFlowLocalFeedDisable=true)
+  -c, --configuration <cfg>  Build/test configuration (Debug or Release; default: Debug)
+  -f, --framework <tfm>      Target framework (default: net10.0)
+  -j, --jobs <N>             Parallel test processes (default: 8)
+  --project <regex>          Only run test csproj paths matching regex (before discovery)
+  --filter <expr>            Pass --filter <expr> to dotnet test
+  --settings <path>          Runsettings file (default: tests/frameflow.runsettings if present)
+  --no-settings              Do not pass --settings to dotnet test
+  --blame                    Add --blame-hang-timeout 5m --blame-crash
+  --check-corpus             Fail if corpus sentinel tests (Release) or PassiveResourceUseTests
+                             (Debug) did not pass expected counts
+  --show-skips               Print per-assembly skip counts when skips > 0
+  --keep-logs                Keep per-assembly failure logs directory printed on stdout
+  -h, --help                 Show this help
+EOF
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --build) do_build=1; shift ;;
+    -c|--configuration) config="$2"; shift 2 ;;
+    -f|--framework) framework="$2"; shift 2 ;;
+    -j|--jobs) jobs="$2"; shift 2 ;;
+    --project) project_pattern="$2"; shift 2 ;;
+    --filter) filter="$2"; shift 2 ;;
+    --settings) settings="$2"; use_settings=1; shift 2 ;;
+    --no-settings) use_settings=0; shift ;;
+    --blame) use_blame=1; shift ;;
+    --check-corpus) check_corpus=1; shift ;;
+    --show-skips) show_skips=1; shift ;;
+    --keep-logs) keep_logs=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
+  esac
+done
+
+if [ "$do_build" -eq 1 ]; then
+  echo "==> dotnet build FrameFlow.slnx -c ${config}"
+  dotnet build FrameFlow.slnx --configuration "$config" -p:FrameFlowLocalFeedDisable=true -nologo -clp:NoSummary -v:q
 fi
 
-# Discover test projects via the slnx → /tests/ convention. A support library
-# under tests/ sets <IsTestProject>false</IsTestProject>; `dotnet test` runs
-# nothing for it and prints no summary, so the worker would flag it NOSUMMARY.
-#
-# The property is read from MSBuild evaluation, not grepped from the csproj, so
-# a commented-out or conditional element counts only when MSBuild applies it.
-# Only an evaluated false is excluded. A project that evaluates to anything
-# else, or fails to evaluate, stays in the run and fails loudly if it cannot
-# start, instead of dropping out unnoticed.
-#
-# Evaluation uses the framework the worker passes to `dotnet test -f`, which sets
-# the same TargetFramework global property, so a property conditioned on it
-# reads the same in discovery and in the run.
-framework=net10.0
-projects=()
-while read -r is_test csproj; do
+# Collect candidate csprojs, applying --project before spawning msbuild evaluations.
+candidates=()
+for csproj in tests/*/*.csproj; do
+  [ -e "$csproj" ] || continue
+  if [ -n "$project_pattern" ] && ! printf '%s\n' "$csproj" | grep -qE "$project_pattern"; then
+    continue
+  fi
+  candidates+=( "$csproj" )
+done
+
+if [ "${#candidates[@]}" -eq 0 ]; then
+  echo "error: no test projects matched${project_pattern:+ pattern '$project_pattern'}." >&2
+  exit 2
+fi
+
+# Evaluate IsTestProject and TargetFramework via MSBuild so support libraries are skipped
+# and platform-specific TFMs (e.g. net10.0-windows10.0.18362.0) run cleanly.
+entries=()
+while read -r is_test tfm csproj; do
+  csproj=$(printf '%s' "$csproj" | tr -d '\r')
+  is_test=$(printf '%s' "$is_test" | tr -d '\r')
+  tfm=$(printf '%s' "$tfm" | tr -d '\r')
   if [ "$is_test" = "false" ]; then
     echo "==> skipping ${csproj} (IsTestProject=false)"
   else
-    projects+=( "$csproj" )
+    entries+=( "${tfm}|${csproj}" )
   fi
 done < <(
-  printf '%s\n' tests/*/*.csproj \
-    | xargs -P 8 -I{} bash -c '
-        value=$(dotnet msbuild "$1" -getProperty:IsTestProject -p:TargetFramework="$2" -nologo 2>/dev/null \
-          | tail -1 | tr -d "[:space:]" | tr "[:upper:]" "[:lower:]")
-        printf "%s %s\n" "${value:-unset}" "$1"
-      ' _ {} "$framework" \
-    | sort -k2
+  printf '%s\n' "${candidates[@]}" \
+    | xargs -P "$jobs" -I{} bash -c '
+        props=$(dotnet msbuild "$1" -getProperty:IsTestProject,TargetFramework -p:Configuration="$3" ${2:+-p:TargetFramework="$2"} -nologo 2>/dev/null | tr -d "\r")
+        is_test=$(printf "%s\n" "$props" | awk -F"\"" "/\"IsTestProject\"/{print \$4}" | tr "[:upper:]" "[:lower:]")
+        tfm=$(printf "%s\n" "$props" | awk -F"\"" "/\"TargetFramework\"/{print \$4}")
+        [ -z "$is_test" ] && is_test="unset"
+        [ -z "$tfm" ] && tfm="${2:-net10.0}"
+        printf "%s %s %s\n" "$is_test" "$tfm" "$1"
+      ' _ {} "$framework" "$config" \
+    | sort -k3
 )
 
-echo "==> running ${#projects[@]} test assemblies in parallel"
+if [ "${#entries[@]}" -eq 0 ]; then
+  echo "error: all matched projects have IsTestProject=false." >&2
+  exit 2
+fi
+
+echo "==> running ${#entries[@]} test assemblies (${config}, ${framework:-per-project TFM}, -j ${jobs})"
 start=$(date +%s)
 
-# Run each project, tail to the summary line, sort for stable output.
-# Each worker prints the assembly's summary line, or a synthetic NOSUMMARY line
-# when dotnet test exits non-zero without one. Without that, a crashed or
-# aborted run ("Test Run Aborted.", a process that cannot start) contributes no
-# "Failed: N" field, and the aggregation below would score it as zero failures
-# and exit 0. `tail` masks the exit status, so it is captured explicitly rather
-# than inferred from the pipeline.
-# Where a failing assembly's full output is kept. Only summary lines reach stdout,
-# so without this a red run says how many failed and never which - see #284, where
-# that gap is why an intermittent failure went months without a name. A green run
-# leaves nothing behind.
-#
-# A red run's logs are kept deliberately, so they outlive the run that made them,
-# and an interrupted run is cleaned by the trap. Yesterday's are worth neither:
-# prune them here rather than growing /tmp one failure at a time.
 find "${TMPDIR:-/tmp}" -maxdepth 1 -name "frameflow-tests.*" -type d -mtime +1 \
   -exec rm -rf {} + 2>/dev/null || true
 
 logdir=$(mktemp -d "${TMPDIR:-/tmp}/frameflow-tests.XXXXXX")
-export logdir
+export logdir config framework filter settings use_settings use_blame check_corpus
+
+cleanup() {
+  if [ -d "$logdir" ] && [ -z "$(ls -A "$logdir" 2>/dev/null)" ]; then
+    rm -rf "$logdir"
+  fi
+}
+trap cleanup EXIT
 trap 'rm -rf "$logdir"' INT TERM HUP QUIT
 
-results=$(
-  printf '%s\n' "${projects[@]}" \
-    | xargs -P 8 -I{} bash -c '
-        out=$(dotnet test "$1" -f "$2" --no-build --no-restore --nologo --verbosity quiet 2>&1)
-        rc=$?
-        line=$(printf "%s\n" "$out" | tail -1)
+# Ensure TRX directory exists per project when --check-corpus is enabled.
+if [ "$check_corpus" -eq 1 ]; then
+  rm -rf "$logdir/trx"
+  mkdir -p "$logdir/trx"
+fi
 
-        # Keep the whole output unless the worker was clean. The [FAIL] lines and the
-        # assertion messages sit above the summary and are otherwise discarded. The
-        # condition is not-known-good rather than failed, so an assembly that printed
-        # no summary at all - crashed, aborted, could not start - keeps its output
-        # too, which is the case with the least to go on otherwise.
-        #
-        # Named for the whole relative path, which is unique by construction. A
-        # basename collides for two projects of the same name in different folders;
-        # a dirname collides for two in one folder, and is empty for a project
-        # sitting directly under tests/. Either would silently drop a report, so
-        # the separator is percent-encoded instead: a flattening to underscore maps
-        # tests/a/b and tests/a_b to one name, and % cannot occur in a project path.
+results=$(
+  printf '%s\n' "${entries[@]}" \
+    | xargs -P "$jobs" -I{} bash -c '
+        entry="$1"
+        tfm="${entry%%|*}"
+        proj="${entry#*|}"
+        args=( "$proj" -c "$config" -f "$tfm" --no-build --no-restore --nologo --verbosity quiet )
+        if [ "$use_settings" -eq 1 ] && [ -f "$settings" ]; then
+          args+=( --settings "$settings" )
+        fi
+        if [ -n "$filter" ]; then
+          args+=( --filter "$filter" )
+        fi
+        if [ "$use_blame" -eq 1 ]; then
+          args+=( --blame-hang-timeout 5m --blame-crash )
+        fi
+        slug=$(printf "%s" "$proj" | sed "s#^tests/##; s#[.]csproj\$##" | tr "/" "%")
+        if [ "$check_corpus" -eq 1 ]; then
+          args+=( --results-directory "$logdir/trx" --logger "trx;LogFileName=${slug}.trx" )
+        fi
+        out=$(dotnet test "${args[@]}" 2>&1 | tr -d "\r")
+        rc=$?
+        line=$(printf "%s\n" "$out" | awk "NF{l=\$0} END{print l}")
+
         if [ "$rc" -ne 0 ] \
            || ! printf "%s" "$line" | grep -qE "Failed:[[:space:]]+0([^0-9]|$)"; then
-          slug=$(printf "%s" "$1" | sed "s#^tests/##; s#[.]csproj\$##" | tr "/" "%")
           printf "%s\n" "$out" > "$logdir/$slug.log"
         fi
         if printf "%s" "$line" | grep -qE "Failed:[[:space:]]+[0-9]+"; then
           printf "%s\n" "$line"
         else
-          printf "NOSUMMARY (exit %s) - %s\n" "$rc" "$1"
+          printf "NOSUMMARY (exit %s) - %s\n" "$rc" "$proj"
           printf "%s\n" "$out" | tail -15 >&2
         fi
-        # A summary is not proof of success. dotnet test can print "Failed: 0"
-        # and still exit non-zero — a host crash during shutdown, a collector
-        # that could not write, an MSBuild error after the run. Flag only that
-        # case: a non-zero exit the summary already explains needs no marker,
-        # because the Failed: count carries it.
         if [ "$rc" -ne 0 ] \
            && printf "%s" "$line" | grep -qE "Failed:[[:space:]]+0([^0-9]|$)"; then
-          printf "UNEXPLAINEDEXIT (exit %s) - %s\n" "$rc" "$1"
+          printf "UNEXPLAINEDEXIT (exit %s) - %s\n" "$rc" "$proj"
           printf "%s\n" "$out" | tail -15 >&2
         fi
         exit 0
-      ' _ {} "$framework" \
+      ' _ {} \
     | sort
 )
 printf '%s\n' "$results"
 
-# Roll the per-assembly lines up into one line. A per-assembly "Passed!" is
-# printed even when most of that assembly skipped, so a suite with no FFmpeg
-# runtime and no corpus reads identically to a fully covered one. The skip
-# total is what distinguishes them, and it belongs in the summary rather than
-# spread across nineteen lines nobody adds up.
 sum_field() {
   local total=0 n
   while read -r n; do total=$(( total + n )); done < <(
@@ -148,47 +189,78 @@ failed=$(sum_field Failed)
 passed=$(sum_field Passed)
 skipped=$(sum_field Skipped)
 
-# `failed` stays the true count of failed tests, so the summary line does not
-# inflate it. Anomalies gate the exit separately: an assembly that printed no
-# summary, or exited non-zero while claiming zero failures, did not succeed even
-# though it contributed no failure count. The two markers are mutually
-# exclusive, so an assembly is counted at most once.
 nosummary=$(printf '%s\n' "$results" | grep -c '^NOSUMMARY' || true)
 unexplained=$(printf '%s\n' "$results" | grep -c '^UNEXPLAINEDEXIT' || true)
 anomalies=$(( nosummary + unexplained ))
 
+corpus_failed=0
+if [ "$check_corpus" -eq 1 ]; then
+  check_trx() {
+    local slug="$1" prefix="$2" min="$3" label="$4"
+    local trx="$logdir/trx/${slug}.trx"
+    if [ ! -f "$trx" ]; then
+      echo "::error::${label}: missing TRX ${trx}"
+      corpus_failed=1
+      return
+    fi
+    local cnt
+    cnt=$(grep -cE "testName=\"${prefix}[^\"]*\"[^>]*outcome=\"Passed\"" "$trx" || true)
+    if [ "${cnt:-0}" -lt "$min" ]; then
+      echo "::error::${label} passed ${cnt:-0} of expected ${min}: gated tests did not run."
+      corpus_failed=1
+    else
+      echo "==> corpus gate OK: ${label} (${cnt} passed)"
+    fi
+  }
+  if [ "$config" = "Release" ]; then
+    for entry in "${entries[@]}"; do
+      proj="${entry#*|}"
+      case "$proj" in
+        *FrameFlow.Decoding.Tests.csproj) check_trx "FrameFlow.Decoding.Tests%FrameFlow.Decoding.Tests" "FrameFlow\.Decoding\.Tests\.DemuxSessionIntegrationTests\." 24 "DemuxSessionIntegrationTests" ;;
+        *FrameFlow.Player.Tests.csproj) check_trx "FrameFlow.Player.Tests%FrameFlow.Player.Tests" "FrameFlow\.Player\.Tests\.MediaPassIntegrationTests\." 14 "MediaPassIntegrationTests" ;;
+        *FrameFlow.Integration.Tests.csproj) check_trx "FrameFlow.Integration.Tests%FrameFlow.Integration.Tests" "FrameFlow\.Integration\.Tests\.VideoFormatAnnouncementTests\." 3 "VideoFormatAnnouncementTests" ;;
+      esac
+    done
+  elif [ "$config" = "Debug" ]; then
+    for entry in "${entries[@]}"; do
+      proj="${entry#*|}"
+      case "$proj" in
+        *FrameFlow.Decoding.Tests.csproj) check_trx "FrameFlow.Decoding.Tests%FrameFlow.Decoding.Tests" "FrameFlow\.Decoding\.Tests\.PassiveResourceUseTests\." 3 "PassiveResourceUseTests" ;;
+      esac
+    done
+  fi
+fi
+
 elapsed=$(( $(date +%s) - start ))
 echo "==> ${passed} passed, ${failed} failed, ${skipped} skipped in ${elapsed}s"
 
-# Name the failures. A count alone cannot be acted on, and a rerun that goes green
-# takes the evidence with it.
+if [ "$show_skips" -eq 1 ] && [ "$skipped" -gt 0 ]; then
+  echo "--- assemblies with skips"
+  printf '%s\n' "$results" | grep -E "Skipped:[[:space:]]+[1-9]" || true
+fi
+
 if [ "$failed" -gt 0 ] || [ "$anomalies" -gt 0 ]; then
   echo
   for log in "$logdir"/*.log; do
     [ -e "$log" ] || continue
     echo "--- $(basename "$log" .log)"
-    grep -E "\[FAIL\]" "$log" | sed "s/^\[xUnit\.net [0-9:.]*\] *//; s/^ */    /" || true
+    grep -E "\[FAIL\]|Failed |Error Message:" "$log" | sed "s/^\[xUnit\.net [0-9:.]*\] *//; s/^ */    /" | head -40 || true
   done
   echo
   echo "    Full output: $logdir"
-else
+elif [ "$keep_logs" -eq 0 ]; then
   rm -rf "$logdir"
 fi
 
 if [ "$nosummary" -gt 0 ]; then
-  echo "    ${nosummary} assembl(y|ies) produced no summary line — crashed, aborted, or"
-  echo "    failed to start. Their stderr tail is above."
+  echo "    ${nosummary} assembl(y|ies) produced no summary line - crashed, aborted, or failed to start."
 fi
-
 if [ "$unexplained" -gt 0 ]; then
-  echo "    ${unexplained} assembl(y|ies) exited non-zero while reporting zero failed"
-  echo "    tests. Something failed outside the tests themselves; stderr tail above."
+  echo "    ${unexplained} assembl(y|ies) exited non-zero while reporting zero failed tests."
+fi
+if [ "$skipped" -gt 0 ] && [ "$show_skips" -eq 0 ]; then
+  echo "    Skips are gated on FFmpeg (scripts/fetch-ffmpeg.cs) and the corpus (scripts/generate-test-corpus.cs)."
+  echo "    Pass --show-skips to list assemblies with skips, or --check-corpus to enforce sentinel counts."
 fi
 
-if [ "$skipped" -gt 0 ]; then
-  echo "    Skips are gated on the FFmpeg runtime (scripts/fetch-ffmpeg.cs) and"
-  echo "    the generated corpus (scripts/generate-test-corpus.cs). A high skip"
-  echo "    count means the suite covers less than the per-assembly lines suggest."
-fi
-
-[ "$failed" -eq 0 ] && [ "$anomalies" -eq 0 ]
+[ "$failed" -eq 0 ] && [ "$anomalies" -eq 0 ] && [ "$corpus_failed" -eq 0 ]

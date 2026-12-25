@@ -1,0 +1,9 @@
+{
+  "stryker-config": {
+    "project": "FrameFlow.Graph.csproj",
+    "mutate": ["Core/**/*.cs", "GraphTopology.cs", "FrameBudget.cs", "FrameDomainRule.cs", "SyncJoin.cs", "FaultRules.cs"],
+    "coverage-analysis": "perTest",
+    "reporters": ["progress", "html", "json", "cleartext"],
+    "thresholds": { "high": 80, "low": 60, "break": 0 }
+  }
+}

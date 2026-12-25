@@ -14,10 +14,9 @@
     crossbar ADR-0024). No primitives were removed in the initial port;
     slimming is deferred to per-primitive future ADRs.
 
-    Internal-only — consumed by sibling FrameFlow.* projects via
-    ProjectReference. No package metadata; not published to the local
-    feed. If a future external consumer needs FrameFlow.Graph as a
-    standalone package, package metadata can be added then.
+    Packed and published alongside the sibling FrameFlow.* packages (inherits
+    IsPackable=true from src/Directory.Build.props) because shipped packages
+    reference it directly.
   -->
 
   <ItemGroup>

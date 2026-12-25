@@ -297,7 +297,7 @@ The other scripts — CUDA provider, test corpus — are documented in
 
 ## Tests
 
-19 test projects live under `tests/`. The integration suite needs the FFmpeg
+27 test projects (plus 2 support projects) live under `tests/`. The integration suite needs the FFmpeg
 runtimes and a generated corpus:
 
 ```bash
@@ -309,7 +309,9 @@ dotnet test ./FrameFlow.slnx --nologo
 ```
 
 `scripts/run-tests.sh` is faster — it fans one `dotnet test` process out per
-project, and needs a prior `dotnet build`.
+project and supports `--build`, `-c Release|Debug`, `--project <regex>`,
+`--filter <expr>`, `--blame`, `--check-corpus`, and `--show-skips`.
+`scripts/run-mutation.sh` runs Stryker.NET on demand over pure-core targets.
 
 A few tests open a real SDL window and are skipped unless
 `FRAMEFLOW_VISUAL_TESTS=1`. Nothing sets it, CI included, so presenter and

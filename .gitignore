@@ -23,6 +23,7 @@ _ReSharper*/
 ## Test and coverage outputs
 TestResults/
 coverage/
+StrykerOutput/
 *.coverage
 *.coveragexml
 
@@ -52,6 +53,7 @@ runtimes/
 
 ## Generated test corpus media files (produced by scripts/generate-test-corpus.cs)
 tests/corpus/files/
+tests/corpus/subs/
 
 ## OS files
 .DS_Store
