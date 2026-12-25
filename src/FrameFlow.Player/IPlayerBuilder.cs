@@ -268,8 +268,8 @@ public interface IPlayerBuilder
 
     /// <summary>
     /// The most pixel data the player keeps in decoded frames while it is paused, in bytes, so that a step
-    /// to one of them needs no decode. Defaults to 256 MiB, which is 32 frames of BGRA at 1080p and 8 at 4K.
-    /// Zero keeps none.
+    /// to one of them needs no decode. Defaults to 256 MiB, which is 32 frames of BGRA at 1080p and 8 at 4K,
+    /// or 86 and 21 of NV12 on the GPU. Zero keeps none.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -277,10 +277,14 @@ public interface IPlayerBuilder
     /// player that never steps, and never waits for the frame of a paused seek, keeps none.
     /// </para>
     /// <para>
-    /// Frames that stay on the GPU are not kept, and neither are frames of which fewer than eight fit. The
-    /// limit counts the pixels of the frames kept, so the memory in use can be more. The pooled array behind a
-    /// frame is longer than its pixels: by 1% for BGRA at 1080p or 4K, by 35% for NV12 at 1080p, and always by
-    /// less than twice. Frames on their way to the sink come on top.
+    /// D3D11 frames that stay on the GPU are kept as copies in video memory. Those of other GPU backends are not
+    /// kept, and neither are frames of which fewer than eight fit.
+    /// </para>
+    /// <para>
+    /// The limit counts the pixels of the frames kept, so the memory in use can be more. The pooled array behind
+    /// a frame in CPU memory is longer than its pixels: by 1% for BGRA at 1080p or 4K, by 35% for NV12 at 1080p,
+    /// and always by less than twice. A driver can use more for a surface. Frames on their way to the sink come
+    /// on top.
     /// </para>
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxBytes"/> is negative.</exception>

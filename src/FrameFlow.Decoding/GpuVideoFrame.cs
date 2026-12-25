@@ -92,6 +92,22 @@ public sealed class GpuVideoFrame : IVideoFrame
     // so the pool's guard can count the frame against its budget (#383).
     private DecodePoolGeneration? _pool;
 
+    // The frame whose surface this one shares, holding a reference to it, or null for one with its own.
+    private readonly GpuVideoFrame? _owner;
+
+    // Whether the surface counts in DecodePoolMetrics. A copy that is kept is in no decoder's pool.
+    private readonly bool _countsAsLease;
+
+    /// <summary>The bytes its pixels take. The driver can use more for the surface.</summary>
+    internal long PixelBytes
+    {
+        get
+        {
+            long samples = ((long)Width * Height) + (2 * ((Width + 1L) / 2) * ((Height + 1L) / 2));
+            return Format == PixelFormat.P010 ? samples * 2 : samples;
+        }
+    }
+
     /// <inheritdoc/>
     public int Width { get; }
 
@@ -192,6 +208,10 @@ public sealed class GpuVideoFrame : IVideoFrame
         YcbcrMatrix matrix
     )
     {
+        // One hwframe-pool slice is now pinned by this frame (perf survey §A1
+        // pool-occupancy telemetry). Released at the final ref-drop in Dispose.
+        _countsAsLease = true;
+        DecodePoolMetrics.OnLeaseAcquired();
         Matrix = matrix;
         SampleAspectRatio = sampleAspectRatio.IsKnown ? sampleAspectRatio : SampleAspectRatio.Square;
         Rotation = rotation;
@@ -204,6 +224,44 @@ public sealed class GpuVideoFrame : IVideoFrame
         HasPts = pts is not null;
         Duration = duration;
         Backend = backend;
+    }
+
+    // Everything but the surface and the timeline is as in the other frame. The caller has taken the reference
+    // to the owner, if there is one.
+    private GpuVideoFrame(GpuVideoFrame like, FrameHandle? handle, GpuVideoFrame? owner, TimelineId timeline)
+    {
+        _handle = handle;
+        _owner = owner;
+        Matrix = like.Matrix;
+        SampleAspectRatio = like.SampleAspectRatio;
+        Rotation = like.Rotation;
+        Timeline = timeline;
+        Width = like.Width;
+        Height = like.Height;
+        Format = like.Format;
+        Pts = like.Pts;
+        HasPts = like.HasPts;
+        Duration = like.Duration;
+        Backend = like.Backend;
+    }
+
+    /// <summary>
+    /// Wraps an <c>AVFrame*</c> holding a copy of <paramref name="source"/>'s surface, and takes ownership of it.
+    /// The copy is not in a decoder's pool, so it is not counted as a surface of one.
+    /// </summary>
+    // [[frame-cache-adr/D4]]
+    internal static GpuVideoFrame CopyOf(GpuVideoFrame source, nint ownedAvFrame) =>
+        new(source, new FrameHandle(ownedAvFrame), owner: null, source.Timeline);
+
+    /// <summary>
+    /// This frame on <paramref name="timeline"/>: a second frame over the same surface, which it holds a
+    /// reference to. The caller owns it.
+    /// </summary>
+    // [[frame-cache-adr/D3]]
+    internal GpuVideoFrame OnTimeline(TimelineId timeline)
+    {
+        AddRef();
+        return new GpuVideoFrame(this, _handle, owner: this, timeline);
     }
 
     /// <summary>
@@ -305,9 +363,6 @@ public sealed class GpuVideoFrame : IVideoFrame
     {
         var matrix = BgraConversionInput.MatrixFor(new AvFrameAccessor(ownedAvFrame).ColorSpace, height, colorMatrix);
         var handle = new FrameHandle(ownedAvFrame);
-        // One hwframe-pool slice is now pinned by this frame (perf survey §A1
-        // pool-occupancy telemetry). Released at the final ref-drop in Dispose.
-        DecodePoolMetrics.OnLeaseAcquired();
         return new GpuVideoFrame(
             handle, width, height, softwareFormat, pts, duration, backend, sampleAspectRatio, rotation, timeline, matrix);
     }
@@ -647,11 +702,20 @@ public sealed class GpuVideoFrame : IVideoFrame
         if (!RefCounting.Release(ref _refCount, this))
             return;
 
+        // A frame that shares its surface leaves it to the one that has it.
+        if (_owner is { } owner)
+        {
+            _handle = null;
+            owner.Dispose();
+            return;
+        }
+
         // The final release. av_frame_free unrefs the device buffer / decode-texture slice.
         _handle?.Dispose();
         _handle = null;
         // The pinned hwframe-pool slice is returned (perf survey §A1 telemetry).
-        DecodePoolMetrics.OnLeaseReleased();
+        if (_countsAsLease)
+            DecodePoolMetrics.OnLeaseReleased();
         _pool?.DetachFrame();
         _pool = null;
     }

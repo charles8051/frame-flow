@@ -26,7 +26,8 @@ namespace FrameFlow.Decoding.Diagnostics;
 /// ownership of a cloned <c>AVFrame</c> — and released at the frame's final
 /// ref-count drop (<c>av_frame_free</c>). <c>AddRef</c> shares the same surface
 /// and is deliberately <b>not</b> counted, so the gauge reflects distinct
-/// pinned slices, not consumer references.
+/// pinned slices, not consumer references. Nor is a copy that a paused player keeps, which is in
+/// no decoder's pool.
 /// </para>
 /// <para>
 /// <b>Both gauges sum across decoders.</b> The outstanding count covers every decoder in the

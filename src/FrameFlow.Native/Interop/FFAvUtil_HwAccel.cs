@@ -200,6 +200,14 @@ internal static partial class FFAvUtil
     internal static partial int av_hwframe_get_buffer(nint framesCtxRef, nint frame, int flags);
 
     /// <summary>
+    /// Copies what <paramref name="src"/> says about itself to <paramref name="dst"/>: its times, colour tags,
+    /// pixel shape and side data. Not its size, its format or its data. 0 on success; negative AVERROR on failure.
+    /// </summary>
+    [LibraryImport("avutil")]
+    [UnmanagedCallConv(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvCdecl)])]
+    internal static partial int av_frame_copy_props(nint dst, nint src);
+
+    /// <summary>
     /// What a frames context on the device can hold: an <c>AVHWFramesConstraints*</c>, or zero.
     /// Free it with <see cref="av_hwframe_constraints_free"/>.
     /// </summary>

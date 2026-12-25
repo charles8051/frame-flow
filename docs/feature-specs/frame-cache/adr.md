@@ -148,7 +148,7 @@ graph's edges and the pacer's ring, ahead of anything put in now.
 ## Decision 4: CPU frames are kept by reference, and GPU frames as copies on the GPU
 
 **Date:** 2026-12-23
-**Status:** Accepted. Implemented (2026-12-24) for frames in CPU memory. The copy of a D3D11 surface is not built.
+**Status:** Accepted. Implemented (2026-12-24).
 
 ### Context
 
@@ -181,7 +181,7 @@ about 4 ms and 20 ms.
 - **A lost device makes every request a miss.** The runtime asks the device before it answers from GPU frames,
   whether the device was lent or the decoder created it. The walk then fails, and the loss is reported as it is
   today (ADR-0089). A presenter that is given a frame of a lost device drops it, and the landing would say
-  `Shown`.
+  `Shown`. The run that follows lets go of the copies.
 
 ### Consequences
 
@@ -189,9 +189,11 @@ about 4 ms and 20 ms.
 - `DecodePoolMetrics` counts every `GpuVideoFrame` as a surface of a decoder's pool. A kept copy has to be left
   out, or the gauge reads as an exhausted pool.
 - At 1080p, NV12 on the GPU keeps 2.7 times as many frames for the same bytes as BGRA on the CPU.
-- `GpuFrameUpload` makes such a pool for D3D12 today, and tests cover only that backend. Phase 2 starts by
-  proving that FFmpeg makes a D3D11 pool with a shader's bind flag, for NV12 and P010, and that a surface
-  from it is accepted by the converter. If it does not, the window makes the textures itself and wraps them.
+- FFmpeg makes a D3D11 pool with a shader's bind flag, for NV12 and P010, and the presenter's converter takes a
+  surface from it. Tests cover both. The pool starts empty and makes one texture for each surface, since a pool
+  of one texture array would be of a fixed size.
+- FFmpeg has no copy from one D3D11 surface to another, so the window makes the copy itself, under the lock that
+  FFmpeg takes for the device's context.
 
 ### Alternatives considered
 

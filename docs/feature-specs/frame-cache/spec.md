@@ -5,9 +5,8 @@ type: feature-spec
 
 # Decoded-frame cache: a paused player keeps the frames around the one it shows
 
-**Status:** Accepted. Phase 1 is built: steps, for frames in CPU memory. Frames that stay on the GPU are not
-kept yet, and `SeekToFrameAsync` does not look for its frame here. Living document, rewritten as the feature
-changes.
+**Status:** Accepted. Phases 1 and 2 are built: steps, for frames in CPU memory and for D3D11 frames.
+`SeekToFrameAsync` does not look for its frame here yet. Living document, rewritten as the feature changes.
 
 **Date:** 2026-12-23.
 
@@ -165,6 +164,15 @@ frames. Both clips have one keyframe, at their start. The time is the median, fr
 
 At 4K the limit holds 8 frames, so 3 of the 41 steps walked.
 
+The same with D3D11VA decoding, and the frames kept on the GPU:
+
+| Backward step | 1080p H.264 | 4K HEVC |
+|---|---|---|
+| With nothing kept | 156 ms | 237 ms |
+| To a kept frame | 0.3 ms | 0.3 ms |
+
+At 4K the limit holds 21 frames, so 2 of the 41 steps walked.
+
 ## What it does for a drag
 
 - **Dragging backward inside the window** shows each frame without a walk.
@@ -177,7 +185,8 @@ At 4K the limit holds 8 frames, so 3 of the 41 steps walked.
 1. **Steps, for frames in CPU memory.** Built. The window, its answers, and the run that reads from it
    (decisions 1 to 3 and 5). It covers software decoding, and hardware decoding into a sink that takes CPU
    frames. The builder member and the diagnostics come with it.
-2. **D3D11 frames.** The surface copy (decision 4). It covers the presenters on Windows.
+2. **D3D11 frames.** Built. The surface copy (decision 4). It covers the presenter that takes GPU frames on
+   Windows.
 3. **Drags.** `SeekToFrameAsync` asks the window first (decision 6).
 
 Each phase is usable alone. A frame that no phase covers is not kept, and its requests are misses.
@@ -202,9 +211,10 @@ Each phase is usable alone. A frame that no phase covers is not kept, and its re
 - **Integration.** Step back and forth over a whole group of pictures and compare each frame's time and
   pixels with those of a pass over the file, once with the limit at zero and once with a small one. The
   B-frame, start-offset, variable-rate and sparse files of the frame-step tests are the corpus.
-- **D3D11.** The copy of a surface reads back to the same pixels as the surface, at 8 and 10 bits and at a
-  size that the decoder pads. The decoder's outstanding surfaces after a walk that fills the window are what
-  they are with the limit at zero.
+- **D3D11.** The copy of a surface holds the same samples as the surface, at 8 and 10 bits and at a size that
+  the decoder pads, and the presenter's converter draws the same picture from both. Held copies hold none of
+  the decoder's surfaces. The integration test above also runs with D3D11 frames that are never read back on
+  the way.
 
 ## Out of scope
 
