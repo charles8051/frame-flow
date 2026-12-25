@@ -237,7 +237,7 @@ about 4 ms and 20 ms.
 ## Decision 6: a seek that waits for its frame may hit, and a plain seek never does
 
 **Date:** 2026-12-23
-**Status:** Accepted. Not built.
+**Status:** Accepted. Implemented (2026-12-24).
 
 ### Context
 
@@ -253,6 +253,16 @@ The seek bar sends the targets of a drag with `SeekToFrameAsync` and the last on
 - **A paused `SeekToFrameAsync` asks the window first.** On a hit it seats the clocks on the target, as any
   paused seek does, and leaves out the demuxer's seek and the decoders' reset.
 - **A plain paused `SeekAsync` always walks.** Its caller is likely to play next.
+
+As implemented:
+
+- **The window is read once the run before the seek has ended,** as for a step. That run can add to the window until
+  then, and push out the frame that was to answer.
+- **The seek commits when the window answers.** One that is cut short before that has moved nothing, and one cut
+  short after it is at its target.
+- **An answer of no frame commits too.** `Position` is the target, no run starts, and the landing is `NoFrame`. A
+  walk would have ended there as well.
+- **An item that has faulted since is not asked,** and the seek ends as it does without a window.
 
 ### Consequences
 

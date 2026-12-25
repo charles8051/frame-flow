@@ -196,7 +196,10 @@ internal enum ItemCommandStage
     /// <summary>A reposition: waiting for the work of the stopped run to end.</summary>
     Stopping,
 
-    /// <summary>A step's reposition: which frame the stopped run left on screen is being read.</summary>
+    /// <summary>
+    /// The reposition of a step, or of a paused seek whose caller waits: which frame the stopped run left on
+    /// screen, and which frames are kept, are being read.
+    /// </summary>
     RepositionReadingFrame,
 
     /// <summary>A reposition: the audio sink is deactivating.</summary>
@@ -259,7 +262,9 @@ internal readonly record struct ItemReposition(
     StillFrameBound? Bound = null
 )
 {
-    /// <summary>Whether the frames its still run decodes are kept.</summary>
+    /// <summary>
+    /// Whether the frames its still run decodes are kept, and the ones that are kept already are asked first.
+    /// </summary>
     // [[frame-cache-adr/D5]]
     public bool Fills { get; init; }
 }
@@ -286,7 +291,10 @@ internal sealed record ItemCommand(int Id, ItemCommandKind Kind, ItemCommandStag
     /// <summary>A pause: how far the item had got, as last read.</summary>
     public ItemRunProgress Progress { get; init; }
 
-    /// <summary>A step: the frames the item keeps, until the step has been aimed. Null is none.</summary>
+    /// <summary>
+    /// A step, or a paused seek whose caller waits: the frames the item keeps, until it has been aimed. Null is
+    /// none.
+    /// </summary>
     public PausedFrameWindow? Window { get; init; }
 
     /// <summary>The reposition the command is carrying out, or null.</summary>

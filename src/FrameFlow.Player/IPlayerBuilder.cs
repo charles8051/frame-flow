@@ -267,9 +267,9 @@ public interface IPlayerBuilder
     IPlayerBuilder WithColorMatrix(ColorMatrix matrix);
 
     /// <summary>
-    /// The most pixel data the player keeps in decoded frames while it is paused, in bytes, so that a step
-    /// to one of them needs no decode. Defaults to 256 MiB, which is 32 frames of BGRA at 1080p and 8 at 4K,
-    /// or 86 and 21 of NV12 on the GPU. Zero keeps none.
+    /// The most pixel data the player keeps in decoded frames while it is paused, in bytes, so that a step,
+    /// or a <see cref="IMediaTransport.SeekToFrameAsync"/>, to one of them needs no decode. Defaults to 256 MiB,
+    /// which is 32 frames of BGRA at 1080p and 8 at 4K, or 86 and 21 of NV12 on the GPU. Zero keeps none.
     /// </summary>
     /// <remarks>
     /// <para>

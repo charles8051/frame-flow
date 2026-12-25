@@ -321,10 +321,10 @@ internal abstract record ItemRuntimeAction
     ) : ItemRuntimeAction;
 
     /// <summary>
-    /// Read which frame the last run left on screen. Asked for once the pacer is flushed, so no frame can
-    /// follow the one that is read.
+    /// Read which frame the last run left on screen, and which frames are kept. Asked for once the pacer is
+    /// flushed, so no frame can follow the one that is read.
     /// </summary>
-    // [[frame-step-adr/D9]]
+    // [[frame-step-adr/D9]] [[frame-cache-adr/D6]]
     public sealed record ReadShownFrame : ItemRuntimeAction;
 
     /// <summary>Seek the demuxer to <paramref name="Target"/>.</summary>

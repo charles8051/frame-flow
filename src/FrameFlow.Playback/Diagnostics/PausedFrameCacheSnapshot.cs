@@ -4,8 +4,9 @@
 namespace FrameFlow.Playback.Diagnostics;
 
 /// <summary>
-/// The decoded frames the current playlist item keeps while it is paused, and how the steps that looked for
-/// their frame there went. The counts start again with each item that is loaded.
+/// The decoded frames the current playlist item keeps while it is paused, and how the requests that looked for
+/// their frame there went: steps, and paused seeks that wait for their frame. The counts start again with each
+/// item that is loaded.
 /// </summary>
 public sealed record PausedFrameCacheSnapshot
 {
@@ -19,14 +20,14 @@ public sealed record PausedFrameCacheSnapshot
     public TimeSpan Covered { get; init; }
 
     /// <summary>
-    /// The steps answered from the frames kept, including those that found there is no frame to step to.
+    /// The requests answered from the frames kept, including those that found there is no such frame.
     /// </summary>
     public long Hits { get; init; }
 
-    /// <summary>The steps that decoded while frames were kept. A larger limit can turn these into hits.</summary>
+    /// <summary>The requests that decoded while frames were kept. A larger limit can turn these into hits.</summary>
     public long MissesInWindow { get; init; }
 
-    /// <summary>The steps that decoded with no frames kept, as the first step after a pause does.</summary>
+    /// <summary>The requests that decoded with no frames kept, as the first step after a pause does.</summary>
     public long MissesWithoutWindow { get; init; }
 
     /// <summary>No frames, and nothing counted.</summary>

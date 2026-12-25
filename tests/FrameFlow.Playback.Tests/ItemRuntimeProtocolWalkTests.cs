@@ -35,13 +35,14 @@ namespace FrameFlow.Playback.Tests;
 /// <para>
 /// Steps multiply the states by the frame they count from, so they have two shapes of their own, with
 /// and without audio. Those send fewer of the other commands: one rewind, one pause, a seek whose caller
-/// waits only before the first play and without audio, and nothing about where a pause's still run starts, all of which the other shapes cover. Their
-/// source has three frames, and the pacer answers with the one that was asked for. In the shapes where
-/// every step is refused, one is sent too.
+/// waits only where frames may be kept, or before the first play without audio, and nothing about where a pause's
+/// still run starts, all of which the other shapes cover. Their source has three frames, and the pacer answers
+/// with the one that was asked for. In the shapes where every step is refused, one is sent too.
 /// </para>
 /// <para>
-/// Once a run has started that keeps its frames, a step finds either all of the source's or none, in both of
-/// those shapes. What a window of other frames answers is <see cref="PausedFrameWindow"/>'s own, and tested there.
+/// Once a run has started that keeps its frames, a step, and a seek whose caller waits, finds either all of the
+/// source's or none, in both of those shapes. What a window of other frames answers is
+/// <see cref="PausedFrameWindow"/>'s own, and tested there.
 /// </para>
 /// <para>
 /// The model keeps its own account of what the checks read: whether the runtime is attached,
@@ -239,6 +240,8 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
             );
             Assert.Contains(reached, n => n.State is { ReadsWindow: true, RunEnd: ItemRunEnd.Owed, Command: null }); // rests past its last frame
             Assert.Contains(reached, n => n.State is { ReadsWindow: true, DisposeRequested: true });
+            Assert.Contains(reached, n => n.State is { Played: true, Still: { Kept: not null, Stepped: false, Shown: true } }); // a seek's
+            Assert.Contains(reached, n => n.State is { ReadsWindow: true, Still: { Stepped: true, Fills: false, Bound.Kind: StillFrameBoundKind.Covering } }); // a step goes on from it
         }
     }
 
@@ -633,6 +636,8 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
         {
             yield return new Feed(new Input.Pause(Fresh, Progresses[^1]));
             yield return new Feed(new Input.Seek(Fresh, BetweenFrames, paused, WantsFrame: !shape.HasAudio && !model.Played));
+            if (model.Keeps && (paused || !model.Played))
+                yield return new Feed(new Input.Seek(Fresh, BetweenFrames, paused, WantsFrame: true));
             if (!shape.HasAudio)
                 yield return new Feed(new Input.Seek(Fresh, OtherTarget, paused));
             yield return new Feed(new Input.Rewind(Fresh, TimeSpan.Zero, null, paused));
@@ -954,7 +959,11 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
                 var awaitedBefore = m.Awaiting!;
                 m = m with { Awaiting = null };
                 m = performed.Outcome == ItemActionOutcome.Ok ? Succeeded(m, awaitedBefore) : Failed(m, awaitedBefore);
-                if (awaitedBefore is Action.ReadShownFrame && model.Outstanding is { Cancelled: false } && !before.DisposeRequested)
+                if (
+                    awaitedBefore is Action.ReadShownFrame
+                    && model.Outstanding is { Kind: ItemCommandKind.Step, Cancelled: false }
+                    && !before.DisposeRequested
+                )
                     m = m with { Frame = performed.Progress?.ShownAt ?? m.Frame };
                 break;
             case Input.WorkEnded ended:
@@ -1057,6 +1066,16 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
         var aimed =
             model.Awaiting is Action.ReadShownFrame ? (input as Input.Performed)?.Window
             : (beginning as Input.Step)?.Window ?? before.Command?.Window;
+
+        // What the kept frames say to a paused seek whose caller waits, once the run before it has ended. Null for
+        // any other step. [[frame-cache-adr/D6]]
+        PausedFrameAnswerKind? tellsSeek =
+            model.Awaiting is Action.ReadShownFrame
+            && input is Input.Performed { Outcome: ItemActionOutcome.Ok } told
+            && model.Outstanding is { Kind: ItemCommandKind.Seek, Target: { } sought }
+            && !m.Faulted
+                ? Kept(told.Window, StillFrameBound.Covering(sought)).Kind
+                : null;
         foreach (var action in step.Actions)
         {
             switch (action)
@@ -1205,7 +1224,7 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
                     Ensure(m.Working == ItemWork.None, "Seats the clocks for a reposition only once no work is pending");
                     Ensure(seat.Shared == m.Attached, "Seats the shared clocks exactly when attached");
                     Ensure(
-                        model.Awaiting is Action.SeekDemux
+                        (model.Awaiting is Action.SeekDemux || tellsSeek is PausedFrameAnswerKind.Hit)
                             && before.WalkAction == ItemWalkAction.None
                             && model.Outstanding is { Kind: not ItemCommandKind.Step } reposition
                             && seat.Target == reposition.Target,
@@ -1392,10 +1411,20 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
                     var reads = start.Still?.Kept;
                     if (reads is { } index)
                     {
-                        m = m with { Stepped = true, Wanted = WantedBy(carrying!, m.Frame) };
+                        var isStep = carrying!.Kind == ItemCommandKind.Step;
+                        m = m with
+                        {
+                            Stepped = isStep,
+                            Wanted = isStep ? WantedBy(carrying, m.Frame) : StillFrameBound.Covering(carrying.Target!.Value),
+                        };
                         Ensure(
-                            aims && Kept(aimed, m.Wanted.Value) == new PausedFrameAnswer(PausedFrameAnswerKind.Hit, index),
-                            "Starts a run over the kept frames only for a step whose frame they have, and from that one"
+                            (isStep ? aims : tellsSeek is PausedFrameAnswerKind.Hit)
+                                && Kept(aimed, m.Wanted.Value) == new PausedFrameAnswer(PausedFrameAnswerKind.Hit, index),
+                            "Starts a run over the kept frames only for a step, or a seek that waits, whose frame they have, and from that one"
+                        );
+                        Ensure(
+                            isStep || step.Actions.Any(a => a is Action.SeatClocks),
+                            "A seek to a kept frame moves the position to its target before its run starts"
                         );
                         Ensure(start is { Work: ItemWork.Graph, Graph: ItemGraphPolicy.Rebuild }, "Such a run is only its graph");
                     }
@@ -1455,6 +1484,7 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
                         !steps || !aims || m.Faulted || Kept(aimed, WantedBy(carrying!, m.Frame)).Kind == PausedFrameAnswerKind.Miss,
                         "Seeks for a step only when the kept frames do not have its frame"
                     );
+                    Ensure(tellsSeek is null or PausedFrameAnswerKind.Miss, "Nor for a seek that waits");
                     m = m with
                     {
                         Stepped = steps,
@@ -1467,8 +1497,9 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
                     break;
                 case Action.ReadShownFrame:
                     Ensure(
-                        carrying?.Kind == ItemCommandKind.Step && !model.Positioned && step.Actions.Any(a => a is Action.FlushPacer),
-                        "Reads which frame is shown only for a step, once the run that showed it can show no other"
+                        (carrying?.Kind == ItemCommandKind.Step && !model.Positioned || carrying is { Kind: ItemCommandKind.Seek, Fills: true, PlaysOn: false } && m.Keeps)
+                            && step.Actions.Any(a => a is Action.FlushPacer),
+                        "Reads what the last run left only for a step or a seek that waits, once the run can leave no more"
                     );
                     break;
                 case Action.Settle:
@@ -1481,6 +1512,9 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
                         m.Faulted || Kept(aimed, WantedBy(carrying!, m.Frame)).Kind == PausedFrameAnswerKind.Miss,
                         "Touches the audio for a step only when the kept frames do not have its frame"
                     );
+                    break;
+                case Action.DeactivateAudio when tellsSeek is PausedFrameAnswerKind.Hit:
+                    Ensure(false, "A seek to a kept frame leaves the audio alone");
                     break;
                 case Action.ActivateAudio or Action.PauseAudio or Action.ResumeAudio or Action.DeactivateAudio:
                     Ensure(m.Attached, Shared);
@@ -1799,6 +1833,6 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
     // What an awaited action that failed or was cancelled left: a start that fails started nothing.
     private static Model Failed(Model m, Action awaited) =>
         awaited is Action.StartRun
-            ? m with { Working = ItemWork.None, Live = null, Clean = m.Clean || !m.ReadsKept, Positioned = !m.Stepped, SettleOwed = false }
+            ? m with { Working = ItemWork.None, Live = null, Clean = m.Clean || !m.ReadsKept, Positioned = !m.Stepped && !m.ReadsKept, SettleOwed = false }
             : m;
 }

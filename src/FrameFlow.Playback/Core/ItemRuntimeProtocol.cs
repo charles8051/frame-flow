@@ -102,12 +102,13 @@ namespace FrameFlow.Playback.Core;
 /// </para>
 /// <para>
 /// <b>Kept frames.</b> The frames that a step's still run decodes are kept, and those of a paused seek whose
-/// caller waits. A step asks them first (<see cref="PausedFrameWindow.Ask"/>). Where they have its frame, it
+/// caller waits. Both ask them first (<see cref="PausedFrameWindow.Ask"/>). Where they have its frame, the command
 /// starts a still run that reads them: the graph is all of its work, and the demuxer, the decoders and the
-/// audio sink stay as they are. A forward step in such a run asks again before it goes on in it. No play goes on
-/// over the run, and its end is not the item's. Where they show that there is no such frame, the step is
-/// answered at once. A play drops them as it begins. So do a fault, once the run it stops can add no more, and a
-/// dispose.
+/// audio sink stay as they are. The seek moves the clocks to its target before that, as one that decodes does. A
+/// forward step in such a run asks again before it goes on in it. No play goes on over the run, and its end is not
+/// the item's. Where they show that there is no such frame, the command is answered at once. Any other paused seek
+/// decodes, so that a play can go on over its run. A play drops the frames as it begins. So do a fault, once the
+/// run it stops can add no more, and a dispose.
 /// </para>
 /// <para>
 /// <b>Superseding commands coalesce.</b> A command waiting for work, a stop or a first frame, is
@@ -625,14 +626,11 @@ internal static class ItemRuntimeProtocol
                 },
             };
 
-            // An item that has faulted since shows nothing, and the reposition says so.
-            var answer = State.ShowsStills ? Ask(bound, window) : default;
-            if (State.ShowsStills)
-                Count(answer, window);
+            var answer = AskForReposition(bound, window);
             switch (answer.Kind)
             {
                 case PausedFrameAnswerKind.Hit:
-                    ReadFromWindow(bound, answer.Index);
+                    ReadFromWindow(bound, answer.Index, stepped: true);
                     break;
                 case PausedFrameAnswerKind.None:
                     Finish();
@@ -641,6 +639,39 @@ internal static class ItemRuntimeProtocol
                     RepositionDeactivate();
                     break;
             }
+        }
+
+        // The run before the seek has ended, so the kept frames are the ones it left. Where they answer, the seek
+        // commits here. [[frame-cache-adr/D6]]
+        private void AimSeek(PausedFrameWindow? window)
+        {
+            var target = Command.Reposition!.Value.Target;
+            var bound = StillFrameBound.Covering(target);
+            State = State with { Command = Command with { Window = null } };
+
+            var answer = AskForReposition(bound, window);
+            if (answer.Kind == PausedFrameAnswerKind.Miss)
+            {
+                RepositionDeactivate();
+                return;
+            }
+
+            SeatOnTarget(target);
+            if (answer.Kind == PausedFrameAnswerKind.Hit)
+                ReadFromWindow(bound, answer.Index, stepped: false);
+            else
+                Finish();
+        }
+
+        // An item that has faulted since shows nothing, and the reposition says so.
+        private PausedFrameAnswer AskForReposition(StillFrameBound bound, PausedFrameWindow? window)
+        {
+            if (!State.ShowsStills)
+                return default;
+
+            var answer = Ask(bound, window);
+            Count(answer, window);
+            return answer;
         }
 
         // What the kept frames say to a request, whose run would stop where a walk's would.
@@ -662,11 +693,11 @@ internal static class ItemRuntimeProtocol
 
         // The run starts from where the last one stopped, with nothing positioned for it. So the item stays
         // stopped, and whatever decodes next repositions first. [[frame-cache-adr/D3]]
-        private void ReadFromWindow(StillFrameBound bound, int index)
+        private void ReadFromWindow(StillFrameBound bound, int index, bool stepped)
         {
             State = State with
             {
-                Still = new ItemStillRun(bound.Time, bound, StillFrameWalk.Toward(bound)) { Stepped = true, Kept = index },
+                Still = new ItemStillRun(bound.Time, bound, StillFrameWalk.Toward(bound)) { Stepped = stepped, Kept = index },
             };
             Await(ItemCommandStage.RepositionStartingStill, StartOfRun(ItemGraphPolicy.Rebuild, holdForSettle: false, bound.Time));
         }
@@ -984,7 +1015,10 @@ internal static class ItemRuntimeProtocol
                     RepositionCloseAndStop();
                     break;
                 case ItemCommandStage.RepositionReadingFrame:
-                    AimStep(Command.Progress.ShownAt);
+                    if (Command.Reposition is { Step: null })
+                        AimSeek(Command.Window);
+                    else
+                        AimStep(Command.Progress.ShownAt);
                     break;
                 case ItemCommandStage.RepositionDeactivatingAudio:
                     RepositionSeek();
@@ -1217,12 +1251,26 @@ internal static class ItemRuntimeProtocol
             if ((State.Resources & ItemResources.Pacer) != 0)
                 Emit(new ItemRuntimeAction.FlushPacer());
 
-            if (Command.Reposition is not { Step: not null })
-                RepositionDeactivate();
-            else if (hasRun)
-                Await(ItemCommandStage.RepositionReadingFrame, new ItemRuntimeAction.ReadShownFrame());
-            else
-                AimStep(shownByRun: null);
+            switch (Command.Reposition)
+            {
+                case { Step: not null }:
+                    if (hasRun)
+                        Await(ItemCommandStage.RepositionReadingFrame, new ItemRuntimeAction.ReadShownFrame());
+                    else
+                        AimStep(shownByRun: null);
+                    break;
+
+                // A seek whose caller waits. [[frame-cache-adr/D6]]
+                case { Fills: true }:
+                    if (State.KeepsFrames)
+                        Await(ItemCommandStage.RepositionReadingFrame, new ItemRuntimeAction.ReadShownFrame());
+                    else
+                        AimSeek(window: null);
+                    break;
+                default:
+                    RepositionDeactivate();
+                    break;
+            }
         }
 
         private void RepositionDeactivate()
@@ -1248,14 +1296,7 @@ internal static class ItemRuntimeProtocol
 
             // A step moves the position when its frame lands, and not before. [[frame-step-adr/D5]]
             if (reposition.Step is null)
-            {
-                Emit(new ItemRuntimeAction.SeatClocks(reposition.Target, Shared: State.Attached));
-                State = State with
-                {
-                    ShownFrame = null,
-                    DetachedOrigin = State.Attached ? State.DetachedOrigin : reposition.Target,
-                };
-            }
+                SeatOnTarget(reposition.Target);
 
             // Only an item that has played activated the sink, and only one that has played plays on.
             if (State.HasAudio && State.Played)
@@ -1264,6 +1305,17 @@ internal static class ItemRuntimeProtocol
                 RepositionLaunch();
             else
                 RepositionHeld();
+        }
+
+        // The item is at the target from here, with nothing shown there yet.
+        private void SeatOnTarget(TimeSpan target)
+        {
+            Emit(new ItemRuntimeAction.SeatClocks(target, Shared: State.Attached));
+            State = State with
+            {
+                ShownFrame = null,
+                DetachedOrigin = State.Attached ? State.DetachedOrigin : target,
+            };
         }
 
         // The item is held at the target, its clocks and its audio sink still. A paused seek goes on

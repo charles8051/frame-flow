@@ -5,8 +5,8 @@ type: feature-spec
 
 # Decoded-frame cache: a paused player keeps the frames around the one it shows
 
-**Status:** Accepted. Phases 1 and 2 are built: steps, for frames in CPU memory and for D3D11 frames.
-`SeekToFrameAsync` does not look for its frame here yet. Living document, rewritten as the feature changes.
+**Status:** Accepted. Built: steps, and paused seeks that wait for their frame, for frames in CPU memory and
+for D3D11 frames. Living document, rewritten as the feature changes.
 
 **Date:** 2026-12-23.
 
@@ -119,6 +119,7 @@ past the one it shows, and a smaller window would hold little else.
 | `SeekToFrameAsync` while paused, to any other time | Miss. The walk starts a new window. |
 | `SeekAsync` while paused | Walked, whether or not the window covers it. The window stays. |
 | Any seek while playing | As today. There is no window. |
+| `SeekToFrameAsync` while paused, where the window shows that the clip has no frame | `NoFrame`, with no walk. `Position` is the target. |
 | Play after a hit | Repositions at `Position` and starts a playing run, which costs a walk. |
 | Play after a walk | As today. |
 | Play, in every case | Drops the window. |
@@ -173,12 +174,29 @@ The same with D3D11VA decoding, and the frames kept on the GPU:
 
 At 4K the limit holds 21 frames, so 2 of the 41 steps walked.
 
+A paused drag over the same clips: twenty `SeekToFrameAsync` back from 3.9 s, 45 ms apart. The time is the median,
+from the call to its completion, and the last column is all twenty.
+
+| Backward drag | Nothing kept | To a kept frame | All twenty, kept frames on |
+|---|---|---|---|
+| 1080p H.264, software decoding | 132 ms | 0.2 ms | 8 ms |
+| 1080p H.264, D3D11VA | 157 ms | 0.3 ms | 8 ms |
+| 4K HEVC, software decoding | 602 ms | 0.4 ms | 1.8 s, 3 walks |
+| 4K HEVC, D3D11VA | 234 ms | 0.3 ms | 0.25 s, 1 walk |
+
+Play after the drag took 34 ms to its first frame when the drag ended with a plain seek, as the seek bar's does. When
+it ended on a hit, it took 88 to 95 ms at 1080p and 123 to 427 ms at 4K.
+
 ## What it does for a drag
 
 - **Dragging backward inside the window** shows each frame without a walk.
 - **Dragging forward** gains nothing. The frames ahead have not been decoded, so each landing walks from
   the keyframe. See [Out of scope](#out-of-scope).
-- **Dragging further than the window** walks at each landing, and each walk replaces the window.
+- **Dragging back further than the window** walks once for each windowful.
+- **Dragging forward past the window's end** walks at each landing, and each walk replaces the window. That is also
+  what a drag back and forth does once it has gone further than the window holds: on the way back, each target is
+  past the newest frame kept.
+- **A drag on a playing item** gains nothing. The seek bar does not pause it, so there is no window.
 
 ## Phases
 
@@ -187,7 +205,7 @@ At 4K the limit holds 21 frames, so 2 of the 41 steps walked.
    frames. The builder member and the diagnostics come with it.
 2. **D3D11 frames.** Built. The surface copy (decision 4). It covers the presenter that takes GPU frames on
    Windows.
-3. **Drags.** `SeekToFrameAsync` asks the window first (decision 6).
+3. **Drags.** Built. `SeekToFrameAsync` on a paused item asks the window first (decision 6).
 
 Each phase is usable alone. A frame that no phase covers is not kept, and its requests are misses.
 
@@ -202,7 +220,7 @@ Each phase is usable alone. A frame that no phase covers is not kept, and its re
   are consecutive ones of the input, and every frame that goes in comes out exactly once.
 - **Round trip.** Over any window, a backward step then a forward step returns to the same time.
 - **`ItemRuntimeProtocolWalkTests`** gains hits and misses, and these invariants:
-  - a hit seeks no demuxer and resets no decoder;
+  - a hit seeks no demuxer and resets no decoder, and a seek's hit has moved the clocks to its target;
   - a Play after a hit always repositions;
   - no window outlives a Play, a free or a fault;
   - every request still gets one landing.
@@ -211,9 +229,10 @@ Each phase is usable alone. A frame that no phase covers is not kept, and its re
 - **Integration.** Step back and forth over a whole group of pictures and compare each frame's time and
   pixels with those of a pass over the file, once with the limit at zero and once with a small one. The
   B-frame, start-offset, variable-rate and sparse files of the frame-step tests are the corpus.
+  A drag back over each file and forward again does the same, and checks `Position` at each landing.
 - **D3D11.** The copy of a surface holds the same samples as the surface, at 8 and 10 bits and at a size that
   the decoder pads, and the presenter's converter draws the same picture from both. Held copies hold none of
-  the decoder's surfaces. The integration test above also runs with D3D11 frames that are never read back on
+  the decoder's surfaces. The integration tests above also run with D3D11 frames that are never read back on
   the way.
 
 ## Out of scope

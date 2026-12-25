@@ -683,7 +683,7 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
             _walk = null;
 
             // The item has played on while its audio sink paused, so what a pause leaves is read again.
-            // A step reads what its run left once that has ended.
+            // A step, and a seek that waits, reads what the run left once that has ended.
             if (
                 input is Input.Performed performed
                 && state.Command is { Stage: ItemCommandStage.PausingAudio or ItemCommandStage.RepositionReadingFrame }
