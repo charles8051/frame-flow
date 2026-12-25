@@ -72,7 +72,7 @@ public interface IPlayerBuilder
 {
     // The most pixel data each player keeps in decoded frames while paused, in bytes. It does not
     // bound the player's memory: a few frames that were let go can still be on their way to the
-    // screen, and a GPU driver can use more for a surface than its pixels take.
+    // screen, and a GPU surface or a pooled array can be larger than the pixels in it.
     // Defaults to 256 MiB. Zero keeps none.
     IPlayerBuilder WithPausedFrameCache(long maxBytes);
 }
@@ -152,7 +152,8 @@ named. The copies went round 40 surfaces. H.264 at 1080p (240 frames), HEVC at 4
 - **Stepping back through n frames** costs one walk for each windowful in place of one for each frame. The
   300 frames above take 4 walks and about 700 decodes at 1080p NV12.
 - **Memory** is about the limit, for each player that is paused and has stepped or dragged. On top come a few
-  frames that the run or the sink still holds, and what a driver adds to each surface (decision 7).
+  frames that the run or the sink still holds, and what a driver adds to each surface or the array pool to
+  each frame in CPU memory (decision 7).
 
 Twenty steps back from 3.9 s, then twenty forward, with software decoding into a sink that only releases its
 frames. Both clips have one keyframe, at their start. The time is the median, from the call to its completion.

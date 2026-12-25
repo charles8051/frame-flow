@@ -21,8 +21,10 @@ namespace FrameFlow.Playback;
 /// between runs, and drops the frames and reads the window at any time.
 /// </para>
 /// </remarks>
-/// <param name="maxBytes">The most pixel data to keep, in bytes. Zero keeps none.</param>
-// [[frame-cache-adr/D1]] [[frame-cache-adr/D4]]
+/// <param name="maxBytes">
+/// The most pixel data to keep, in bytes. Zero keeps none. The pooled arrays that hold it can be longer.
+/// </param>
+// [[frame-cache-adr/D1]] [[frame-cache-adr/D4]] [[frame-cache-adr/D7]]
 internal sealed class PausedFrameCache(long maxBytes)
 {
     private readonly Lock _gate = new();

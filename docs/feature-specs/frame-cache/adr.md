@@ -285,6 +285,8 @@ The seek bar sends the targets of a drag with `SeekToFrameAsync` and the last on
 - The number of frames follows from the item, and changes between items of a playlist.
 - Several paused players each have the limit. An application with many of them sets it lower.
 - A driver may use more than the pixel bytes for a surface.
+- A frame in CPU memory is held in an array from the shared pool, whose lengths are powers of two. The array is
+  1% longer than the pixels for BGRA at 1080p or 4K, 35% for NV12 at 1080p, and always less than twice as long.
 
 ### Alternatives considered
 

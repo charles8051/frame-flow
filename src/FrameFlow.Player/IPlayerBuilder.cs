@@ -278,7 +278,9 @@ public interface IPlayerBuilder
     /// </para>
     /// <para>
     /// Frames that stay on the GPU are not kept, and neither are frames of which fewer than eight fit. The
-    /// limit counts the pixels of the frames kept. Frames on their way to the sink come on top of it.
+    /// limit counts the pixels of the frames kept, so the memory in use can be more. The pooled array behind a
+    /// frame is longer than its pixels: by 1% for BGRA at 1080p or 4K, by 35% for NV12 at 1080p, and always by
+    /// less than twice. Frames on their way to the sink come on top.
     /// </para>
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxBytes"/> is negative.</exception>
