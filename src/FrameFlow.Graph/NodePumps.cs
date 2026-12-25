@@ -597,7 +597,7 @@ internal static class NodePumps
     {
         try
         {
-            await writer.WriteAsync(item, ct).ConfigureAwait(false);
+            await writer.WriteOwnedAsync(item, ct).ConfigureAwait(false);
         }
         catch (ChannelClosedException)
         {

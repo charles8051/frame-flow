@@ -107,7 +107,7 @@ public sealed class ClipEncoderSink : IAsyncDisposable
         ClipSegment owned = (ClipSegment)segment.AddRef();
         try
         {
-            await _queue.Writer.WriteAsync(owned, ct).ConfigureAwait(false);
+            await _queue.Writer.WriteOwnedAsync(owned, ct).ConfigureAwait(false);
         }
         catch
         {
