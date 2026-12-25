@@ -49,6 +49,18 @@ memory. One that seeks with `SeekToFrameAsync` and plays from there.
 
 It counts the copies that a paused player makes of GPU frames, to keep them.
 
+### 5. `Position` stands still until the first sound
+
+**A change in behaviour, not a compile error.**
+
+It used to run from the moment a play or a seek was accepted, and stayed ahead of the sound and the picture for
+as long as the first frame had taken to decode (#903). Now it stands at its target until the audio plays, and
+then it is where the audio is. `PositionTick` repeats a value meanwhile. A play after a pause can move it back,
+where it had got ahead of the audio.
+
+**Who hits this.** An application that takes a `Position` that does not move for a stalled player, with an audio
+sink that masters the clock and can be seated, as `OpenAlAudioSink` can.
+
 **Who hits this.** Code that switches over every `FrameCopySite`, or that adds up all the counts.
 
 ## `v0.20.0-alpha.1` — since `v0.19.1`

@@ -904,6 +904,9 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
                     // also realigns a looping item's audio-mastered origin at every boundary
                     // (perf survey B5, covered by AudioMasteredLoopOriginTests).
                     (_clockSource as ISeekableClock)?.SeekBaseline(seat.Target);
+                    // The clock runs on through a seek that plays on.
+                    if (_clock.IsRunning)
+                        HoldPositionForSound(seat.Target);
                 }
                 else
                 {
@@ -931,6 +934,7 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
                     wallclock.Start();
                     wallclock.Seek(start.Origin);
                 }
+                HoldPositionForSound(start.Origin);
                 break;
             case RuntimeAction.PauseClocks:
                 _clock.Pause();
@@ -939,9 +943,11 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
                 break;
             case RuntimeAction.ResumeClocks:
                 // The sink hears before the wallclock runs, which can release a frame to it at once.
+                var restedAt = _clock.Position;
                 _clock.Resume();
                 TellSinkOfClock();
                 _ownedClock?.Resume();
+                HoldPositionForSound(restedAt);
                 break;
             case RuntimeAction.AttachClocks attach:
                 _clock.Seek(attach.Origin);
@@ -1002,6 +1008,19 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
             default:
                 throw new InvalidOperationException($"'{action}' is not an immediate action.");
         }
+    }
+
+    // The audio clock stands still until the item's first sound, which a walk from a keyframe can put
+    // off, and nothing else corrects a position that ran meanwhile: the settle seats a wallclock only.
+    // A sink whose origin cannot be seated may read anything until its first sound, so the position
+    // does not wait on one. [[position-waits-for-the-audio-clock/D1]]
+    private void HoldPositionForSound(TimeSpan at)
+    {
+        if (_ownedClock is not null || _clock is not HoldingPlaybackClock clock || _clockSource is not ISeekableClock)
+            return;
+
+        var (sound, media) = (_clockSource, _media);
+        clock.HoldAt(at, () => new PlayedSoFar(sound.Latest, media?.LastShownFrame));
     }
 
     // Whether the position clock runs, for a sink that judges how late frames come (#680). Told after

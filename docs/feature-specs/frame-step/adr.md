@@ -351,6 +351,9 @@ As implemented:
 **Status:** Accepted. Implemented (2026-12-23).
 **Amended:** 2026-12-23, while it was built. The still run starts at the position clock where the audio
 masters it. The decision as first written had it start at the run's start on every item.
+**Amended:** 2026-12-25 by [the position waits for the audio clock](../../adr/position-waits-for-the-audio-clock.md).
+Where the audio masters, the position clock no longer runs before the first sound, so a pause there finds the
+run's start.
 **Amends:** ADR-0076's item model and ADR-0084 decision 2, by a pause that starts a run, and decision 4,
 which has a pause retire the number. A pause over a still run leaves the request open.
 

@@ -54,12 +54,16 @@ internal sealed class ItemRuntimeRig : IAsyncDisposable
         Log = new RigLog();
         Media = new FakeItemMedia(shape, Log);
         Opener = new FakeMediaOpener(Media, Log);
-        Audio = shape.AudioMasters ? new RecordingClockAudioSink(Log) : new RecordingAudioSink(Log);
+        Audio =
+            shape.AudioSeats ? new SeatedClockAudioSink(Log)
+            : shape.AudioMasters ? new RecordingClockAudioSink(Log)
+            : new RecordingAudioSink(Log);
         Clock = new RigClock(clockTime);
+        Position = new HoldingPlaybackClock(Clock);
         Session = new SubstrateSession(
             videoSink,
             audioSink: shape.Audio ? Audio : null,
-            Clock,
+            Position,
             new SessionCallbacks(
                 OnEndOfStream: OnEndOfStream,
                 OnWorkerFaulted: fault =>
@@ -105,6 +109,9 @@ internal sealed class ItemRuntimeRig : IAsyncDisposable
     public RecordingAudioSink Audio { get; }
 
     public RigClock Clock { get; }
+
+    /// <summary>The position clock as the player's owner has it, over <see cref="Clock"/>.</summary>
+    public HoldingPlaybackClock Position { get; }
 
     /// <summary>Whether the owner's OnWorkerFaulted callback throws once it has recorded the fault.</summary>
     public bool WorkerFaultedThrows { get; set; }
@@ -439,6 +446,9 @@ internal sealed record MediaShape(bool Video, bool Audio, bool Pacer)
 
     /// <summary>The audio sink is a clock source, so it masters the item's clock.</summary>
     public bool AudioMasters { get; init; }
+
+    /// <summary>The audio sink masters the clock, and its origin can be seated, as a device's can.</summary>
+    public bool AudioSeats { get; init; }
 
     public static readonly MediaShape AudioAndVideo = new(Video: true, Audio: true, Pacer: true);
     public static readonly MediaShape VideoOnly = new(Video: true, Audio: false, Pacer: true);
@@ -1283,6 +1293,23 @@ internal class RecordingAudioSink(RigLog log) : IAudioSink
 internal sealed class RecordingClockAudioSink(RigLog log) : RecordingAudioSink(log), IClockSource
 {
     public TimeSpan Latest => TimeSpan.Zero;
+
+    // Nothing in the rig waits on it: the fake media paces no frames.
+    public ValueTask WaitUntilAsync(TimeSpan target, CancellationToken cancellationToken = default) =>
+        new(new TaskCompletionSource().Task.WaitAsync(cancellationToken));
+}
+
+/// <summary>One whose clock can be seated too. It stands there until the test plays sound.</summary>
+internal sealed class SeatedClockAudioSink(RigLog log) : RecordingAudioSink(log), IClockSource, ISeekableClock
+{
+    private long _latest;
+
+    public TimeSpan Latest => TimeSpan.FromTicks(Interlocked.Read(ref _latest));
+
+    /// <summary>Plays <paramref name="sound"/>.</summary>
+    public void Hear(TimeSpan sound) => Interlocked.Add(ref _latest, sound.Ticks);
+
+    public void SeekBaseline(TimeSpan position) => Interlocked.Exchange(ref _latest, position.Ticks);
 
     // Nothing in the rig waits on it: the fake media paces no frames.
     public ValueTask WaitUntilAsync(TimeSpan target, CancellationToken cancellationToken = default) =>
