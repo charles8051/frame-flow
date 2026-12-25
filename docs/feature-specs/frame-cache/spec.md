@@ -5,7 +5,9 @@ type: feature-spec
 
 # Decoded-frame cache: a paused player keeps the frames around the one it shows
 
-**Status:** Proposed. Nothing is built. Living document, rewritten as the feature changes.
+**Status:** Accepted. Phase 1 is built: steps, for frames in CPU memory. Frames that stay on the GPU are not
+kept yet, and `SeekToFrameAsync` does not look for its frame here. Living document, rewritten as the feature
+changes.
 
 **Date:** 2026-12-23.
 
@@ -70,7 +72,7 @@ public interface IPlayerBuilder
 {
     // The most pixel data each player keeps in decoded frames while paused, in bytes. It does not
     // bound the player's memory: a few frames that were let go can still be on their way to the
-    // screen, and a GPU driver can use more for a surface than its pixels take.
+    // screen, and a GPU surface or a pooled array can be larger than the pixels in it.
     // Defaults to 256 MiB. Zero keeps none.
     IPlayerBuilder WithPausedFrameCache(long maxBytes);
 }
@@ -146,12 +148,22 @@ named. The copies went round 40 surfaces. H.264 at 1080p (240 frames), HEVC at 4
 - **A walk that keeps GPU frames** costs one surface copy more for each frame it decodes. That is less than
   0.3 ms at 1080p and up to 0.8 ms at 4K.
 - **A walk that keeps CPU frames** costs nothing more. They are kept by reference.
-- **A hit** stops a run and starts one, with no demuxer seek and no decode. Phase 1 measures it. The fastest
-  backward step above, 17 ms, did both of those as well as a seek and a short decode.
+- **A hit** stops a run and starts one, with no demuxer seek and no decode. The table below has it.
 - **Stepping back through n frames** costs one walk for each windowful in place of one for each frame. The
   300 frames above take 4 walks and about 700 decodes at 1080p NV12.
 - **Memory** is about the limit, for each player that is paused and has stepped or dragged. On top come a few
-  frames that the run or the sink still holds, and what a driver adds to each surface (decision 7).
+  frames that the run or the sink still holds, and what a driver adds to each surface or the array pool to
+  each frame in CPU memory (decision 7).
+
+Twenty steps back from 3.9 s, then twenty forward, with software decoding into a sink that only releases its
+frames. Both clips have one keyframe, at their start. The time is the median, from the call to its completion.
+
+| Backward step | 1080p H.264 | 4K HEVC |
+|---|---|---|
+| With nothing kept | 162 ms | 670 ms |
+| To a kept frame | 0.2 ms | 0.2 ms |
+
+At 4K the limit holds 8 frames, so 3 of the 41 steps walked.
 
 ## What it does for a drag
 
@@ -162,7 +174,7 @@ named. The copies went round 40 surfaces. H.264 at 1080p (240 frames), HEVC at 4
 
 ## Phases
 
-1. **Steps, for frames in CPU memory.** The window, its answers, and the run that reads from it
+1. **Steps, for frames in CPU memory.** Built. The window, its answers, and the run that reads from it
    (decisions 1 to 3 and 5). It covers software decoding, and hardware decoding into a sink that takes CPU
    frames. The builder member and the diagnostics come with it.
 2. **D3D11 frames.** The surface copy (decision 4). It covers the presenters on Windows.

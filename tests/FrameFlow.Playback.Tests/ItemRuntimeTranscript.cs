@@ -81,7 +81,10 @@ internal sealed class ItemRuntimeTranscript(ItemRuntimeState initial)
 
     /// <summary>Steps, with the clock at <paramref name="clock"/>, paused unless told otherwise.</summary>
     public int Step(StepDirection direction, TimeSpan clock = default, bool clockPaused = true) =>
-        Command(id => new Input.Step(id, direction, clock, clockPaused));
+        Command(id => new Input.Step(id, direction, clock, clockPaused) { Window = Window });
+
+    /// <summary>The frames the item keeps, which a step finds. None by default.</summary>
+    public PausedFrameWindow? Window { get; set; }
 
     public int Rewind(TimeSpan position = default, TimeSpan? end = null, bool clockPaused = false) =>
         Command(id => new Input.Rewind(id, position, end, clockPaused));
@@ -128,6 +131,7 @@ internal sealed class ItemRuntimeTranscript(ItemRuntimeState initial)
                 new Input.Performed(ItemActionOutcome.Ok)
                 {
                     Progress = awaited is Action.ReadShownFrame ? new ItemRunProgress(default, shown) : null,
+                    Window = awaited is Action.ReadShownFrame ? Window : null,
                 }
             );
     }

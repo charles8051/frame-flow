@@ -760,6 +760,15 @@ internal sealed class FakeItemMedia : IItemMedia
 
     public TimeSpan? LastShownFrame => HasShownFrame && !_stillRun ? ShownAt : null;
 
+    /// <summary>The decoded frames the item keeps, as the test set them. None by default.</summary>
+    public PausedFrameWindow KeptFrames { get; set; } = PausedFrameWindow.Empty;
+
+    public void DropKeptFrames()
+    {
+        _log.Add("DropKeptFrames");
+        KeptFrames = PausedFrameWindow.Empty;
+    }
+
     /// <summary>The shared device the video decoder decodes on, as the test set it. Null by default.</summary>
     public HardwareDevice? BoundDevice { get; set; }
 
@@ -912,6 +921,8 @@ internal sealed class FakeItemMedia : IItemMedia
     {
         var wanted = still?.Start.Bound is { Kind: not StillFrameBoundKind.Covering } step ? $" {step.Kind} {step.Time.TotalSeconds:0.###}" : "";
         var selects = still is null ? "" : $", still{wanted} from {(still.Start.FromSourceStart ? "the start" : "the target or before")}";
+        if (still?.Start.Kept is { } kept)
+            selects += $", kept {kept}";
         Native($"BeginRun({graph}, floor {floor.TotalSeconds:0.###}, end {end?.TotalSeconds.ToString("0.###") ?? "none"}, hold {holdForSettle}{selects})");
         if (FailBeginRun is { } failure)
         {

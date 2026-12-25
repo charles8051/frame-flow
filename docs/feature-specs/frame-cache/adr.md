@@ -14,7 +14,7 @@ landing, frame shown).
 ## Decision 1: the cache is one window, which a walk fills as it decodes
 
 **Date:** 2026-12-23
-**Status:** Proposed.
+**Status:** Accepted. Implemented (2026-12-24).
 
 ### Context
 
@@ -62,7 +62,7 @@ them, or it would pass over one without a sign.
 ## Decision 2: the selection that serves a walk also answers from the window
 
 **Date:** 2026-12-23
-**Status:** Proposed.
+**Status:** Accepted. Implemented (2026-12-24).
 
 ### Context
 
@@ -101,7 +101,7 @@ cannot tell: `Open` when it needs a later frame, and `BeganTooLate` when an earl
 ## Decision 3: a hit is a still run that reads the window instead of the decoder
 
 **Date:** 2026-12-23
-**Status:** Proposed.
+**Status:** Accepted. Implemented (2026-12-24).
 **Amends:** frame-step decision 8, by a still run that Play never resumes, and frame-step decision 9, by a
 backward step that does not seek. ADR-0084 decision 2, by a run whose frames the decoder did not stamp.
 
@@ -148,7 +148,7 @@ graph's edges and the pacer's ring, ahead of anything put in now.
 ## Decision 4: CPU frames are kept by reference, and GPU frames as copies on the GPU
 
 **Date:** 2026-12-23
-**Status:** Proposed.
+**Status:** Accepted. Implemented (2026-12-24) for frames in CPU memory. The copy of a D3D11 surface is not built.
 
 ### Context
 
@@ -204,7 +204,7 @@ about 4 ms and 20 ms.
 ## Decision 5: frames are kept only for a caller that steps or waits, and only until Play
 
 **Date:** 2026-12-23
-**Status:** Proposed.
+**Status:** Accepted. Implemented (2026-12-24).
 
 ### Decision
 
@@ -235,7 +235,7 @@ about 4 ms and 20 ms.
 ## Decision 6: a seek that waits for its frame may hit, and a plain seek never does
 
 **Date:** 2026-12-23
-**Status:** Proposed.
+**Status:** Accepted. Not built.
 
 ### Context
 
@@ -268,7 +268,7 @@ The seek bar sends the targets of a drag with `SeekToFrameAsync` and the last on
 ## Decision 7: the limit is in bytes, for each player, and on by default
 
 **Date:** 2026-12-23
-**Status:** Proposed.
+**Status:** Accepted. Implemented (2026-12-24).
 
 ### Decision
 
@@ -285,6 +285,8 @@ The seek bar sends the targets of a drag with `SeekToFrameAsync` and the last on
 - The number of frames follows from the item, and changes between items of a playlist.
 - Several paused players each have the limit. An application with many of them sets it lower.
 - A driver may use more than the pixel bytes for a surface.
+- A frame in CPU memory is held in an array from the shared pool, whose lengths are powers of two. The array is
+  1% longer than the pixels for BGRA at 1080p or 4K, 35% for NV12 at 1080p, and always less than twice as long.
 
 ### Alternatives considered
 

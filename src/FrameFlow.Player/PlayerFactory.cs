@@ -41,6 +41,7 @@ internal static class PlayerFactory
         IReadOnlyList<string> excludedCodecs,
         int decoderThreads,
         ColorMatrix colorMatrix,
+        long pausedFrameCacheBytes,
         bool prepareNextItem,
         CancellationToken cancellationToken
     )
@@ -85,6 +86,7 @@ internal static class PlayerFactory
                 excludedCodecs: excludedCodecs,
                 decoderThreads: decoderThreads,
                 colorMatrix: colorMatrix,
+                pausedFrameCacheBytes: pausedFrameCacheBytes,
                 prepareNextItem: prepareNextItem,
                 claimant: initial.Count > 0
                     ? $"a player built for '{initial[0].Source.DisplayName}'"

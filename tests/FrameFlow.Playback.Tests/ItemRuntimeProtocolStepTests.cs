@@ -403,6 +403,7 @@ public sealed class ItemRuntimeProtocolStepTests
             [
                 new Action.SetGates(ItemGates.Closed),
                 new Action.PlayStillRun(),
+                new Action.DropKeptFrames(),
                 new Action.ResumeClocks(),
                 new Action.SetGates(ItemGates.Open),
                 new Action.CompleteCommand(play, ItemCommandResult.Ok),
@@ -614,7 +615,135 @@ public sealed class ItemRuntimeProtocolStepTests
                 : StillFrameBound.After(actions.OfType<Action.RequestStillFrame>().Single().Request.After!.Value);
     }
 
+    // ── Over kept frames ────────────────────────────────────────────────────
+
+    [Fact]
+    public void AStepToAKeptFrame_StartsARunOfItsGraphAlone_AndPositionsNothing()
+    {
+        var t = Paused();
+        t.Window = Kept(At1, At2, At3, At4);
+
+        var mark = t.Mark();
+        var step = t.Step(StepDirection.Backward, clock: At3);
+        t.RunEnds(shown: At3);
+
+        var run = Assert.Single(t.Since(mark).OfType<Action.StartRun>());
+        Assert.Equal(ItemWork.Graph, run.Work);
+        Assert.Equal(1, run.Still!.Value.Kept); // the frame at 2 s
+        Assert.False(run.Still.Value.Fills);
+        Assert.DoesNotContain(t.Since(mark), a => a is Action.SeekDemux or Action.ResetDecoders or Action.DeactivateAudio);
+
+        t.Answers(StillFrameLanding.Shown(At2));
+        Assert.Equal((step, StillFrameLanding.Shown(At2)), t.Landings[^1]);
+        Assert.Equal(new PausedFrameCounts(1, 0, 0), t.State.FrameCounts);
+    }
+
+    [Fact]
+    public void AStepTheKeptFramesCannotAnswer_Walks_AndFillsThemAgain()
+    {
+        var t = Paused();
+        t.Window = Kept(At3, At4); // whether another frame lies before 3 s is not known
+
+        var mark = t.Mark();
+        t.Step(StepDirection.Backward, clock: At3);
+        t.RunEnds(shown: At3);
+
+        Assert.Contains(Run(1, StillFrameBound.Before(At3)), t.Since(mark));
+        Assert.Equal(new PausedFrameCounts(0, 1, 0), t.State.FrameCounts);
+    }
+
+    [Fact]
+    public void AStepWithNothingKept_CountsAsAMissWithoutAWindow()
+    {
+        var t = Paused();
+        t.Step(StepDirection.Backward, clock: At3);
+        t.RunEnds(shown: At3);
+
+        Assert.Equal(new PausedFrameCounts(0, 0, 1), t.State.FrameCounts);
+    }
+
+    [Fact]
+    public void AStepBackFromTheFirstFrameOfTheSource_IsAnsweredWithoutARun()
+    {
+        var t = Paused();
+        t.Window = Kept(fromStart: true, At1, At2);
+
+        var mark = t.Mark();
+        var step = t.Step(StepDirection.Backward, clock: At1);
+        t.RunEnds(shown: At1);
+
+        Assert.Equal((step, StillFrameLanding.None), t.Landings[^1]);
+        Assert.Empty(t.Since(mark).OfType<Action.StartRun>());
+        Assert.Equal(new PausedFrameCounts(1, 0, 0), t.State.FrameCounts);
+    }
+
+    [Fact]
+    public void AForwardStepOverKeptFrames_GoesOnInItsRun_UntilTheyRunOut_AndThenWalks()
+    {
+        var t = Paused();
+        t.Window = Kept(At1, At2, At3);
+        t.Step(StepDirection.Backward, clock: At3);
+        t.RunEnds(shown: At3);
+        t.Answers(StillFrameLanding.Shown(At2));
+
+        var mark = t.Mark();
+        t.Step(StepDirection.Forward, clock: At2);
+        Assert.Contains(t.Since(mark).OfType<Action.RequestStillFrame>(), r => r.Request.After == At2);
+        Assert.Empty(t.Since(mark).OfType<Action.StartRun>());
+        t.Answers(StillFrameLanding.Shown(At3));
+
+        mark = t.Mark();
+        t.Step(StepDirection.Forward, clock: At3);
+        t.RunEnds(shown: At3);
+        Assert.Contains(Run(2, StillFrameBound.After(At3)), t.Since(mark));
+        Assert.Equal(new PausedFrameCounts(2, 1, 0), t.State.FrameCounts);
+    }
+
+    [Fact]
+    public void AForwardStepPastTheLastFrameOfTheSource_IsAnsweredOverTheRunThatShowedIt()
+    {
+        var t = Paused();
+        t.Window = Kept(At1, At2, At3).End(runEnd: null);
+        t.Step(StepDirection.Forward, clock: At2);
+        t.RunEnds(shown: At2);
+        t.Answers(StillFrameLanding.Shown(At3));
+
+        var mark = t.Mark();
+        var step = t.Step(StepDirection.Forward, clock: At3);
+
+        Assert.Equal((step, StillFrameLanding.None), t.Landings[^1]);
+        Assert.DoesNotContain(t.Since(mark), a => a is Action.CancelRun or Action.StartRun or Action.RequestStillFrame);
+        Assert.Equal(At3, t.State.ShownFrame);
+    }
+
+    [Fact]
+    public void APlayAfterAStepToAKeptFrame_DropsThem_AndRepositionsToTheFrameShown()
+    {
+        var t = Paused(VideoAlone);
+        t.Step(StepDirection.Backward, clock: At4);
+        t.RunEnds(shown: At4);
+        t.Answers(StillFrameLanding.Shown(At3)); // which decoded the frames that are kept
+        t.Window = Kept(At1, At2, At3);
+        t.Step(StepDirection.Backward, clock: At3);
+        t.RunEnds(shown: At3);
+        t.Answers(StillFrameLanding.Shown(At2));
+
+        var mark = t.Mark();
+        t.Play(At2, clockPaused: true);
+        t.RunEnds(shown: At2);
+
+        Assert.Single(t.Since(mark).OfType<Action.DropKeptFrames>());
+        Assert.DoesNotContain(new Action.PlayStillRun(), t.Since(mark));
+        Assert.Contains(new Action.SeekDemux(At2), t.Since(mark));
+    }
+
     // ── Scenes ──────────────────────────────────────────────────────────────
+
+    // Frames of one walk, a byte each.
+    private static PausedFrameWindow Kept(params TimeSpan[] times) => Kept(fromStart: false, times);
+
+    private static PausedFrameWindow Kept(bool fromStart, params TimeSpan[] times) =>
+        times.Aggregate(PausedFrameWindow.Empty.BeginWalk(fromStart), static (w, t) => w.Offer(t, 1, 1000).Next);
 
     private static ItemRuntimeTranscript Paused(
         ItemResources resources = ItemRuntimeTranscript.AudioAndVideo,
@@ -636,6 +765,6 @@ public sealed class ItemRuntimeProtocolStepTests
             bound.Time,
             null,
             HoldForSettle: false,
-            new StillRunStart(bound, itemStart, FromSourceStart: StillFrameWalk.Toward(bound).FromSourceStart)
+            new StillRunStart(bound, itemStart, FromSourceStart: StillFrameWalk.Toward(bound).FromSourceStart) { Fills = true }
         );
 }

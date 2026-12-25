@@ -41,6 +41,7 @@ internal sealed class PlayerBuilder : IPlayerBuilder
     private string[] _excludedCodecs = [];
     private int _decoderThreads;
     private ColorMatrix _colorMatrix;
+    private long _pausedFrameCacheBytes = PlaybackController.DefaultPausedFrameCacheBytes;
     private bool _activateAudioSink = true;
     private bool _prepareNextItem;
 
@@ -195,6 +196,13 @@ internal sealed class PlayerBuilder : IPlayerBuilder
         return this;
     }
 
+    public IPlayerBuilder WithPausedFrameCache(long maxBytes)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(maxBytes);
+        _pausedFrameCacheBytes = maxBytes;
+        return this;
+    }
+
     public IPlayerBuilder WithNextItemPrepared(bool prepare = true)
     {
         _prepareNextItem = prepare;
@@ -261,6 +269,7 @@ internal sealed class PlayerBuilder : IPlayerBuilder
             excludedCodecs: _excludedCodecs,
             decoderThreads: _decoderThreads,
             colorMatrix: _colorMatrix,
+            pausedFrameCacheBytes: _pausedFrameCacheBytes,
             prepareNextItem: _prepareNextItem,
             cancellationToken: cancellationToken
         );

@@ -95,3 +95,4 @@ FrameFlow.Player.IPassBuilder.WithDecoderThreads(int threads) -> FrameFlow.Playe
 FrameFlow.Player.IPlayerBuilder.WithDecoderThreads(int threads) -> FrameFlow.Player.IPlayerBuilder!
 FrameFlow.Player.IPassBuilder.WithColorMatrix(FrameFlow.Media.ColorMatrix matrix) -> FrameFlow.Player.IPassBuilder!
 FrameFlow.Player.IPlayerBuilder.WithColorMatrix(FrameFlow.Media.ColorMatrix matrix) -> FrameFlow.Player.IPlayerBuilder!
+FrameFlow.Player.IPlayerBuilder.WithPausedFrameCache(long maxBytes) -> FrameFlow.Player.IPlayerBuilder!

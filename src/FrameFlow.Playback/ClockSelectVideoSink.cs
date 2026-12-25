@@ -949,12 +949,16 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
 
     // Cancel-and-replace the recheck CTS so a loop blocked in WaitUntilAsync wakes
     // and re-evaluates. Must hold _gate.
+    //
+    // The old one is not disposed. The loop takes the token under _gate and links to it after, so it can be
+    // registering on it here. A registration that finds its source not cancelled, and then disposed, is dropped
+    // without its callback, and the loop would sleep through this. With no timer and no wait handle, there is
+    // nothing in the source to release.
     private void TriggerRecheckLocked()
     {
         var old = _recheck;
         _recheck = new CancellationTokenSource();
         old.Cancel();
-        old.Dispose();
     }
 
     /// <summary>

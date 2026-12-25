@@ -23,7 +23,7 @@ internal sealed record StillRun(
 /// <summary>
 /// The video source's part in a still run: holds the candidate <see cref="StillFrameSelection"/> has
 /// it hold, and passes on the frame it selects and those after it. In a run that plays it passes on
-/// everything.
+/// everything. In one that reads the kept frames it passes on those, and the decoder is not asked.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -33,13 +33,21 @@ internal sealed record StillRun(
 /// Neither adds to what the path holds when it is full (ADR-0081).
 /// </para>
 /// <para>
+/// <b>What it keeps.</b> Every frame a run decodes that fills <paramref name="kept"/> is offered to it as it is
+/// read, those the selection drops among them.
+/// </para>
+/// <para>
 /// <b>Threading.</b> <see cref="Arm"/> is called between runs. The graph's source pump alone calls
 /// the rest.
 /// </para>
 /// </remarks>
-internal sealed class StillFrameSource
+/// <param name="kept">Where the item's decoded frames are kept.</param>
+internal sealed class StillFrameSource(PausedFrameCache kept)
 {
     private StillRun? _run;
+    private TimelineId _timeline;
+    private TimeSpan? _end;
+    private int _nextKept;
     private StillFrameSelection _selection;
     private IVideoFrame? _candidate;
     private IVideoFrame? _next;
@@ -48,9 +56,16 @@ internal sealed class StillFrameSource
     private bool _anyTimed;
 
     /// <summary>Readies the next run: a still one, or null for one that plays.</summary>
-    public void Arm(StillRun? run)
+    /// <param name="run">The run.</param>
+    /// <param name="timeline">Its timeline, for the frames it does not decode.</param>
+    /// <param name="end">Where it stops, or null when it reads to the end of the source.</param>
+    public void Arm(StillRun? run, TimelineId timeline, TimeSpan? end)
     {
         _run = run;
+        _timeline = timeline;
+        _end = end;
+        _nextKept = run?.Start.Kept ?? 0;
+        kept.BeginRun(fills: run is { Start.Fills: true }, fromSourceStart: run is { Start.FromSourceStart: true });
         _ended = _anyFrame = _anyTimed = false;
         if (run?.Start is { } start)
             _selection = StillFrameSelection.For(start.Bound, start.ItemStart, start.FromSourceStart);
@@ -64,7 +79,10 @@ internal sealed class StillFrameSource
     public SourceNode<IVideoFrame> Over(SourceNode<IVideoFrame> source) =>
         new(
             source.Id,
-            ct => _run is { } run ? ReadAsync(source.Body, run, ct) : source.Body(ct),
+            ct =>
+                _run is not { } run ? source.Body(ct)
+                : run.Start.Kept is not null ? ValueTask.FromResult(ReadKept())
+                : ReadAsync(source.Body, run, ct),
             source.OnError,
             async () =>
             {
@@ -76,6 +94,21 @@ internal sealed class StillFrameSource
             source.OnBudget,
             source.Emits
         );
+
+    // From the frame wanted to the newest one, or to the run's end. [[frame-cache-adr/D3]]
+    private IVideoFrame? ReadKept()
+    {
+        if (_ended || kept.Read(_nextKept, _timeline) is not { } frame)
+            return null;
+
+        _nextKept++;
+        if (!(frame.Pts >= _end))
+            return frame;
+
+        _ended = true;
+        frame.Dispose();
+        return null;
+    }
 
     private async ValueTask<IVideoFrame?> ReadAsync(Producer<IVideoFrame> read, StillRun run, CancellationToken ct)
     {
@@ -90,12 +123,14 @@ internal sealed class StillFrameSource
                 // Not the end of the input when the run was stopped, and then nothing is settled.
                 ct.ThrowIfCancellationRequested();
                 _ended = true;
+                kept.End(_end);
                 (_selection, held) = _selection.End();
                 CarryOutHeld(held);
                 return Take(ref _next) ?? Nothing(run);
             }
 
             var time = DecodedFrameTime.Of(frame);
+            kept.Offer(frame, time);
             _anyFrame = true;
             _anyTimed |= time is not null;
             (_selection, held, var incoming) = _selection.Read(time);

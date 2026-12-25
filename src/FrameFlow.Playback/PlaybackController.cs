@@ -52,6 +52,13 @@ namespace FrameFlow.Playback;
 public static class PlaybackController
 {
     /// <summary>
+    /// How much pixel data a player keeps in decoded frames while it is paused, in bytes, unless it is told
+    /// otherwise: 256 MiB.
+    /// </summary>
+    // [[frame-cache-adr/D7]]
+    public const long DefaultPausedFrameCacheBytes = 256L * 1024 * 1024;
+
+    /// <summary>
     /// Creates a new <see cref="IPlaybackController"/> backed by the
     /// substrate. The returned controller has the same public
     /// surface as the existing
@@ -158,6 +165,10 @@ public static class PlaybackController
     /// takes the one the stream signals, and for a stream that signals none BT.709 at 720 rows or
     /// more and BT.601 below.
     /// </param>
+    /// <param name="pausedFrameCacheBytes">
+    /// The most pixel data to keep in decoded frames while paused, in bytes, so that a step to one of
+    /// them needs no decode. Zero keeps none.
+    /// </param>
     /// <exception cref="InvalidOperationException">
     /// Another player, controller or pass holds <paramref name="videoSink"/> or
     /// <paramref name="audioSink"/>. The message names the sink and its holder.
@@ -183,11 +194,13 @@ public static class PlaybackController
         IReadOnlyList<HardwareDecodeBackendKind>? preferredBackends = null,
         IReadOnlyList<string>? excludedCodecs = null,
         int decoderThreads = 0,
-        ColorMatrix colorMatrix = ColorMatrix.Auto
+        ColorMatrix colorMatrix = ColorMatrix.Auto,
+        long pausedFrameCacheBytes = DefaultPausedFrameCacheBytes
     )
     {
         ArgumentOutOfRangeException.ThrowIfNegative(decoderThreads);
         ThrowIfUndefined(colorMatrix);
+        ArgumentOutOfRangeException.ThrowIfNegative(pausedFrameCacheBytes);
 
         // One source at a time, as a queue of one on the playlist session. Each load makes the
         // loaded source the queue's only item.
@@ -213,7 +226,8 @@ public static class PlaybackController
                 preferredBackends: preferredBackends,
                 excludedCodecs: excludedCodecs,
                 decoderThreads: decoderThreads,
-                colorMatrix: colorMatrix
+                colorMatrix: colorMatrix,
+                pausedFrameCacheBytes: pausedFrameCacheBytes
             ),
             initialRepeatMode,
             clock,
@@ -317,6 +331,10 @@ public static class PlaybackController
     /// takes the one the stream signals, and for a stream that signals none BT.709 at 720 rows or
     /// more and BT.601 below.
     /// </param>
+    /// <param name="pausedFrameCacheBytes">
+    /// The most pixel data to keep in decoded frames while paused, in bytes, so that a step to one of
+    /// them needs no decode. Zero keeps none.
+    /// </param>
     /// <param name="prepareNextItem">
     /// Whether the playlist prepares the item its queue would take next while the current one
     /// plays (media-clips decision 8).
@@ -345,12 +363,14 @@ public static class PlaybackController
         IReadOnlyList<string>? excludedCodecs = null,
         int decoderThreads = 0,
         ColorMatrix colorMatrix = ColorMatrix.Auto,
+        long pausedFrameCacheBytes = DefaultPausedFrameCacheBytes,
         bool prepareNextItem = false,
         string claimant = "a player"
     )
     {
         ArgumentOutOfRangeException.ThrowIfNegative(decoderThreads);
         ThrowIfUndefined(colorMatrix);
+        ArgumentOutOfRangeException.ThrowIfNegative(pausedFrameCacheBytes);
         ArgumentNullException.ThrowIfNull(coordinator);
         loggerFactory ??= NullLoggerFactory.Instance;
         var factoryLoggers = loggerFactory;
@@ -374,6 +394,7 @@ public static class PlaybackController
                 excludedCodecs: excludedCodecs,
                 decoderThreads: decoderThreads,
                 colorMatrix: colorMatrix,
+                pausedFrameCacheBytes: pausedFrameCacheBytes,
                 prepareNextItem: prepareNextItem
             ),
             initialRepeatMode,

@@ -58,6 +58,9 @@ internal sealed class PlaylistSessionFactory : IPlaybackSessionFactory, IDisposa
     /// <param name="prepareNextItem">
     /// Whether the session prepares the item its queue would take next while the current one plays.
     /// </param>
+    /// <param name="pausedFrameCacheBytes">
+    /// The most pixel data each item keeps in decoded frames while it is paused, in bytes. Zero keeps none.
+    /// </param>
     public PlaylistSessionFactory(
         PlaylistCoordinator coordinator,
         IVideoSink? videoSink = null,
@@ -75,7 +78,8 @@ internal sealed class PlaylistSessionFactory : IPlaybackSessionFactory, IDisposa
         IReadOnlyList<string>? excludedCodecs = null,
         bool prepareNextItem = false,
         int decoderThreads = 0,
-        ColorMatrix colorMatrix = Media.ColorMatrix.Auto
+        ColorMatrix colorMatrix = Media.ColorMatrix.Auto,
+        long pausedFrameCacheBytes = 0
     )
     {
         _coordinator = coordinator ?? throw new ArgumentNullException(nameof(coordinator));
@@ -98,7 +102,8 @@ internal sealed class PlaylistSessionFactory : IPlaybackSessionFactory, IDisposa
             preferredBackends,
             excludedCodecs,
             decoderThreads,
-            colorMatrix
+            colorMatrix,
+            pausedFrameCacheBytes
         );
     }
 
@@ -126,6 +131,9 @@ internal sealed class PlaylistSessionFactory : IPlaybackSessionFactory, IDisposa
 
     /// <summary>The matrix choice the item factory carries, for the same tests (#841).</summary>
     internal Media.ColorMatrix? ColorMatrix => (_itemFactory as SubstrateSessionFactory)?.ColorMatrix;
+
+    /// <summary>The limit on kept frames the item factory carries, for the same tests (#56).</summary>
+    internal long? PausedFrameCacheBytes => (_itemFactory as SubstrateSessionFactory)?.PausedFrameCacheBytes;
 
     public IPlaybackSession CreateSession(IPlaybackClock clock, SessionCallbacks callbacks)
     {

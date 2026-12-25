@@ -257,7 +257,12 @@ internal readonly record struct ItemReposition(
     bool Still = false,
     StepDirection? Step = null,
     StillFrameBound? Bound = null
-);
+)
+{
+    /// <summary>Whether the frames its still run decodes are kept.</summary>
+    // [[frame-cache-adr/D5]]
+    public bool Fills { get; init; }
+}
 
 /// <summary>The command an item runtime is carrying out, and where it is.</summary>
 /// <param name="Id">The shell's number for the command, which its completion carries.</param>
@@ -280,6 +285,9 @@ internal sealed record ItemCommand(int Id, ItemCommandKind Kind, ItemCommandStag
 
     /// <summary>A pause: how far the item had got, as last read.</summary>
     public ItemRunProgress Progress { get; init; }
+
+    /// <summary>A step: the frames the item keeps, until the step has been aimed. Null is none.</summary>
+    public PausedFrameWindow? Window { get; init; }
 
     /// <summary>The reposition the command is carrying out, or null.</summary>
     public ItemReposition? Reposition { get; init; }
@@ -372,6 +380,20 @@ internal sealed record ItemRuntimeState
     /// </summary>
     // [[frame-step-adr/D8]]
     public ItemRunEnd RunEnd { get; init; }
+
+    /// <summary>
+    /// Whether the current run reads the frames that are kept, rather than decode. It outlives
+    /// <see cref="Still"/> until the next run starts.
+    /// </summary>
+    // [[frame-cache-adr/D3]]
+    public bool ReadsWindow { get; init; }
+
+    /// <summary>Whether a run has started that may have left frames kept, and nothing has dropped them since.</summary>
+    // [[frame-cache-adr/D5]]
+    public bool KeepsFrames { get; init; }
+
+    /// <summary>How the requests that asked for a kept frame went.</summary>
+    public PausedFrameCounts FrameCounts { get; init; } = PausedFrameCounts.Zero;
 
     /// <summary>What the runtime holds.</summary>
     public ItemResources Resources { get; init; }

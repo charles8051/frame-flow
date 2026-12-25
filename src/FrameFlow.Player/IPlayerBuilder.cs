@@ -267,6 +267,27 @@ public interface IPlayerBuilder
     IPlayerBuilder WithColorMatrix(ColorMatrix matrix);
 
     /// <summary>
+    /// The most pixel data the player keeps in decoded frames while it is paused, in bytes, so that a step
+    /// to one of them needs no decode. Defaults to 256 MiB, which is 32 frames of BGRA at 1080p and 8 at 4K.
+    /// Zero keeps none.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The first step after a pause decodes, and the frames it decodes are kept. Play lets go of them. A
+    /// player that never steps, and never waits for the frame of a paused seek, keeps none.
+    /// </para>
+    /// <para>
+    /// Frames that stay on the GPU are not kept, and neither are frames of which fewer than eight fit. The
+    /// limit counts the pixels of the frames kept, so the memory in use can be more. The pooled array behind a
+    /// frame is longer than its pixels: by 1% for BGRA at 1080p or 4K, by 35% for NV12 at 1080p, and always by
+    /// less than twice. Frames on their way to the sink come on top.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxBytes"/> is negative.</exception>
+    // [[frame-cache-adr/D7]]
+    IPlayerBuilder WithPausedFrameCache(long maxBytes);
+
+    /// <summary>
     /// Has the built player prepare the item its queue would take next while the current one
     /// plays: open it, position it at its start and decode up to it, so moving on to it costs a
     /// hand-off rather than an open and a decode walk. Off by default.
