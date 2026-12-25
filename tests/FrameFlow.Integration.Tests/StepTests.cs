@@ -206,8 +206,8 @@ public sealed class StepTests : IClassFixture<FfmpegBootstrapFixture>
         ];
         var from = (await PausedSeekFrameTests.FramesOfAsync(file))[^2];
 
-        var (decoded, none) = await PicturesAsync(file, from, steps, cacheBytes: 0, device);
-        var (kept, cache) = await PicturesAsync(file, from, steps, PlaybackController.DefaultPausedFrameCacheBytes, device);
+        var (decoded, none) = await PicturesAsync(file, from, StepAll, cacheBytes: 0, device);
+        var (kept, cache) = await PicturesAsync(file, from, StepAll, PlaybackController.DefaultPausedFrameCacheBytes, device);
 
         Assert.Equal(decoded, kept);
         Assert.Equal((0, 0L), (none.Frames, none.Hits));
@@ -216,10 +216,103 @@ public sealed class StepTests : IClassFixture<FfmpegBootstrapFixture>
 
         // Room for ten frames, so that they run out on the way.
         var limit = cache.Bytes / cache.Frames * 10;
-        var (keptFew, few) = await PicturesAsync(file, from, steps, limit, device);
+        var (keptFew, few) = await PicturesAsync(file, from, StepAll, limit, device);
         Assert.Equal(decoded, keptFew);
         Assert.InRange(few.Bytes, 1, limit);
         Assert.True(few.Hits > 0, few.ToString());
+
+        async Task StepAll(IMediaPlayer player)
+        {
+            foreach (var direction in steps)
+                await StepAsync(player, direction);
+        }
+    }
+
+    [RequiresCorpusFilesTheory(HowToGenerate, Plain, BFrames, VariableRate, StartOffset, AudioAndVideo, AudioTail, SparseVideo)]
+    [InlineData(Plain)]
+    [InlineData(BFrames)]
+    [InlineData(VariableRate)]
+    [InlineData(StartOffset)]
+    [InlineData(AudioAndVideo)]
+    [InlineData(AudioTail)]
+    [InlineData(SparseVideo)]
+    public async Task WithFramesKept_ADragShowsThePictures_ItShowsWithNoneKept(string file)
+    {
+        await AssertADragShowsTheSame(file, device: null);
+    }
+
+    [RequiresHardwareDecodeBackendFact(HardwareDecodeBackendKind.D3D11Va, Plain)]
+    public async Task WithD3D11FramesKept_ADragShowsThePictures_ItShowsWithNoneKept()
+    {
+        using var device = HardwareDevice.Create(HardwareDecodeBackendKind.D3D11Va);
+        foreach (var file in (string[])[Plain, AudioAndVideo])
+            await AssertADragShowsTheSame(file, device);
+    }
+
+    private static async Task AssertADragShowsTheSame(string file, HardwareDevice? device)
+    {
+        // Back over the whole file a few frames at a time, between two of them and on one in turn, then forward
+        // again, and a step each way from where it ends. The first target lies past the last frame.
+        var frames = await PausedSeekFrameTests.FramesOfAsync(file);
+        var stride = Math.Max(1, frames.Count / 24);
+        var back = Enumerable
+            .Range(0, (frames.Count - 1) / stride)
+            .Select(i => frames.Count - 1 - i * stride)
+            .Select((frame, i) => i % 2 == 0 ? frames[frame] : Midway(frames[frame - 1], frames[frame]))
+            .ToArray();
+        TimeSpan[] targets = [frames[^1] + TimeSpan.FromMilliseconds(5), .. back, .. back.Reverse().Take(back.Length / 2)];
+
+        var (decoded, none) = await PicturesAsync(file, frames[^1], DragAsync, cacheBytes: 0, device);
+        var (kept, cache) = await PicturesAsync(file, frames[^1], DragAsync, PlaybackController.DefaultPausedFrameCacheBytes, device);
+
+        Assert.Equal(targets.Length + 3, decoded.Count);
+        Assert.Equal(decoded, kept);
+        Assert.Equal((0, 0L), (none.Frames, none.Hits));
+        Assert.True(cache.Hits > targets.Length / 4, cache.ToString());
+
+        async Task DragAsync(IMediaPlayer player)
+        {
+            foreach (var target in targets)
+            {
+                Assert.Equal(FrameLandingOutcome.Shown, (await SeekAsync(player, target)).Outcome);
+                Assert.Equal(target, player.Position);
+            }
+            await StepAsync(player, StepDirection.Forward);
+            await StepAsync(player, StepDirection.Backward);
+        }
+    }
+
+    [RequiresCorpusFilesTheory(HowToGenerate, BFrames, AudioAndVideo)]
+    [InlineData(BFrames)]
+    [InlineData(AudioAndVideo)]
+    public async Task APlayAfterASeekToAKeptFrame_GoesOnFromItsTarget_AndKeepsNoFrames(string file)
+    {
+        var frames = await PausedSeekFrameTests.FramesOfAsync(file);
+        var (video, audio) = (new TimelineRecordingVideoSink(), new TimelineRecordingAudioSink());
+        await using var player = await BuildAsync(file, video, audio);
+
+        // Played first, so that the sound has been on.
+        Assert.True((await player.PlayAsync()).IsSuccess);
+        await video.Recorder.WhenDelivered(static _ => true).WaitAsync(Bound);
+        Assert.True((await player.PauseAsync()).IsSuccess);
+        await SeekAsync(player, frames[30]);
+        var target = Midway(frames[27], frames[28]);
+        Assert.Equal(frames[27], (await SeekAsync(player, target)).PresentationTime);
+        Assert.Equal(1, CacheOf(player).Hits);
+        Assert.Equal(target, player.Position);
+        var (shown, heard) = (video.Recorder.Count, audio.Recorder.Count);
+
+        Assert.True((await player.PlayAsync()).IsSuccess);
+        await video.Recorder.WhenDelivered(i => i.Pts >= frames[35], shown).WaitAsync(Bound);
+
+        AssertPlaysOnFrom(target, frames, video.Recorder.Items.Skip(shown));
+        Assert.Equal((0, 0L), (CacheOf(player).Frames, CacheOf(player).Bytes));
+        if (file == AudioAndVideo)
+            Assert.InRange(
+                audio.Recorder.Items[heard].Pts,
+                target - TimeSpan.FromMilliseconds(1),
+                target + TimeSpan.FromMilliseconds(1)
+            );
     }
 
     [RequiresCorpusFilesTheory(HowToGenerate, BFrames, AudioAndVideo)]
@@ -422,7 +515,7 @@ public sealed class StepTests : IClassFixture<FfmpegBootstrapFixture>
     private static async Task<(List<(TimeSpan Time, string Pixels)> Shown, PausedFrameCacheSnapshot Cache)> PicturesAsync(
         string file,
         TimeSpan from,
-        StepDirection[] steps,
+        Func<IMediaPlayer, Task> requests,
         long cacheBytes,
         HardwareDevice? device
     )
@@ -439,8 +532,7 @@ public sealed class StepTests : IClassFixture<FfmpegBootstrapFixture>
             builder = builder.WithHardwareDevice(device);
         await using var player = await builder.BuildPlayerAsync();
         await SeekAsync(player, from);
-        foreach (var direction in steps)
-            await StepAsync(player, direction);
+        await requests(player);
         return (sink.Shown, CacheOf(player));
     }
 

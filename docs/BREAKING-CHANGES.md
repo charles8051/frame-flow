@@ -21,8 +21,11 @@ The frames that a step decodes are kept until Play, so that the steps after it n
 those of a `SeekToFrameAsync` on a paused player. They take up to 256 MiB for each player. D3D11 frames that stay
 on the GPU are kept in video memory. Those of the other GPU backends are not kept.
 
+A step or a paused `SeekToFrameAsync` to one of those frames does not decode. A Play right after one does, and shows
+its first frame later. A Play after a paused `SeekAsync` starts at once, as before.
+
 **Who hits this.** An application that steps or drags in several players at once, or on a machine with little
-memory.
+memory. One that seeks with `SeekToFrameAsync` and plays from there.
 
 **What to write instead.** `WithPausedFrameCache(bytes)` on the builder sets the limit, and zero keeps none.
 

@@ -101,6 +101,10 @@ public interface IMediaTransport : IAsyncDisposable
     /// dispose, takes its place, and the call completes with <see cref="FrameLandingOutcome.Superseded"/>.
     /// </para>
     /// <para>
+    /// While paused, a frame that is still kept is shown with no decode. A play after that decodes before its
+    /// first frame. Where a play comes next, end with <see cref="SeekAsync"/>, which readies it.
+    /// </para>
+    /// <para>
     /// A frame handed to the sink may not be on the screen yet. This is
     /// <see cref="IPlaybackController.SeekToFrameAsync"/> unprojected.
     /// </para>

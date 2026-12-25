@@ -737,7 +737,103 @@ public sealed class ItemRuntimeProtocolStepTests
         Assert.Contains(new Action.SeekDemux(At2), t.Since(mark));
     }
 
+    [Fact]
+    public void ASeekThatWaits_ToAKeptFrame_StartsARunOfItsGraphAlone_OnceTheClocksAreOnItsTarget()
+    {
+        var t = SteppedBack();
+        t.Window = Kept(At1, At2, At3);
+        var target = At1 + (At2 - At1) / 2;
+
+        var mark = t.Mark();
+        var seek = t.Seek(target, clockPaused: true, wantsFrame: true);
+        t.RunEnds(shown: At3);
+
+        var run = Assert.Single(t.Since(mark).OfType<Action.StartRun>());
+        Assert.Equal((ItemWork.Graph, (int?)0), (run.Work, run.Still!.Value.Kept)); // the frame at 1 s
+        Assert.DoesNotContain(t.Since(mark), a => a is Action.SeekDemux or Action.ResetDecoders or Action.DeactivateAudio);
+        Assert.Equal(new Action.SeatClocks(target, true), Assert.Single(t.Since(mark).OfType<Action.SeatClocks>()));
+
+        // The position stays on the target, whatever the time of the frame.
+        t.Answers(StillFrameLanding.Shown(At1));
+        Assert.Equal((seek, StillFrameLanding.Shown(At1)), t.Landings[^1]);
+        Assert.Single(t.Since(mark).OfType<Action.SeatClocks>());
+        Assert.Equal(1, t.State.FrameCounts.Hits);
+
+        // A step counts from the frame, and goes on in the run.
+        mark = t.Mark();
+        t.Step(StepDirection.Forward, clock: target);
+        Assert.Contains(t.Since(mark).OfType<Action.RequestStillFrame>(), r => r.Request.After == At1);
+        Assert.Empty(t.Since(mark).OfType<Action.StartRun>());
+    }
+
+    [Theory]
+    [InlineData(true)] // to a time the kept frames do not cover
+    [InlineData(false)] // to one they do, with no caller that waits
+    public void AnyOtherPausedSeek_Decodes_AndLeavesTheKeptFrames(bool wantsFrame)
+    {
+        var t = SteppedBack();
+        t.Window = Kept(At1, At2, At3);
+        var target = wantsFrame ? At4 : At2;
+
+        var mark = t.Mark();
+        t.Seek(target, clockPaused: true, wantsFrame);
+        t.RunEnds(shown: At3);
+
+        Assert.Contains(new Action.SeekDemux(target), t.Since(mark));
+        var run = Assert.Single(t.Since(mark).OfType<Action.StartRun>());
+        Assert.Equal((null, wantsFrame), (run.Still!.Value.Kept, run.Still.Value.Fills));
+        Assert.Empty(t.Since(mark).OfType<Action.DropKeptFrames>());
+        Assert.Equal((0, wantsFrame ? 1 : 0), (t.State.FrameCounts.Hits, t.State.FrameCounts.MissesInWindow));
+    }
+
+    [Fact]
+    public void APlayAfterASeekToAKeptFrame_RepositionsToTheTarget()
+    {
+        var t = SteppedBack();
+        t.Window = Kept(At1, At2, At3);
+        t.Seek(At2, clockPaused: true, wantsFrame: true);
+        t.RunEnds(shown: At3);
+        t.Answers(StillFrameLanding.Shown(At2));
+
+        var mark = t.Mark();
+        t.Play(At2, clockPaused: true);
+        t.RunEnds(shown: At2);
+
+        Assert.Single(t.Since(mark).OfType<Action.DropKeptFrames>());
+        Assert.DoesNotContain(new Action.PlayStillRun(), t.Since(mark));
+        Assert.Contains(new Action.SeekDemux(At2), t.Since(mark));
+    }
+
+    // The item was moved to a clip that starts past the last frame of the source, which the kept ones show.
+    [Fact]
+    public void ASeekThatWaits_WhereTheKeptFramesShowThereIsNone_IsAnsweredWithoutARun_AtItsTarget()
+    {
+        var t = SteppedBack();
+        t.Window = Kept(At1, At2, At3).End(runEnd: null);
+        t.Rewind(At4, clockPaused: true);
+        t.RunEnds(shown: At3);
+
+        var mark = t.Mark();
+        var seek = t.Seek(At4, clockPaused: true, wantsFrame: true);
+        t.OkUntilIdle(shown: null);
+
+        Assert.Equal((seek, StillFrameLanding.None), t.Landings[^1]);
+        Assert.Contains(new Action.SeatClocks(At4, true), t.Since(mark));
+        Assert.DoesNotContain(t.Since(mark), a => a is Action.StartRun or Action.SeekDemux);
+        Assert.Null(t.State.Command);
+    }
+
     // ── Scenes ──────────────────────────────────────────────────────────────
+
+    // Paused on the frame at 3 s by a step, whose walk kept its frames.
+    private static ItemRuntimeTranscript SteppedBack()
+    {
+        var t = Paused();
+        t.Step(StepDirection.Backward, clock: At4);
+        t.RunEnds(shown: At4);
+        t.Answers(StillFrameLanding.Shown(At3));
+        return t;
+    }
 
     // Frames of one walk, a byte each.
     private static PausedFrameWindow Kept(params TimeSpan[] times) => Kept(fromStart: false, times);

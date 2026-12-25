@@ -406,6 +406,32 @@ public sealed class SubstrateSessionStillTests
     }
 
     [Fact]
+    public async Task ASeekThatWaits_ToAFrameKeptByTheOneBefore_ReadsIt_WithoutASeek_AndLeavesTheClockOnItsTarget()
+    {
+        await using var rig = await PausedAsync();
+        await rig.Session.SeekToFrameAsync(At6, request: 7, default).AsTask().WaitAsync(Bound);
+        (await rig.Media.StillFrameAsked().WaitAsync(Bound))(StillFrameLanding.Shown(At6));
+        await rig.Landed().WaitAsync(Bound);
+        rig.Media.KeptFrames = new[] { At3, At6 }.Aggregate(
+            PausedFrameWindow.Empty.BeginWalk(fromSourceStart: false),
+            static (w, t) => w.Offer(t, bytes: 10, limit: 1000).Next
+        );
+        var seeks = rig.Log.Count("Seek(");
+        var target = At3 + TimeSpan.FromMilliseconds(10);
+
+        await rig.Session.SeekToFrameAsync(target, request: 8, default).AsTask().WaitAsync(Bound);
+        (await rig.Media.StillFrameAsked(2).WaitAsync(Bound))(StillFrameLanding.Shown(At3));
+
+        Assert.Equal((StillFrameLanding.Shown(At3), rig.Media.RunTimelines[^1]), await rig.Landed(2).WaitAsync(Bound));
+        Assert.Equal([7L, 8L], rig.LandedRequests);
+        Assert.Equal(seeks, rig.Log.Count("Seek("));
+        Assert.EndsWith(", kept 0)", rig.Log.Of("BeginRun(")[^1], StringComparison.Ordinal);
+        Assert.Equal(target, rig.Clock.Position);
+        Assert.True(rig.Clock.IsPaused);
+        Assert.Empty(rig.Log.Violations);
+    }
+
+    [Fact]
     public async Task AForwardStepOverAStillRun_AsksThatRunForOneMore_OnItsTimeline()
     {
         await using var rig = await PausedAsync();

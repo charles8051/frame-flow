@@ -68,6 +68,10 @@ public interface IPlaybackController : IAsyncDisposable
     /// The wait blocks nothing. A newer seek or play before the frame is shown, or a skip, an unload or a
     /// dispose, takes its place, and the call completes with <see cref="FrameLandingOutcome.Superseded"/>.
     /// </para>
+    /// <para>
+    /// While paused, a frame that is still kept is shown with no decode. A play after that decodes before its
+    /// first frame. Where a play comes next, end with <see cref="SeekAsync"/>, which readies it.
+    /// </para>
     /// </remarks>
     // [[frame-step-adr/D6]]
     Task<Result<FrameLanding>> SeekToFrameAsync(
