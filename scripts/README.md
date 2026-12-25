@@ -144,3 +144,15 @@ Needs FFmpeg on PATH (or pass `--ffmpeg <path>`). The bundled
 LGPL FFmpeg fetched by `fetch-ffmpeg.cs` lacks libx264/libx265, so
 this script wants a system FFmpeg with GPL codecs enabled —
 `winget install BtbN.FFmpeg.GPL` is the easy path on Windows.
+
+## Other scripts
+
+- **`run-tests.sh`** — Parallel batch test runner (`--build`, `-c Release|Debug`, `-f <tfm>`, `-j <N>`, `--project <regex>`, `--filter <expr>`, `--blame`, `--check-corpus`, `--show-skips`, `--keep-logs`).
+- **`run-mutation.sh`** — On-demand Stryker.NET mutation runner using configs under `stryker/*.json` (`--target <name|all>`, `--mutate <glob>`, `--since <ref>`, `--dry-run`). Writes reports to gitignored `StrykerOutput/`.
+- **`package-smoke.cs`** — Packs and smoke-tests published `.nupkg` packages (inference, Decoding, Encoding, Native.Runtime) from both build output and `dotnet publish -r <rid>`.
+- **`avalonia-binary-check.cs`** — Binds every type and member reference in `FrameFlow.Avalonia` and `FrameFlow.Avalonia.Windows` against Avalonia 12.
+- **`Assert-PublishedFFmpeg.ps1`** — Verifies a published MotionClip directory ships the FFmpeg libraries `FFmpegLibraryResolver` loads.
+- **`Install-MotionClip.ps1`** — Per-user installer/upgrader/uninstaller bundled with MotionClip release zips.
+- **`build-ffmpeg-macos.sh`** — Builds the pinned `osx-arm64` LGPL FFmpeg artifact (used by `.github/workflows/ffmpeg-macos.yml`).
+- **`mint_yolo.py`** — Helper for generating/exporting synthetic YOLO test models.
+- **`runtime-manifest.json`** — Pinned FFmpeg download URLs, versions, and SHA-256 checksums.

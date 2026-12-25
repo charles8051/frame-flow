@@ -28,13 +28,11 @@ using System.Runtime.CompilerServices;
 
 [assembly: InternalsVisibleTo("FrameFlow.Media.Tests")]
 
-// IPlaybackClockObserver: the session's tests check what it tells a sink (#680).
+// IPlaybackClockObserver: the session's tests check what it tells a sink (#680), and
+// create frames whose time is not known, as the decoder does, for the video source of a still run.
 [assembly: InternalsVisibleTo("FrameFlow.Playback.Tests")]
 [assembly: InternalsVisibleTo("FrameFlow.Avalonia.Tests")]
 
 // The decoder's and the presenters' tests check the matrix each converts with (#841).
 [assembly: InternalsVisibleTo("FrameFlow.Decoding.Tests")]
 [assembly: InternalsVisibleTo("FrameFlow.Avalonia.Windows.Tests")]
-
-// Makes a frame whose time is not known, as the decoder does, for the video source of a still run.
-[assembly: InternalsVisibleTo("FrameFlow.Playback.Tests")]

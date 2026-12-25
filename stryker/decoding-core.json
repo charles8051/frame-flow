@@ -1,0 +1,9 @@
+{
+  "stryker-config": {
+    "project": "FrameFlow.Decoding.csproj",
+    "mutate": ["Core/**/*.cs"],
+    "coverage-analysis": "perTest",
+    "reporters": ["progress", "html", "json", "cleartext"],
+    "thresholds": { "high": 80, "low": 60, "break": 0 }
+  }
+}

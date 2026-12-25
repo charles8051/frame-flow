@@ -99,7 +99,15 @@ dotnet test ./FrameFlow.slnx --nologo
 ```
 
 `scripts/run-tests.sh` is the faster path — it fans one `dotnet test` process out
-per project, and expects a prior `dotnet build`.
+per project, and supports `--build`, `-c Release|Debug`, `--project <regex>`,
+`--filter <expr>`, `--blame`, `--check-corpus`, and `--show-skips`.
+
+On-demand mutation testing over pure-core targets uses Stryker.NET (`dotnet-tools.json`):
+
+```bash
+dotnet tool restore
+bash scripts/run-mutation.sh --target player-core
+```
 
 `tests/frameflow.runsettings` carries the timeouts and the `FRAMEFLOW_VISUAL_TESTS` gate.
 The SDL tests open a real window and stay skipped unless you set it to `1`.
@@ -176,36 +184,27 @@ each move gets written up for consumers.
 
 ## Continuous integration
 
-`Build and Test` (`.github/workflows/build.yml`) runs on every pull request,
-in three legs:
+`Build and Test` (`.github/workflows/build.yml`) is **dispatch-only** (`workflow_dispatch`)
+so full multi-OS test matrices run on demand in batches rather than on every pull request.
+Each dispatch lets you toggle any subset of:
 
-- **Windows x64 and Linux x64, Release.** Each fetches the pinned FFmpeg for its
-  own RID, generates the test corpus, builds the solution and runs every test
-  project. The leg fails if the corpus tests did not actually run, so a lost
-  FFmpeg or corpus cannot pass as a skip. It then runs the package smoke test
-  (`scripts/package-smoke.cs`) and the Avalonia 12 binary and source checks.
-- **Linux x64, Debug.** Builds the solution in Debug and runs the Decoding,
-  Playback, Player and Media tests, because some checks (the use counters,
-  ADR-0086) exist only in a Debug build.
+- **Windows x64, Release** (`WINDOWS_RUNNER`, self-hosted by default). Fetches the pinned FFmpeg
+  for its RID, generates the test corpus, builds the solution, runs every test project, verifies
+  corpus sentinel counts, runs `scripts/package-smoke.cs`, and runs the Avalonia 12 binary and
+  source checks.
+- **Linux x64, Release** (`LINUX_RUNNER`, self-hosted by default). Same Release coverage in the
+  .NET SDK container.
+- **Linux x64, Debug** (hosted `ubuntu-latest`). Builds the solution in Debug and runs the
+  Decoding, Playback, Player, and Media tests, including the Debug-only use counters (ADR-0086).
+- **macOS arm64, Release** (`macos-latest`). Tests the pinned FFmpeg artifact on Apple silicon
+  without generating the corpus.
 
-A pull request from a fork runs those legs on GitHub's hosted `windows-latest`
-and `ubuntu-latest`; others run on self-hosted runners.
-
-linux-arm64 is not built on a pull request; `publish.yml` tests it before each
-release. macOS (osx-arm64) runs only by `workflow_dispatch`, which picks any
-subset of the three platforms, because it is the 10x-billed runner. It tests the
-same pinned FFmpeg artifact the package ships, but generates no corpus, so the
-corpus tests skip there.
-
-One failure mode worth knowing, because it looks exactly like a broken runner:
-**a pull request with merge conflicts gets no checks at all.** GitHub builds
-`pull_request` runs against a merge commit it cannot create for a conflicted
-branch, so the checks list reads "no checks reported" rather than failing.
-Rebase onto `main` and they appear. This bites most often after a parent PR in
-a stack is squash-merged, which leaves the child carrying commits `main` now
-has under a different hash.
-
-The local suite is still the faster gate; CI is the one that has to agree.
+For day-to-day verification, run `scripts/run-tests.sh` locally (pass `-c Release --check-corpus`
+and `-c Debug --project 'Decoding|Playback|Player|Media' --check-corpus` before cutting a release
+tag). `docs.yml`, `fork-guard.yml`, and `peanut-gallery.yml` still run on pull requests, and
+`publish.yml` tests `windows-x64` and `linux-arm64` before publishing a `v*.*.*` tag. Because
+`publish.yml` does not run `linux-x64`, the corpus gate, or the Debug use-counter leg, dispatch
+`build.yml` with `linux` and `debug` ticked before tagging a release.
 
 ## Style
 
