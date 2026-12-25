@@ -11,7 +11,9 @@ where it is not obvious — why the change was worth making.
 **Read the first entry of any group carefully.** Most breaks here are compile
 errors, which announce themselves. A few are not, and those are called out.
 
-## Unreleased — since `v0.20.0-alpha.1`
+## `v0.20.0` — since `v0.20.0-alpha.1`
+
+Coming from `v0.19.1`, read the `v0.20.0-alpha.1` group below as well. It has the license change.
 
 ### 1. A paused player that steps keeps decoded frames in memory
 
@@ -62,6 +64,12 @@ where it had got ahead of the audio.
 
 **Who hits this.** An application that takes a `Position` that does not move for a stalled player, with an audio
 sink that masters the clock and can be seated, as `OpenAlAudioSink` can.
+
+### Not breaking
+
+- **`FrameFlow.Camera` still depends on a prerelease, Periphery `6.0.0-alpha.1`.** NuGet installs it without being
+  asked for prereleases. An application that references `Periphery` or `Periphery.Camera` itself needs that version
+  or later.
 
 ## `v0.20.0-alpha.1` — since `v0.19.1`
 
