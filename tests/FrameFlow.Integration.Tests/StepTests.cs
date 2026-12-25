@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using FrameFlow.Decoding;
 using FrameFlow.Graph;
 using FrameFlow.Integration.Tests.Harness;
 using FrameFlow.Media;
@@ -181,6 +182,19 @@ public sealed class StepTests : IClassFixture<FfmpegBootstrapFixture>
     [InlineData(SparseVideo)]
     public async Task WithFramesKept_EveryStepShowsThePicture_ItShowsWithNoneKept(string file)
     {
+        await AssertStepsShowTheSame(file, device: null);
+    }
+
+    [RequiresHardwareDecodeBackendFact(HardwareDecodeBackendKind.D3D11Va, Plain)]
+    public async Task WithD3D11FramesKept_EveryStepShowsThePicture_ItShowsWithNoneKept()
+    {
+        using var device = HardwareDevice.Create(HardwareDecodeBackendKind.D3D11Va);
+        foreach (var file in (string[])[Plain, VariableRate, StartOffset, AudioAndVideo])
+            await AssertStepsShowTheSame(file, device);
+    }
+
+    private static async Task AssertStepsShowTheSame(string file, HardwareDevice? device)
+    {
         // Back over a second, forth and back again, and out past where it began. The keyframes of these files are
         // half a second to two seconds apart, so this leaves what is kept and comes back into it.
         StepDirection[] steps =
@@ -192,8 +206,8 @@ public sealed class StepTests : IClassFixture<FfmpegBootstrapFixture>
         ];
         var from = (await PausedSeekFrameTests.FramesOfAsync(file))[^2];
 
-        var (decoded, none) = await PicturesAsync(file, from, steps, cacheBytes: 0);
-        var (kept, cache) = await PicturesAsync(file, from, steps, PlaybackController.DefaultPausedFrameCacheBytes);
+        var (decoded, none) = await PicturesAsync(file, from, steps, cacheBytes: 0, device);
+        var (kept, cache) = await PicturesAsync(file, from, steps, PlaybackController.DefaultPausedFrameCacheBytes, device);
 
         Assert.Equal(decoded, kept);
         Assert.Equal((0, 0L), (none.Frames, none.Hits));
@@ -202,7 +216,7 @@ public sealed class StepTests : IClassFixture<FfmpegBootstrapFixture>
 
         // Room for ten frames, so that they run out on the way.
         var limit = cache.Bytes / cache.Frames * 10;
-        var (keptFew, few) = await PicturesAsync(file, from, steps, limit);
+        var (keptFew, few) = await PicturesAsync(file, from, steps, limit, device);
         Assert.Equal(decoded, keptFew);
         Assert.InRange(few.Bytes, 1, limit);
         Assert.True(few.Hits > 0, few.ToString());
@@ -409,18 +423,21 @@ public sealed class StepTests : IClassFixture<FfmpegBootstrapFixture>
         string file,
         TimeSpan from,
         StepDirection[] steps,
-        long cacheBytes
+        long cacheBytes,
+        HardwareDevice? device
     )
     {
-        var sink = new HashingVideoSink();
-        await using var player = await FrameFlowPlayer
+        var sink = new HashingVideoSink(onGpu: device is not null);
+        var builder = FrameFlowPlayer
             .Create()
             .WithMedia(IntegrationTestEnvironment.GetCorpusFile(file)!)
             .WithVideoSink(sink)
             .WithAudioSink(new TimelineRecordingAudioSink())
-            .WithHardwareDecode(HardwareDecodeMode.Disabled)
-            .WithPausedFrameCache(cacheBytes)
-            .BuildPlayerAsync();
+            .WithHardwareDecode(device is null ? HardwareDecodeMode.Disabled : HardwareDecodeMode.Required)
+            .WithPausedFrameCache(cacheBytes);
+        if (device is not null)
+            builder = builder.WithHardwareDevice(device);
+        await using var player = await builder.BuildPlayerAsync();
         await SeekAsync(player, from);
         foreach (var direction in steps)
             await StepAsync(player, direction);
@@ -459,15 +476,24 @@ public sealed class StepTests : IClassFixture<FfmpegBootstrapFixture>
     /// Hashes the pixels of each frame. A frame is recorded before the step that shows it completes, and no two are
     /// shown at once.
     /// </summary>
-    private sealed class HashingVideoSink : IVideoSink
+    /// <param name="onGpu">Whether it takes D3D11 frames, and nothing else, and reads them back itself.</param>
+    private sealed class HashingVideoSink(bool onGpu) : IVideoSink
     {
+        public FrameMemoryDomains AcceptedDomains => onGpu ? FrameMemoryDomains.Any : FrameMemoryDomains.Cpu;
+
+        // One that does not say gets frames that were read back, where the decoder's pool is fixed.
+        public int? MaxHeldFrames => 0;
+
         public List<(TimeSpan Time, string Pixels)> Shown { get; } = [];
 
         public ValueTask PresentAsync(IVideoFrame frame, CancellationToken ct)
         {
             using (frame)
             {
-                var pixels = frame.AsCpu() ?? throw new InvalidOperationException("not in CPU memory");
+                if (onGpu != frame is GpuVideoFrame { Backend: HardwareDecodeBackendKind.D3D11Va })
+                    throw new InvalidOperationException($"a {frame.GetType().Name}, with onGpu {onGpu}");
+                using var readBack = (frame as GpuVideoFrame)?.ReadbackToCpuBgra32();
+                var pixels = (readBack ?? frame).AsCpu() ?? throw new InvalidOperationException("not in CPU memory");
                 using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                 hash.AppendData(pixels.PlaneY.Span);
                 hash.AppendData(pixels.PlaneU.Span);

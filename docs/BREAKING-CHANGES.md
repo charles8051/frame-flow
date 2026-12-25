@@ -18,8 +18,8 @@ errors, which announce themselves. A few are not, and those are called out.
 **A change in behaviour, not a compile error.**
 
 The frames that a step decodes are kept until Play, so that the steps after it need no decode (#56). So are
-those of a `SeekToFrameAsync` on a paused player. They take up to 256 MiB for each player. Frames that stay on
-the GPU are not kept.
+those of a `SeekToFrameAsync` on a paused player. They take up to 256 MiB for each player. D3D11 frames that stay
+on the GPU are kept in video memory. Those of the other GPU backends are not kept.
 
 **Who hits this.** An application that steps or drags in several players at once, or on a machine with little
 memory.
@@ -39,6 +39,14 @@ memory.
 `pausedFrameCacheBytes` comes last and defaults to 256 MiB.
 
 **Who hits this.** An assembly built against an earlier version that calls `PlaybackController.Create`.
+
+### 4. `FrameCopySite` gains `PausedFrameCopy`
+
+**Not a compile error.**
+
+It counts the copies that a paused player makes of GPU frames, to keep them.
+
+**Who hits this.** Code that switches over every `FrameCopySite`, or that adds up all the counts.
 
 ## `v0.20.0-alpha.1` — since `v0.19.1`
 

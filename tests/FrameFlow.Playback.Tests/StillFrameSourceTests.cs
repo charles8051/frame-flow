@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 using CsCheck;
+using FrameFlow.Decoding;
 using FrameFlow.Playback.Core;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace FrameFlow.Playback.Tests;
 
@@ -142,7 +144,7 @@ public sealed class StillFrameSourceTests
     /// <summary>A source of frames at given seconds, null for one with no time, with the selection over it.</summary>
     private sealed class Source
     {
-        private readonly StillFrameSource _selection = new(new PausedFrameCache(maxBytes: 0));
+        private readonly StillFrameSource _selection = new(new PausedFrameCache(maxBytes: 0, new D3D11FrameCopies(NullLogger.Instance)));
         private readonly SourceNode<IVideoFrame> _node;
         private double?[] _times;
 

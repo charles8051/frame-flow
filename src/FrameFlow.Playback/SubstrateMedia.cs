@@ -187,7 +187,7 @@ internal sealed class SubstrateMedia : IItemMedia
         _videoDecoder = videoDecoder;
         _audioDecoder = audioDecoder;
         _pipeline = pipeline;
-        _keptFrames = new PausedFrameCache(settings.PausedFrameCacheBytes);
+        _keptFrames = new PausedFrameCache(settings.PausedFrameCacheBytes, new D3D11FrameCopies(_logger));
         _stillFrames = new StillFrameSource(_keptFrames);
         _duration = demux.MediaInfo?.Duration ?? TimeSpan.Zero;
         _gates = new MediaGates(suspended =>

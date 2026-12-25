@@ -40,6 +40,9 @@ public enum FrameCopySite
 
     /// <summary>A CPU frame is copied into a device's surface, as <c>VideoOperators.ToGpu</c> does.</summary>
     Upload,
+
+    /// <summary>A paused player copies a GPU frame on the GPU, to keep it for the steps that follow.</summary>
+    PausedFrameCopy,
 }
 
 /// <summary>
