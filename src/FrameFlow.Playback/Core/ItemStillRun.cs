@@ -50,6 +50,19 @@ internal sealed record ItemStillRun(TimeSpan Target, StillFrameBound Bound, Stil
     public bool AudioDropped { get; init; }
 
     /// <summary>
+    /// The run was started by a caller that steps, or that waits for its frame, so the frames it decodes are
+    /// kept (<see cref="PausedFrameWindow"/>).
+    /// </summary>
+    // [[frame-cache-adr/D5]]
+    public bool Fills { get; init; }
+
+    /// <summary>
+    /// Where in the window of kept frames the run began to read, or null for a run that decodes.
+    /// </summary>
+    // [[frame-cache-adr/D3]]
+    public int? Kept { get; init; }
+
+    /// <summary>
     /// How the walk ended without a frame when it did so before its start's outcome came back, as one
     /// over a tiny source can.
     /// </summary>
@@ -73,7 +86,19 @@ internal enum ItemWalkAction
 /// <param name="Bound">The frame wanted.</param>
 /// <param name="ItemStart">The item's start, or null for one that starts with its source.</param>
 /// <param name="FromSourceStart">Whether the demuxer is at the source's start.</param>
-internal readonly record struct StillRunStart(StillFrameBound Bound, TimeSpan? ItemStart, bool FromSourceStart);
+internal readonly record struct StillRunStart(StillFrameBound Bound, TimeSpan? ItemStart, bool FromSourceStart)
+{
+    /// <summary>Whether the frames it decodes are offered to the window of kept ones.</summary>
+    // [[frame-cache-adr/D5]]
+    public bool Fills { get; init; }
+
+    /// <summary>
+    /// The place in the window of the frame wanted, for a run that reads from there to the window's newest
+    /// frame and decodes nothing. Null for a run that decodes.
+    /// </summary>
+    // [[frame-cache-adr/D3]]
+    public int? Kept { get; init; }
+}
 
 /// <summary>How the request a seek or a step makes for its frame was answered.</summary>
 internal enum StillFrameLandingKind

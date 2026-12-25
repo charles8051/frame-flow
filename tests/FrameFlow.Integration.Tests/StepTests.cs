@@ -1,7 +1,9 @@
+using System.Security.Cryptography;
 using FrameFlow.Graph;
 using FrameFlow.Integration.Tests.Harness;
 using FrameFlow.Media;
 using FrameFlow.Playback;
+using FrameFlow.Playback.Diagnostics;
 using FrameFlow.Player;
 
 namespace FrameFlow.Integration.Tests;
@@ -165,6 +167,73 @@ public sealed class StepTests : IClassFixture<FfmpegBootstrapFixture>
         Assert.Equal(frames[shown + 1], forward.PresentationTime);
         Assert.Equal(frames[shown], (await StepAsync(player, StepDirection.Backward)).PresentationTime);
         Assert.Equal(frames[shown - 1], (await StepAsync(player, StepDirection.Backward)).PresentationTime);
+    }
+
+    // ── Over kept frames ────────────────────────────────────────────────────
+
+    [RequiresCorpusFilesTheory(HowToGenerate, Plain, BFrames, VariableRate, StartOffset, AudioAndVideo, AudioTail, SparseVideo)]
+    [InlineData(Plain)]
+    [InlineData(BFrames)]
+    [InlineData(VariableRate)]
+    [InlineData(StartOffset)]
+    [InlineData(AudioAndVideo)]
+    [InlineData(AudioTail)]
+    [InlineData(SparseVideo)]
+    public async Task WithFramesKept_EveryStepShowsThePicture_ItShowsWithNoneKept(string file)
+    {
+        // Back over a second, forth and back again, and out past where it began. The keyframes of these files are
+        // half a second to two seconds apart, so this leaves what is kept and comes back into it.
+        StepDirection[] steps =
+        [
+            .. Enumerable.Repeat(StepDirection.Backward, 24),
+            .. Enumerable.Repeat(StepDirection.Forward, 12),
+            .. Enumerable.Repeat(StepDirection.Backward, 6),
+            .. Enumerable.Repeat(StepDirection.Forward, 24),
+        ];
+        var from = (await PausedSeekFrameTests.FramesOfAsync(file))[^2];
+
+        var (decoded, none) = await PicturesAsync(file, from, steps, cacheBytes: 0);
+        var (kept, cache) = await PicturesAsync(file, from, steps, PlaybackController.DefaultPausedFrameCacheBytes);
+
+        Assert.Equal(decoded, kept);
+        Assert.Equal((0, 0L), (none.Frames, none.Hits));
+        Assert.True(cache.Hits > steps.Length / 2, cache.ToString());
+        Assert.InRange(cache.Bytes, 1, PlaybackController.DefaultPausedFrameCacheBytes);
+
+        // Room for ten frames, so that they run out on the way.
+        var limit = cache.Bytes / cache.Frames * 10;
+        var (keptFew, few) = await PicturesAsync(file, from, steps, limit);
+        Assert.Equal(decoded, keptFew);
+        Assert.InRange(few.Bytes, 1, limit);
+        Assert.True(few.Hits > 0, few.ToString());
+    }
+
+    [RequiresCorpusFilesTheory(HowToGenerate, BFrames, AudioAndVideo)]
+    [InlineData(BFrames)]
+    [InlineData(AudioAndVideo)]
+    public async Task APlayAfterAStepToAKeptFrame_GoesOnFromIt_AndKeepsNoFrames(string file)
+    {
+        var frames = await PausedSeekFrameTests.FramesOfAsync(file);
+        var (video, audio) = (new TimelineRecordingVideoSink(), new TimelineRecordingAudioSink());
+        await using var player = await BuildAsync(file, video, audio);
+        await SeekAsync(player, frames[30]);
+        await StepAsync(player, StepDirection.Backward);
+        await StepAsync(player, StepDirection.Backward);
+        Assert.Equal(frames[29], (await StepAsync(player, StepDirection.Forward)).PresentationTime);
+        Assert.True(CacheOf(player).Hits > 0, CacheOf(player).ToString());
+        var shown = video.Recorder.Count;
+
+        Assert.True((await player.PlayAsync()).IsSuccess);
+        await video.Recorder.WhenDelivered(i => i.Pts >= frames[35], shown).WaitAsync(Bound);
+
+        AssertPlaysOnFrom(frames[29], frames, video.Recorder.Items.Skip(shown));
+        Assert.Equal((0, 0L), (CacheOf(player).Frames, CacheOf(player).Bytes));
+        if (file == AudioAndVideo)
+            Assert.InRange(
+                audio.Recorder.Items[0].Pts,
+                frames[29] - TimeSpan.FromMilliseconds(1),
+                frames[29] + TimeSpan.FromMilliseconds(1)
+            );
     }
 
     // ── In a clip ───────────────────────────────────────────────────────────
@@ -335,6 +404,32 @@ public sealed class StepTests : IClassFixture<FfmpegBootstrapFixture>
         }
     }
 
+    /// <summary>The time and a hash of the pixels of each frame shown, and what was kept at the end.</summary>
+    private static async Task<(List<(TimeSpan Time, string Pixels)> Shown, PausedFrameCacheSnapshot Cache)> PicturesAsync(
+        string file,
+        TimeSpan from,
+        StepDirection[] steps,
+        long cacheBytes
+    )
+    {
+        var sink = new HashingVideoSink();
+        await using var player = await FrameFlowPlayer
+            .Create()
+            .WithMedia(IntegrationTestEnvironment.GetCorpusFile(file)!)
+            .WithVideoSink(sink)
+            .WithAudioSink(new TimelineRecordingAudioSink())
+            .WithHardwareDecode(HardwareDecodeMode.Disabled)
+            .WithPausedFrameCache(cacheBytes)
+            .BuildPlayerAsync();
+        await SeekAsync(player, from);
+        foreach (var direction in steps)
+            await StepAsync(player, direction);
+        return (sink.Shown, CacheOf(player));
+    }
+
+    private static PausedFrameCacheSnapshot CacheOf(IMediaPlayer player) =>
+        player.GetDiagnostics().Pipeline.PausedFrameCache;
+
     private static TimeSpan Midway(TimeSpan a, TimeSpan b) => a + (b - a) / 2;
 
     private static async Task<FrameLanding> SeekAsync(IMediaPlayer player, TimeSpan target) =>
@@ -359,6 +454,33 @@ public sealed class StepTests : IClassFixture<FfmpegBootstrapFixture>
             .WithAudioSink(audio)
             .WithHardwareDecode(HardwareDecodeMode.Disabled)
             .BuildPlayerAsync();
+
+    /// <summary>
+    /// Hashes the pixels of each frame. A frame is recorded before the step that shows it completes, and no two are
+    /// shown at once.
+    /// </summary>
+    private sealed class HashingVideoSink : IVideoSink
+    {
+        public List<(TimeSpan Time, string Pixels)> Shown { get; } = [];
+
+        public ValueTask PresentAsync(IVideoFrame frame, CancellationToken ct)
+        {
+            using (frame)
+            {
+                var pixels = frame.AsCpu() ?? throw new InvalidOperationException("not in CPU memory");
+                using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                hash.AppendData(pixels.PlaneY.Span);
+                hash.AppendData(pixels.PlaneU.Span);
+                hash.AppendData(pixels.PlaneV.Span);
+                Shown.Add((frame.Pts, Convert.ToHexString(hash.GetHashAndReset())));
+            }
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask OnFormatChangedAsync(VideoFormatInfo format, CancellationToken ct) => ValueTask.CompletedTask;
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
 
     /// <summary>Time that stands still until a test moves it on.</summary>
     private sealed class DrivenTime : TimeProvider

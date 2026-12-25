@@ -36,6 +36,12 @@ public sealed class CpuVideoFrame : IVideoFrame
     private readonly ArrayPool<byte> _pool;
     private readonly CpuFrameLayout _layout;
 
+    // The frame whose storage this one shares, holding a reference to it, or null for one with its own.
+    private readonly CpuVideoFrame? _owner;
+
+    /// <summary>The bytes its pixels take. The storage it rents can be longer.</summary>
+    internal long PixelBytes => _layout.TotalBytes;
+
     /// <inheritdoc />
     public int Width { get; }
 
@@ -104,6 +110,24 @@ public sealed class CpuVideoFrame : IVideoFrame
         HasPts = presentationTime is not null;
         Duration = duration;
         Diagnostics.CpuFrameMetrics.OnFrameCreated(storage.Length);
+    }
+
+    // The caller has taken the reference to the owner.
+    private CpuVideoFrame(CpuVideoFrame owner, TimelineId timeline)
+    {
+        _owner = owner;
+        _storage = owner._storage;
+        _pool = owner._pool;
+        _layout = owner._layout;
+        SampleAspectRatio = owner.SampleAspectRatio;
+        Rotation = owner.Rotation;
+        Timeline = timeline;
+        Format = owner.Format;
+        Width = owner.Width;
+        Height = owner.Height;
+        PresentationTime = owner.PresentationTime;
+        HasPts = owner.HasPts;
+        Duration = owner.Duration;
     }
 
     /// <summary>
@@ -279,6 +303,19 @@ public sealed class CpuVideoFrame : IVideoFrame
         return this;
     }
 
+    /// <summary>
+    /// The same picture as a frame of <paramref name="timeline"/>, over this frame's storage. It holds a
+    /// reference to this one until its own last release, so <see cref="Diagnostics.CpuFrameMetrics"/> counts
+    /// the storage once.
+    /// </summary>
+    /// <exception cref="ObjectDisposedException">The frame has already been released.</exception>
+    // [[frame-cache-adr/D3]]
+    internal CpuVideoFrame OnTimeline(TimelineId timeline)
+    {
+        AddRef();
+        return new CpuVideoFrame(this, timeline);
+    }
+
     // ── IVideoFrame domain access ─────────────────────────────────────
 
     /// <inheritdoc />
@@ -308,6 +345,12 @@ public sealed class CpuVideoFrame : IVideoFrame
     {
         if (!RefCounting.Release(ref _refCount, this))
             return;
+
+        if (_owner is { } owner)
+        {
+            owner.Dispose();
+            return;
+        }
 
         try
         {

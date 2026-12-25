@@ -70,7 +70,14 @@ internal abstract record ItemRuntimeInput
     /// <param name="ClockPaused">Whether the position clock is paused, read when the step arrived.</param>
     // [[frame-step-adr/D9]]
     public sealed record Step(int Command, StepDirection Direction, TimeSpan ClockPosition, bool ClockPaused)
-        : CommandInput(Command);
+        : CommandInput(Command)
+    {
+        /// <summary>
+        /// The frames the item keeps, read when the step arrived. It counts for a step that finds no run
+        /// under way that could still add to them. Null is none.
+        /// </summary>
+        public PausedFrameWindow? Window { get; init; }
+    }
 
     /// <summary>Rewind in place to the start of the item the runtime now plays.</summary>
     /// <param name="Command">The shell's number for the command.</param>
@@ -122,6 +129,12 @@ internal abstract record ItemRuntimeInput
         /// <see cref="ItemRuntimeAction.ReadShownFrame"/>, and null for any other action.
         /// </summary>
         public ItemRunProgress? Progress { get; init; }
+
+        /// <summary>
+        /// The frames the item keeps by then, for <see cref="ItemRuntimeAction.ReadShownFrame"/>, and null
+        /// for any other action or when it keeps none.
+        /// </summary>
+        public PausedFrameWindow? Window { get; init; }
     }
 
     /// <summary>A piece of a run's work has ended.</summary>
@@ -295,7 +308,7 @@ internal abstract record ItemRuntimeAction
     /// </param>
     /// <param name="Still">
     /// What makes it a still run, whose <paramref name="Floor"/> is the audio's alone, or null for one
-    /// that plays.
+    /// that plays. One that reads the frames that are kept has no pump, and leaves the decoders alone.
     /// </param>
     public sealed record StartRun(
         int Run,
@@ -354,6 +367,12 @@ internal abstract record ItemRuntimeAction
     /// settled, and the command that started it ended before it asked for the <see cref="Settle"/>.
     /// </summary>
     public sealed record ReleaseSettle : ItemRuntimeAction;
+
+    /// <summary>
+    /// Let go of every frame that is kept, and keep no more of the run under way.
+    /// </summary>
+    // [[frame-cache-adr/D5]]
+    public sealed record DropKeptFrames : ItemRuntimeAction;
 
     /// <summary>Reset the decoders and the pipeline for the seek (ADR-0056).</summary>
     public sealed record ResetDecoders : ItemRuntimeAction;

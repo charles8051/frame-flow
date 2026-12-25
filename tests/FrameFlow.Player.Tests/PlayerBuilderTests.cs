@@ -158,6 +158,13 @@ public sealed class PlayerBuilderTests
     }
 
     [Fact]
+    public void WithPausedFrameCache_Negative_Throws()
+    {
+        var builder = FrameFlowPlayer.Create().WithMedia("any.mp4");
+        Assert.Throws<ArgumentOutOfRangeException>(() => builder.WithPausedFrameCache(-1));
+    }
+
+    [Fact]
     public void WithExcludedCodecs_ReturnsSameBuilderForChaining()
     {
         var builder = FrameFlowPlayer.Create().WithMedia("any.mp4");
@@ -185,6 +192,7 @@ public sealed class PlayerBuilderTests
             .WithHardwareDecode(HardwareDecodeMode.Disabled)
             .WithExcludedCodecs("av1")
             .WithDecoderThreads(2)
+            .WithPausedFrameCache(0)
             .WithColorMatrix(ColorMatrix.Bt709)
             .WithLogger(null);
 

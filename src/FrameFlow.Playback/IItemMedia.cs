@@ -61,6 +61,12 @@ internal interface IItemMedia
     TimeSpan? LastShownFrame { get; }
 
     /// <summary>
+    /// The decoded frames it keeps from still runs that fill them (<see cref="StillRunStart.Fills"/>).
+    /// </summary>
+    // [[frame-cache-adr/D1]]
+    PausedFrameWindow KeptFrames { get; }
+
+    /// <summary>
     /// Completes when the video decoder decodes its first frame, once in its life; null without a
     /// video decoder.
     /// </summary>
@@ -104,7 +110,8 @@ internal interface IItemMedia
     /// <param name="holdForSettle">Whether the pacer holds the destination frame for a settle.</param>
     /// <param name="still">
     /// The frame a still run selects, or null for a run that plays. In a still run the pacer presents
-    /// only what <see cref="RequestStillFrame"/> asks for.
+    /// only what <see cref="RequestStillFrame"/> asks for. One that reads the kept frames
+    /// (<see cref="StillRunStart.Kept"/>) has a graph and no pump, and the decoders are left as they are.
     /// </param>
     /// <param name="onAudioBlocks">
     /// Called once at most, on the pump's thread or a decoder's, when the audio keeps the run's next video
@@ -144,6 +151,10 @@ internal interface IItemMedia
     /// that plays. The gates are shut when it is called.
     /// </summary>
     void PlayStillRun();
+
+    /// <summary>Lets go of every frame in <see cref="KeptFrames"/>, and keeps no more of the current run.</summary>
+    // [[frame-cache-adr/D5]]
+    void DropKeptFrames();
 
     /// <summary>
     /// The demux pump: reads the source into the decoders' queues, and at the end of the source

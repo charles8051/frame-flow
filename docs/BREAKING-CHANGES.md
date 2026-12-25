@@ -11,6 +11,35 @@ where it is not obvious — why the change was worth making.
 **Read the first entry of any group carefully.** Most breaks here are compile
 errors, which announce themselves. A few are not, and those are called out.
 
+## Unreleased — since `v0.20.0-alpha.1`
+
+### 1. A paused player that steps keeps decoded frames in memory
+
+**A change in behaviour, not a compile error.**
+
+The frames that a step decodes are kept until Play, so that the steps after it need no decode (#56). So are
+those of a `SeekToFrameAsync` on a paused player. They take up to 256 MiB for each player. Frames that stay on
+the GPU are not kept.
+
+**Who hits this.** An application that steps or drags in several players at once, or on a machine with little
+memory.
+
+**What to write instead.** `WithPausedFrameCache(bytes)` on the builder sets the limit, and zero keeps none.
+
+### 2. `IPlayerBuilder` gains `WithPausedFrameCache`
+
+**A compile error for a type of your own that implements it.**
+
+**What to write instead.** A wrapper passes the call on. A double returns itself.
+
+### 3. `PlaybackController.Create` gains an optional parameter
+
+**A binary break. Code that is compiled again needs no change.**
+
+`pausedFrameCacheBytes` comes last and defaults to 256 MiB.
+
+**Who hits this.** An assembly built against an earlier version that calls `PlaybackController.Create`.
+
 ## `v0.20.0-alpha.1` — since `v0.19.1`
 
 ### 1. The license is AGPL-3.0-only

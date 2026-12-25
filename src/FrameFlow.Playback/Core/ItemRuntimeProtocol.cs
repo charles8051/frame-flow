@@ -101,6 +101,15 @@ namespace FrameFlow.Playback.Core;
 /// the frame shown. The run's audio is not kept: a play has to start it at that frame.
 /// </para>
 /// <para>
+/// <b>Kept frames.</b> The frames that a step's still run decodes are kept, and those of a paused seek whose
+/// caller waits. A step asks them first (<see cref="PausedFrameWindow.Ask"/>). Where they have its frame, it
+/// starts a still run that reads them: the graph is all of its work, and the demuxer, the decoders and the
+/// audio sink stay as they are. A forward step in such a run asks again before it goes on in it. No play goes on
+/// over the run, and its end is not the item's. Where they show that there is no such frame, the step is
+/// answered at once. A play drops them as it begins. So do a fault, once the run it stops can add no more, and a
+/// dispose.
+/// </para>
+/// <para>
 /// <b>Superseding commands coalesce.</b> A command waiting for work, a stop or a first frame, is
 /// superseded by the next command: it completes Cancelled, a seek's target is dropped, and the newer
 /// command decides from the same stop. A scrub therefore costs one unwind of the old run and one seek
@@ -164,7 +173,9 @@ internal static class ItemRuntimeProtocol
 
     /// <summary>The work a run of an item in <paramref name="state"/> is made of.</summary>
     public static ItemWork WorkOf(ItemRuntimeState state) =>
-        state.HasGraph
+        // [[frame-cache-adr/D3]]
+        state.ReadsWindow ? ItemWork.Graph
+        : state.HasGraph
             ? ItemWork.Pump | ItemWork.Graph | (state.LatenessRecovery ? ItemWork.Recovery : ItemWork.None)
             : ItemWork.EmptyEnd;
 
@@ -211,10 +222,10 @@ internal static class ItemRuntimeProtocol
                     OnDispose();
                     break;
                 case ItemRuntimeInput.Opened opened:
-                    OnOutcome(ItemActionOutcome.Ok, null, opened, null);
+                    OnOutcome(ItemActionOutcome.Ok, null, opened, null, null);
                     break;
                 case ItemRuntimeInput.Performed performed:
-                    OnOutcome(performed.Outcome, performed.Error, null, performed.Progress);
+                    OnOutcome(performed.Outcome, performed.Error, null, performed.Progress, performed.Window);
                     break;
                 case ItemRuntimeInput.WorkEnded ended:
                     OnWorkEnded(ended);
@@ -397,6 +408,7 @@ internal static class ItemRuntimeProtocol
                     ClockPaused = input.ClockPaused,
                 }
             );
+            DropKeptFrames();
             ContinuePlay();
         }
 
@@ -488,6 +500,10 @@ internal static class ItemRuntimeProtocol
             var playsOn = PlaysOn(input.ClockPaused);
             BeginReposition(
                 new ItemReposition(input.Target, ItemGraphPolicy.Rebuild, Relaunch: playsOn, Still: !playsOn)
+                {
+                    // [[frame-cache-adr/D5]]
+                    Fills = !playsOn && input.WantsFrame,
+                }
             );
         }
 
@@ -507,9 +523,26 @@ internal static class ItemRuntimeProtocol
                 return;
             }
 
+            // A run that reads the kept frames ends with the newest of them, which its pacer cannot tell from
+            // the end of the item. So it is asked only for a frame it has. [[frame-cache-adr/D3]]
+            var goesOn = GoesOnInStillRun(input.Direction);
+            if (goesOn && State.ReadsWindow)
+            {
+                var answer = Ask(StillFrameBound.After(State.ShownFrame!.Value), input.Window);
+                if (answer.Kind != PausedFrameAnswerKind.Miss)
+                    Count(answer, input.Window);
+                if (answer.Kind == PausedFrameAnswerKind.None)
+                {
+                    Complete(input.Command, ItemCommandResult.Ok);
+                    AnswerUnopened(input, StillFrameLanding.None);
+                    return;
+                }
+                goesOn = answer.Kind == PausedFrameAnswerKind.Hit;
+            }
+
             if (State.Command is { } warmUp)
                 End(warmUp, ItemCommandResult.Cancelled);
-            if (!GoesOnInStillRun(input.Direction))
+            if (!goesOn)
                 EndStill(StillFrameLanding.Superseded);
             State = State with { OpenRequest = input.Command };
 
@@ -545,6 +578,7 @@ internal static class ItemRuntimeProtocol
                 new ItemCommand(input.Command, ItemCommandKind.Step, ItemCommandStage.RepositionPausingAudio)
                 {
                     ClockPosition = input.ClockPosition,
+                    Window = input.Window,
                 }
             );
             if (!GoesOnInStillRun(input.Direction))
@@ -557,6 +591,9 @@ internal static class ItemRuntimeProtocol
                         Still: true,
                         Step: input.Direction
                     )
+                    {
+                        Fills = true,
+                    }
                 );
                 return;
             }
@@ -577,12 +614,71 @@ internal static class ItemRuntimeProtocol
                 from is not { } shown ? StillFrameBound.Covering(Command.ClockPosition)
                 : reposition.Step == StepDirection.Backward ? StillFrameBound.Before(shown)
                 : StillFrameBound.After(shown);
+            var window = Command.Window;
             State = State with
             {
                 ShownFrame = from,
-                Command = Command with { Reposition = reposition with { Target = bound.Time, Bound = bound } },
+                Command = Command with
+                {
+                    Reposition = reposition with { Target = bound.Time, Bound = bound },
+                    Window = null,
+                },
             };
-            RepositionDeactivate();
+
+            // An item that has faulted since shows nothing, and the reposition says so.
+            var answer = State.ShowsStills ? Ask(bound, window) : default;
+            if (State.ShowsStills)
+                Count(answer, window);
+            switch (answer.Kind)
+            {
+                case PausedFrameAnswerKind.Hit:
+                    ReadFromWindow(bound, answer.Index);
+                    break;
+                case PausedFrameAnswerKind.None:
+                    Finish();
+                    break;
+                default:
+                    RepositionDeactivate();
+                    break;
+            }
+        }
+
+        // What the kept frames say to a request, whose run would stop where a walk's would.
+        // [[frame-cache-adr/D2]]
+        private PausedFrameAnswer Ask(StillFrameBound bound, PausedFrameWindow? window) =>
+            window?.Ask(bound, ItemStartOrNone, EndOfRunFrom(bound.Time)) ?? default;
+
+        private void Count(PausedFrameAnswer answer, PausedFrameWindow? window)
+        {
+            var counts = State.FrameCounts;
+            State = State with
+            {
+                FrameCounts =
+                    answer.Kind != PausedFrameAnswerKind.Miss ? counts with { Hits = counts.Hits + 1 }
+                    : window is { Count: > 0 } ? counts with { MissesInWindow = counts.MissesInWindow + 1 }
+                    : counts with { MissesWithoutWindow = counts.MissesWithoutWindow + 1 },
+            };
+        }
+
+        // The run starts from where the last one stopped, with nothing positioned for it. So the item stays
+        // stopped, and whatever decodes next repositions first. [[frame-cache-adr/D3]]
+        private void ReadFromWindow(StillFrameBound bound, int index)
+        {
+            State = State with
+            {
+                Still = new ItemStillRun(bound.Time, bound, StillFrameWalk.Toward(bound)) { Stepped = true, Kept = index },
+            };
+            Await(ItemCommandStage.RepositionStartingStill, StartOfRun(ItemGraphPolicy.Rebuild, holdForSettle: false, bound.Time));
+        }
+
+        // [[frame-cache-adr/D5]]
+        private void DropKeptFrames()
+        {
+            if (!State.KeepsFrames)
+                return;
+
+            State = State with { KeepsFrames = false };
+            Emit(new ItemRuntimeAction.DropKeptFrames());
         }
 
         private void OnRewind(ItemRuntimeInput.Rewind input)
@@ -681,7 +777,8 @@ internal static class ItemRuntimeProtocol
             ItemActionOutcome outcome,
             Exception? error,
             ItemRuntimeInput.Opened? opened,
-            ItemRunProgress? progress
+            ItemRunProgress? progress,
+            PausedFrameWindow? window
         )
         {
             if (State.WalkAction != ItemWalkAction.None)
@@ -700,6 +797,8 @@ internal static class ItemRuntimeProtocol
             var ok = outcome == ItemActionOutcome.Ok;
             if (progress is { } read)
                 State = State with { Command = awaiting = awaiting with { Progress = read } };
+            if (awaiting.Stage == ItemCommandStage.RepositionReadingFrame)
+                State = State with { Command = awaiting = awaiting with { Window = window } };
             TakeEffect(awaiting, ok, opened);
             var command = Command;
 
@@ -1183,6 +1282,7 @@ internal static class ItemRuntimeProtocol
                 Still = new ItemStillRun(reposition.Target, bound, StillFrameWalk.Toward(bound))
                 {
                     Stepped = reposition.Step is not null,
+                    Fills = reposition.Fills,
                 },
             };
             AwaitStartRun(ItemCommandStage.RepositionStartingStill, ItemGraphPolicy.Rebuild, holdForSettle: false);
@@ -1419,7 +1519,7 @@ internal static class ItemRuntimeProtocol
 
             Emit(new ItemRuntimeAction.ResetDecoders());
             State = State with { Status = ItemRunStatus.Idle, Floor = still.Target };
-            AwaitWalk(ItemWalkAction.StartingRun, StartOfRun(ItemGraphPolicy.Rebuild, holdForSettle: false));
+            AwaitWalk(ItemWalkAction.StartingRun, StartOfRun(ItemGraphPolicy.Rebuild, holdForSettle: false, still.Target));
         }
 
         private void OnStillFrameAnswered(ItemRuntimeInput.StillFrameAnswered answered)
@@ -1491,7 +1591,8 @@ internal static class ItemRuntimeProtocol
         // been shown has nothing to go on from, and one that has released its audio, as one that was stepped
         // has, would play on in silence. The first play of an item seats and starts clocks that have never
         // run, which a resume does not. A step can also come back into the item over a run that has no end,
-        // and that run would play on past it. [[frame-step-adr/D8]]
+        // and that run would play on past it. One that reads the kept frames has nothing to play.
+        // [[frame-step-adr/D8]] [[frame-cache-adr/D3]]
         private bool PlaysStillRun =>
             State
                 is {
@@ -1499,7 +1600,8 @@ internal static class ItemRuntimeProtocol
                     Played: true,
                     Status: ItemRunStatus.Running,
                     Still: { Shown: true, AudioDropped: false } still,
-                    ShownFrame: { } shown
+                    ShownFrame: { } shown,
+                    ReadsWindow: false
                 }
             && (!still.Stepped || EndOfRunFrom(still.Target) == EndOfRunFrom(shown));
 
@@ -1690,8 +1792,10 @@ internal static class ItemRuntimeProtocol
             if (!State.StopOwed || State.IsBusy)
                 return;
 
+            // After the stop, so no start that was under way can keep a frame past it.
             State = State with { StopOwed = false };
             StopRun();
+            DropKeptFrames();
             if (State.Command is { Stage: ItemCommandStage.WaitingForFirstFrame })
                 Finish();
         }
@@ -1718,21 +1822,25 @@ internal static class ItemRuntimeProtocol
         }
 
         private void AwaitStartRun(ItemCommandStage stage, ItemGraphPolicy graph, bool holdForSettle) =>
-            Await(stage, StartOfRun(graph, holdForSettle));
+            Await(stage, StartOfRun(graph, holdForSettle, State.Floor));
 
-        private ItemRuntimeAction.StartRun StartOfRun(ItemGraphPolicy graph, bool holdForSettle)
+        private ItemRuntimeAction.StartRun StartOfRun(ItemGraphPolicy graph, bool holdForSettle, TimeSpan floor)
         {
             StillRunStart? still = State.Still is { } run
-                ? new(run.Bound, State.ItemStart > TimeSpan.Zero ? State.ItemStart : null, run.Walk.FromSourceStart)
+                ? new(run.Bound, ItemStartOrNone, run.Walk.FromSourceStart) { Fills = run.Fills, Kept = run.Kept }
                 : null;
             State = State with
             {
                 RunEnd = still is null ? ItemRunEnd.Raised : ItemRunEnd.Held,
-                RunStart = State.Floor,
+                RunStart = floor,
                 AudioBlocks = false,
+                ReadsWindow = still?.Kept is not null,
+                KeepsFrames = State.KeepsFrames || still is { Fills: true },
             };
-            return new(State.Run, WorkOf(State), graph, State.Floor, EndOfRunFrom(State.Floor), holdForSettle, still);
+            return new(State.Run, WorkOf(State), graph, floor, EndOfRunFrom(floor), holdForSettle, still);
         }
+
+        private TimeSpan? ItemStartOrNone => State.ItemStart > TimeSpan.Zero ? State.ItemStart : null;
 
         // A run that starts at or past the item's end, after a seek, plays to the end of the source.
         private TimeSpan? EndOfRunFrom(TimeSpan start) => State.ItemEnd is { } end && start < end ? end : null;
@@ -1748,6 +1856,7 @@ internal static class ItemRuntimeProtocol
             // The gates stay as they are. The cancellation ends a wait at a shut one, and opening it
             // would race with that: what waits there could reach the sinks of an item that is paused.
             StopRun();
+            DropKeptFrames();
             if (State.Pending == ItemWork.None)
                 FinishDispose();
         }

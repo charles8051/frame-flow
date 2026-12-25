@@ -1,3 +1,4 @@
+using FrameFlow.Graph;
 using FrameFlow.Media.Diagnostics;
 using FrameFlow.Media.Tests.Doubles;
 using FrameFlow.Tests.Shared;
@@ -40,6 +41,36 @@ public sealed class CpuFrameMetricsTests
         shared.Dispose();
 
         Assert.Equal(bytesBefore, CpuFrameMetrics.OutstandingBytes);
+    }
+
+    [Fact]
+    public void AFrameOnAnotherTimeline_SharesTheStorage_WhichIsCountedOnce_AndReturnedByTheLastOfBoth()
+    {
+        long bytesBefore = CpuFrameMetrics.OutstandingBytes;
+        int framesBefore = CpuFrameMetrics.OutstandingFrames;
+        var pool = new CountingArrayPool<byte>();
+        var frame = Frame(10, 25, pool);
+
+        var timeline = TimelineId.Next();
+        var other = frame.OnTimeline(timeline);
+        Assert.Equal(timeline, other.Timeline);
+        Assert.Equal(TimelineId.None, frame.Timeline);
+        Assert.Equal(
+            (frame.Width, frame.Height, frame.Format, frame.Pts, frame.Duration),
+            (other.Width, other.Height, other.Format, other.Pts, other.Duration)
+        );
+        Assert.Equal(1, pool.Rents);
+        Assert.Equal(framesBefore + 1, CpuFrameMetrics.OutstandingFrames);
+
+        frame.Dispose();
+        Assert.NotNull(other.AsCpu());
+        Assert.Equal((0, bytesBefore + 1000), (pool.Returns, CpuFrameMetrics.OutstandingBytes));
+
+        other.Dispose();
+        other.Dispose(); // one release too many frees nothing more
+        Assert.Null(other.AsCpu());
+        Assert.Equal((1, bytesBefore), (pool.Returns, CpuFrameMetrics.OutstandingBytes));
+        Assert.Equal(framesBefore, CpuFrameMetrics.OutstandingFrames);
     }
 
     [Fact]

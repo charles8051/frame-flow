@@ -262,6 +262,34 @@ public sealed class PlaybackControllerFactoryTests
     }
 
     [Fact]
+    public async Task ThePausedFrameCache_ReachesTheItemFactory_AndIsOnWhenNotSaid()
+    {
+        await using var said = PlaybackController.Create(pausedFrameCacheBytes: 1000);
+        await using var off = PlaybackController.Create(pausedFrameCacheBytes: 0);
+        await using var unsaid = PlaybackController.Create();
+        await using var playlist = PlaybackController.CreatePlaylist(
+            new PlaylistCoordinator(RepeatMode.Off),
+            pausedFrameCacheBytes: 2000
+        );
+        await using var playlistUnsaid = PlaybackController.CreatePlaylist(new PlaylistCoordinator(RepeatMode.Off));
+
+        Assert.Equal(1000, SessionFactory(said).PausedFrameCacheBytes);
+        Assert.Equal(0, SessionFactory(off).PausedFrameCacheBytes);
+        Assert.Equal(PlaybackController.DefaultPausedFrameCacheBytes, SessionFactory(unsaid).PausedFrameCacheBytes);
+        Assert.Equal(2000, SessionFactory(playlist).PausedFrameCacheBytes);
+        Assert.Equal(PlaybackController.DefaultPausedFrameCacheBytes, SessionFactory(playlistUnsaid).PausedFrameCacheBytes);
+    }
+
+    [Fact]
+    public void ANegativePausedFrameCache_IsRefused()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => PlaybackController.Create(pausedFrameCacheBytes: -1));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            PlaybackController.CreatePlaylist(new PlaylistCoordinator(RepeatMode.Off), pausedFrameCacheBytes: -1)
+        );
+    }
+
+    [Fact]
     public async Task Create_ColorMatrix_ReachesTheItemFactory()
     {
         await using var controller = PlaybackController.Create(colorMatrix: ColorMatrix.Bt601);

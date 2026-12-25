@@ -107,7 +107,7 @@ public sealed class StillFrameSourceTests
         await source.CleanUpAsync();
 
         source.Rewind([0, 1, null, 2]);
-        source.Arm(null);
+        source.Arm((StillRun?)null);
         Assert.Equal([0, 1, 0, 2], await source.ReadToEndAsync());
     }
 
@@ -142,7 +142,7 @@ public sealed class StillFrameSourceTests
     /// <summary>A source of frames at given seconds, null for one with no time, with the selection over it.</summary>
     private sealed class Source
     {
-        private readonly StillFrameSource _selection = new();
+        private readonly StillFrameSource _selection = new(new PausedFrameCache(maxBytes: 0));
         private readonly SourceNode<IVideoFrame> _node;
         private double?[] _times;
 
@@ -181,7 +181,7 @@ public sealed class StillFrameSourceTests
                 )
             );
 
-        public void Arm(StillRun? run) => _selection.Arm(run);
+        public void Arm(StillRun? run) => _selection.Arm(run, TimelineId.None, end: null);
 
         public void Rewind(double?[] times)
         {

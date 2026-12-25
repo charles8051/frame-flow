@@ -98,6 +98,7 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
     private readonly IReadOnlyList<string> _excludedCodecs;
     private int _decoderThreads;
     private ColorMatrix _colorMatrix;
+    private long _pausedFrameCacheBytes;
 
     // The master pacing clock (IClockSource consumed by the pacer). Selected per item at the open,
     // once the stream probe reveals whether THIS item actually has a decodable audio stream the
@@ -128,6 +129,7 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
     private bool _detached;
     private int _runNumber;
     private int _stepRefusal = (int)ItemRefusal.CannotStep;
+    private PausedFrameCounts _frameCounts = PausedFrameCounts.Zero;
     private int _nextCommand;
 
     // The current run's number and the timeline it presents under (ADR-0084, decision 7).
@@ -232,6 +234,15 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
     internal ColorMatrix ColorMatrix
     {
         init => _colorMatrix = value;
+    }
+
+    /// <summary>
+    /// The most pixel data the item keeps in decoded frames while it is paused, in bytes. Zero keeps none.
+    /// </summary>
+    // [[frame-cache-adr/D7]]
+    internal long PausedFrameCacheBytes
+    {
+        init => _pausedFrameCacheBytes = value;
     }
 
     public SubstrateSession(
@@ -446,6 +457,22 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
             // Null without a pacer: there is no master clock to measure against, so
             // "no lag" would be a claim this session cannot make.
             VideoPresentationLag = media?.VideoPresentationLag,
+            PausedFrameCache = PausedFramesNow(media),
+        };
+    }
+
+    private PausedFrameCacheSnapshot PausedFramesNow(IItemMedia? media)
+    {
+        var window = media?.KeptFrames ?? PausedFrameWindow.Empty;
+        var counts = Volatile.Read(ref _frameCounts);
+        return new PausedFrameCacheSnapshot
+        {
+            Frames = window.Count,
+            Bytes = window.Bytes,
+            Covered = window.Newest - window.Oldest,
+            Hits = counts.Hits,
+            MissesInWindow = counts.MissesInWindow,
+            MissesWithoutWindow = counts.MissesWithoutWindow,
         };
     }
 
@@ -661,7 +688,7 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
                 input is Input.Performed performed
                 && state.Command is { Stage: ItemCommandStage.PausingAudio or ItemCommandStage.RepositionReadingFrame }
             )
-                input = performed with { Progress = ProgressOf(state) };
+                input = performed with { Progress = ProgressOf(state), Window = _media?.KeptFrames };
         }
 
         var (next, step) = ItemRuntimeProtocol.Step(state, input);
@@ -669,6 +696,7 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
         TimelineOf(next.Run);
         Volatile.Write(ref _runNumber, next.Run);
         Volatile.Write(ref _stepRefusal, (int)next.StepRefusal);
+        Volatile.Write(ref _frameCounts, next.FrameCounts);
         if (arrival is Called { Call: var stepped })
         {
             stepped.Stepped = true;
@@ -739,7 +767,10 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
             ItemCommandKind.Play => new Input.Play(call.Id, ClockPosition(state), ClockPaused(state)),
             ItemCommandKind.Pause => new Input.Pause(call.Id, ProgressOf(state)),
             ItemCommandKind.Seek => new Input.Seek(call.Id, call.Position, ClockPaused(state), call.Request is not null),
-            ItemCommandKind.Step => new Input.Step(call.Id, call.Direction, ClockPosition(state), ClockPaused(state)),
+            ItemCommandKind.Step => new Input.Step(call.Id, call.Direction, ClockPosition(state), ClockPaused(state))
+            {
+                Window = _media?.KeptFrames,
+            },
             ItemCommandKind.Rewind => new Input.Rewind(
                 call.Id,
                 call.Position,
@@ -850,6 +881,9 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
                 break;
             case RuntimeAction.FlushPacer:
                 _media?.FlushPacer();
+                break;
+            case RuntimeAction.DropKeptFrames:
+                _media?.DropKeptFrames();
                 break;
             case RuntimeAction.ReleaseSettle:
                 if (_media is { } held)
@@ -1237,6 +1271,7 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
             ExcludedCodecs = _excludedCodecs,
             DecoderThreads = _decoderThreads,
             ColorMatrix = _colorMatrix,
+            PausedFrameCacheBytes = _pausedFrameCacheBytes,
             DeviceCache = DeviceCache,
             VideoConfigurator = _videoConfigurator,
             AudioConfigurator = _audioConfigurator,

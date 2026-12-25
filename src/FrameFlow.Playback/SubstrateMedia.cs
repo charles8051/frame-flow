@@ -43,6 +43,9 @@ internal sealed class SubstrateMediaOpener : IItemMediaOpener
     // The matrix every frame converts with (#841).
     public ColorMatrix ColorMatrix { get; init; }
 
+    /// <inheritdoc cref="SubstrateSession.PausedFrameCacheBytes"/>
+    public long PausedFrameCacheBytes { get; init; }
+
     /// <inheritdoc cref="SubstrateSession.DeviceCache"/>
     public HardwareDeviceCache? DeviceCache { get; init; }
 
@@ -160,8 +163,15 @@ internal sealed class SubstrateMedia : IItemMedia
     // and then the source's own.
     private bool _videoPassed;
 
+    // The decoded frames kept for the steps that follow. [[frame-cache-adr/D1]]
+    private readonly PausedFrameCache _keptFrames;
+
     // Selects the frame of a still run at the video source. Armed before a run starts.
-    private readonly StillFrameSource _stillFrames = new();
+    private readonly StillFrameSource _stillFrames;
+
+    // Whether the current run reads the kept frames. Nothing of its graph touches a decoder or the audio
+    // sink. Written before a run starts.
+    private bool _readsKeptFrames;
 
     private SubstrateMedia(
         SubstrateMediaOpener settings,
@@ -177,6 +187,8 @@ internal sealed class SubstrateMedia : IItemMedia
         _videoDecoder = videoDecoder;
         _audioDecoder = audioDecoder;
         _pipeline = pipeline;
+        _keptFrames = new PausedFrameCache(settings.PausedFrameCacheBytes);
+        _stillFrames = new StillFrameSource(_keptFrames);
         _duration = demux.MediaInfo?.Duration ?? TimeSpan.Zero;
         _gates = new MediaGates(suspended =>
         {
@@ -224,6 +236,12 @@ internal sealed class SubstrateMedia : IItemMedia
 
     /// <inheritdoc/>
     public TimeSpan? LastShownFrame => _pacer?.LastShownFrame;
+
+    /// <inheritdoc/>
+    public PausedFrameWindow KeptFrames => _keptFrames.Window;
+
+    /// <inheritdoc/>
+    public void DropKeptFrames() => _keptFrames.Drop();
 
     /// <inheritdoc/>
     public Task? FirstFrameDecoded => _videoDecoder?.FirstFrameDecoded;
@@ -521,6 +539,16 @@ internal sealed class SubstrateMedia : IItemMedia
         if (graph == ItemGraphPolicy.Rebuild || _graph is null)
             _graph = BuildGraph();
 
+        // The decoders, the pump and the audio sink have no part in a run that reads the kept frames.
+        // [[frame-cache-adr/D3]]
+        _readsKeptFrames = still is { Start.Kept: not null };
+        if (_readsKeptFrames)
+        {
+            _stillFrames.Arm(still, timeline, end);
+            _pacer?.BeginRun(TimeSpan.Zero, holdForSettle, still: true);
+            return;
+        }
+
         InstallTimeline(timeline);
         if (_graph is null)
             return;
@@ -543,7 +571,7 @@ internal sealed class SubstrateMedia : IItemMedia
         _videoFloor.Arm(videoFloor);
         _audioFloor.Arm(floor);
         _videoPassed = false;
-        _stillFrames.Arm(still);
+        _stillFrames.Arm(still, timeline, end);
 
         // What the video floor refuses need not be decoded in full: up to the first frame at or
         // past the floor, the decoder skips the non-reference frames (#784).
@@ -667,7 +695,7 @@ internal sealed class SubstrateMedia : IItemMedia
         // is no pacer above to wait out, so an audio-only item ended about a second early and lost
         // that second. Every item with audio waits, so ended means heard; with video the pacer
         // has already held this to the audio clock, and the wait is the audio's tail.
-        if (HasAudio)
+        if (HasAudio && !_readsKeptFrames)
             await _settings.AudioSink!.DrainAsync(cancellationToken).ConfigureAwait(false);
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -959,9 +987,11 @@ internal sealed class SubstrateMedia : IItemMedia
             // gate still runs upstream of the configurator, so a pause halts the taps a
             // configurator wires as well as the sink.
             var chain = graph.Pipeline(
-                    BeforeRunEnd(
-                        FromRunFloor(_audioDecoder!.AsSourceNode("audio-source"), AdmitAudio),
-                        static buffer => buffer.PresentationTime
+                    SilentOverKeptFrames(
+                        BeforeRunEnd(
+                            FromRunFloor(_audioDecoder!.AsSourceNode("audio-source"), AdmitAudio),
+                            static buffer => buffer.PresentationTime
+                        )
                     )
                 )
                 .Then(_gates.Audio.AsOperator("audio-gate"));
@@ -996,6 +1026,17 @@ internal sealed class SubstrateMedia : IItemMedia
                 }
                 return null;
             },
+            source.OnError,
+            source.Cleanup,
+            source.OnBudget,
+            source.Emits
+        );
+
+    // The audio source, which ends at once in a run that reads the kept frames. [[frame-cache-adr/D3]]
+    private SourceNode<PcmAudioBuffer> SilentOverKeptFrames(SourceNode<PcmAudioBuffer> source) =>
+        new(
+            source.Id,
+            ct => _readsKeptFrames ? ValueTask.FromResult<PcmAudioBuffer?>(null) : source.Body(ct),
             source.OnError,
             source.Cleanup,
             source.OnBudget,

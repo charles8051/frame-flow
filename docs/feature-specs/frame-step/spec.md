@@ -15,7 +15,7 @@ steps by one frame. See [Phases](#phases). Living document, rewritten as the fea
 
 **Issue:** #544.
 
-**Related:** #56 ([decoded-frame cache](../frame-cache/spec.md), proposed), #528 (frames from before a seek reach the sink), #680 (a
+**Related:** #56 ([decoded-frame cache](../frame-cache/spec.md)), #528 (frames from before a seek reach the sink), #680 (a
 PRESENT GAP warning after a pause), #761 (no event names a seek's timeline), and the draft
 [video pacer as a pure core](../../adr/video-pacer-as-a-pure-core.md).
 
@@ -220,7 +220,7 @@ Each phase is usable alone.
 ## Out of scope
 
 - **A decoded-frame cache.** Each backward step decodes from a keyframe. [The cache](../frame-cache/spec.md)
-  (#56, proposed) makes repeated steps cheaper.
+  (#56) makes repeated steps cheaper.
 - **Step keys in `FrameFlowPlayerChrome`.** The members here are enough to add them.
 - **Steps of more than one frame.**
 - **A poster frame on load, and the frame of a clip reached by a paused jump or skip.** Both still show

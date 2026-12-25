@@ -65,6 +65,9 @@ public sealed record PipelineDiagnosticsSnapshot(
     /// </remarks>
     public TimeSpan? VideoPresentationLag { get; init; }
 
+    /// <summary>The decoded frames the current item keeps while it is paused, and how often a step found its frame there.</summary>
+    public PausedFrameCacheSnapshot PausedFrameCache { get; init; } = PausedFrameCacheSnapshot.Empty;
+
     /// <summary>
     /// Empty pipeline snapshot used as the rollup seed when the
     /// controller has no live session.
