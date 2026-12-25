@@ -1060,7 +1060,7 @@ public sealed partial class VideoDecoder : IVideoDecoder, IDecodeCodec<IVideoFra
             // playback after roughly one queue's worth of frames. On
             // cancellation the caller (DecodingPipeline) retains the packet for
             // re-feed, so ownership stays consistent with the fast path.
-            return _packetQueue.Writer.WriteAsync((packetPtr, isFlush: false), cancellationToken);
+            return _packetQueue.Writer.WriteOwnedAsync((packetPtr, isFlush: false), cancellationToken);
         }
 
         // Drop-newest: an audio stream shares this pump, so the video send must
@@ -1182,7 +1182,7 @@ public sealed partial class VideoDecoder : IVideoDecoder, IDecodeCodec<IVideoFra
     public ValueTask FlushAsync(CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
-        return _packetQueue.Writer.WriteAsync((nint.Zero, isFlush: true), cancellationToken);
+        return _packetQueue.Writer.WriteOwnedAsync((nint.Zero, isFlush: true), cancellationToken);
     }
 
     /// <summary>Marks the packet queue as complete.</summary>

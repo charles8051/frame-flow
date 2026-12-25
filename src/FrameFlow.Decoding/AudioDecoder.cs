@@ -447,7 +447,7 @@ public sealed partial class AudioDecoder : IAudioDecoder, IDecodeCodec<PcmAudioB
     public ValueTask SendPacketAsync(nint packetPtr, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        var send = _packetQueue.Writer.WriteAsync((packetPtr, isFlush: false), cancellationToken);
+        var send = _packetQueue.Writer.WriteOwnedAsync((packetPtr, isFlush: false), cancellationToken);
         return send.IsCompleted || SendWaiting is not { } tell ? send : WaitForRoomAsync(send, tell);
     }
 
@@ -479,7 +479,7 @@ public sealed partial class AudioDecoder : IAudioDecoder, IDecodeCodec<PcmAudioB
     public ValueTask FlushAsync(CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        return _packetQueue.Writer.WriteAsync((nint.Zero, isFlush: true), cancellationToken);
+        return _packetQueue.Writer.WriteOwnedAsync((nint.Zero, isFlush: true), cancellationToken);
     }
 
     /// <summary>
