@@ -56,6 +56,26 @@ public sealed class SubstrateSessionPositionTests
     }
 
     [Fact]
+    public async Task SoundThatMovesWhileTheSinkResumes_HasBeenHeard()
+    {
+        var time = new FakeTimeProvider();
+        await using var rig = await ItemRuntimeRig.Create(AudioSeats, clockTime: time).PlayingAsync();
+        await rig.Session.PauseAsync().AsTask().WaitAsync(Bound);
+        var resuming = rig.Audio.HoldResume();
+        var play = rig.Session.PlayAsync().AsTask();
+        await resuming.WaitAsync(Bound);
+
+        // All there is left of it: the audio clock does not move again.
+        Sink(rig).Hear(Heard);
+        rig.Audio.ReleaseResume();
+        await play.WaitAsync(Bound);
+
+        Assert.Equal(Heard, rig.Position.Position);
+        time.Advance(Walk);
+        Assert.Equal(Heard + Walk, rig.Position.Position);
+    }
+
+    [Fact]
     public async Task APauseBeforeTheFirstSound_LeavesThePositionAtTheSeeksTarget()
     {
         var time = new FakeTimeProvider();

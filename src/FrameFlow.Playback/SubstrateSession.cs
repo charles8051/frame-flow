@@ -107,6 +107,9 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
     // counter would stall). _ownedClock is the wallclock the runtime was constructed with, until the
     // open replaces it with the audio sink's clock or the teardown frees it.
     private IClockSource _clockSource;
+
+    // What the master clock read before the audio sink was resumed, until the clocks are.
+    private TimeSpan? _soundBeforeResume;
     [System.Diagnostics.CodeAnalysis.SuppressMessage(
         "Reliability", "CA2213", Justification = "Freed by the open that replaces it, or by the teardown's Free(Clock).")]
     private WallClockSource? _ownedClock;
@@ -947,7 +950,9 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
                 _clock.Resume();
                 TellSinkOfClock();
                 _ownedClock?.Resume();
-                HoldPositionForSound(restedAt);
+                // The sound resumes before the clocks do, and may have moved by now.
+                HoldPositionForSound(restedAt, _soundBeforeResume);
+                _soundBeforeResume = null;
                 break;
             case RuntimeAction.AttachClocks attach:
                 _clock.Seek(attach.Origin);
@@ -1014,13 +1019,15 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
     // off, and nothing else corrects a position that ran meanwhile: the settle seats a wallclock only.
     // A sink whose origin cannot be seated may read anything until its first sound, so the position
     // does not wait on one. [[position-waits-for-the-audio-clock/D1]]
-    private void HoldPositionForSound(TimeSpan at)
+    private void HoldPositionForSound(TimeSpan at, TimeSpan? soundBefore = null)
     {
         if (_ownedClock is not null || _clock is not HoldingPlaybackClock clock || _clockSource is not ISeekableClock)
             return;
 
         var (sound, media) = (_clockSource, _media);
-        clock.HoldAt(at, () => new PlayedSoFar(sound.Latest, media?.LastShownFrame));
+        clock.HoldAt(at, Played() with { Sound = soundBefore ?? sound.Latest }, Played);
+
+        PlayedSoFar Played() => new(sound.Latest, media?.LastShownFrame);
     }
 
     // Whether the position clock runs, for a sink that judges how late frames come (#680). Told after
@@ -1166,6 +1173,7 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
                     outcome = Ok;
                     break;
                 case RuntimeAction.ResumeAudio:
+                    _soundBeforeResume = _clockSource.Latest;
                     await _audioSink!.ResumeAsync(token).ConfigureAwait(false);
                     outcome = Ok;
                     break;

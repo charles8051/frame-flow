@@ -4,6 +4,7 @@ using FrameFlow.Integration.Tests.Harness;
 using FrameFlow.Media;
 using FrameFlow.Playback;
 using FrameFlow.Player;
+using Microsoft.Extensions.Time.Testing;
 
 namespace FrameFlow.Integration.Tests;
 
@@ -34,7 +35,7 @@ public sealed class PositionAfterSeekTests : IClassFixture<FfmpegBootstrapFixtur
     [InlineData(AudioTail)]
     public async Task APlayAfterASeek_PutsThePositionWhereTheSoundIs(string file)
     {
-        var time = new DrivenTime();
+        var time = new FakeTimeProvider();
         var sound = new SilentUntilHeardAudioSink();
         await using var player = await FrameFlowPlayer
             .Create()
@@ -61,17 +62,6 @@ public sealed class PositionAfterSeekTests : IClassFixture<FfmpegBootstrapFixtur
         await player.PlayAsync().WaitAsync(Bound);
         sound.Hear(Heard);
         Assert.Equal(sound.Latest, player.Position);
-    }
-
-    /// <summary>Time that stands still until the test moves it on.</summary>
-    private sealed class DrivenTime : TimeProvider
-    {
-        private long _ticks;
-
-        public void Advance(TimeSpan by) => Interlocked.Add(ref _ticks, by.Ticks);
-
-        public override DateTimeOffset GetUtcNow() =>
-            DateTimeOffset.UnixEpoch + TimeSpan.FromTicks(Interlocked.Read(ref _ticks));
     }
 
     /// <summary>Takes one block and plays none of it: its clock stands where it was seated until the test moves it.</summary>

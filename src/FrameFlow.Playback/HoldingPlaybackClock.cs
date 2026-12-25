@@ -34,14 +34,20 @@ internal sealed class HoldingPlaybackClock(IPlaybackClock inner) : IPlaybackCloc
             var reached = held.Hold.Reached(held.Played());
             lock (_gate)
             {
-                if (!ReferenceEquals(_held, held))
-                    return _held?.Hold.At ?? inner.Position;
-                if (reached is not { } position)
-                    return held.Hold.At;
-                _held = null;
-                inner.Seek(position);
-                return position;
+                if (ReferenceEquals(_held, held))
+                {
+                    if (reached is not { } position)
+                        return held.Hold.At;
+                    // Seated under the lock: a start, a seek or a stop lets the hold go first, so it waits
+                    // here and moves the clock after this, never before.
+                    _held = null;
+                    inner.Seek(position);
+                    return position;
+                }
+                if (_held is { } newer)
+                    return newer.Hold.At;
             }
+            return inner.Position;
         }
     }
 
@@ -53,9 +59,12 @@ internal sealed class HoldingPlaybackClock(IPlaybackClock inner) : IPlaybackCloc
     /// Holds the position at <paramref name="at"/> until <paramref name="played"/> shows that the item has
     /// begun to play, or the clock is next moved. Called with the clock running.
     /// </summary>
-    public void HoldAt(TimeSpan at, Func<PlayedSoFar> played)
+    /// <param name="at">The position to hold.</param>
+    /// <param name="before">What had been played before the item was set playing.</param>
+    /// <param name="played">Reads what has been played.</param>
+    public void HoldAt(TimeSpan at, PlayedSoFar before, Func<PlayedSoFar> played)
     {
-        var held = new Held(new PositionHold(at, played()), played);
+        var held = new Held(new PositionHold(at, before), played);
         lock (_gate)
             _held = held;
     }

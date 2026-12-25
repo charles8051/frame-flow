@@ -129,7 +129,7 @@ public sealed class PositionHoldTests
         var clock = new HoldingPlaybackClock(new PlaybackClock(time));
         var played = new Played { Sound = At3 };
         clock.Start(At3);
-        clock.HoldAt(At3, () => new PlayedSoFar(played.Sound, played.Shown));
+        clock.HoldAt(At3, new PlayedSoFar(At3, null), () => new PlayedSoFar(played.Sound, played.Shown));
         return (time, clock, played);
     }
 
