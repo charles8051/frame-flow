@@ -439,6 +439,7 @@ public sealed partial class OpenAlAudioSink
             bool flushNeeded;
             lock (_stateLock)
             {
+                TryRetryPendingRecoveryUnderLock();
                 var samples = pcm.Samples.Span;
                 var accepted = OpenAlAudioProtocol.AcceptPresent(
                     _state,
@@ -627,6 +628,7 @@ public sealed partial class OpenAlAudioSink
 
             if (firstPass)
                 ObserveEndpointLivenessUnderLock();
+            if (!_state.CanTouchDevice || _al is null) return FlushStep.Abort;
 
             int freeCount = _freeBuffers.Count;
             var decision = OpenAlAudioProtocol.PlanUpload(

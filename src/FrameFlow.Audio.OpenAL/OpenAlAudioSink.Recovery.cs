@@ -10,6 +10,7 @@ namespace FrameFlow.Audio.OpenAL;
 public sealed partial class OpenAlAudioSink
 {
     private bool _autoRecoverDevice = true;
+    private bool _awaitingDeviceRecovery;
     private DeviceRecoveryState _recoveryState = DeviceRecoveryState.Initial;
     private bool _recoveryEpochSet;
     private long _recoveryEpochTimestamp;
@@ -36,6 +37,51 @@ public sealed partial class OpenAlAudioSink
         }
 
         return _timeProvider.GetElapsedTime(_recoveryEpochTimestamp, ts);
+    }
+
+    /// <summary>
+    /// Retries acquiring a fresh OpenAL device lease after a previous rebuild attempt returned
+    /// <see langword="null"/>, honoring <see cref="OpenAlDeviceRecoveryPolicy.DefaultRetryCooldown"/>.
+    /// Must hold <see cref="_stateLock"/>.
+    /// </summary>
+    private void TryRetryPendingRecoveryUnderLock()
+    {
+        if (!_awaitingDeviceRecovery || _state.IsDisposed || !Volatile.Read(ref _autoRecoverDevice))
+            return;
+
+        if (_state.HasDevice)
+        {
+            _awaitingDeviceRecovery = false;
+            return;
+        }
+
+        var now = ReadRecoveryNowUnderLock();
+        var decision = OpenAlDeviceRecoveryPolicy.Evaluate(
+            _recoveryState,
+            autoRecoverEnabled: true,
+            isConnected: false,
+            activeDeviceName: null,
+            defaultDeviceName: null,
+            now,
+            OpenAlDeviceRecoveryPolicy.DefaultProbeInterval,
+            OpenAlDeviceRecoveryPolicy.DefaultRetryCooldown
+        );
+        _recoveryState = decision.Next;
+        if (decision.Action != DeviceRecoveryAction.ReopenDefaultDevice)
+            return;
+
+        if (!RebuildDeviceLeaseUnderLock())
+            return;
+
+        _awaitingDeviceRecovery = false;
+        var preservedPosition = _state.Clock.BaseSourceTime;
+        Volatile.Write(
+            ref _state,
+            OpenAlAudioProtocol.CompleteDeviceReopened(_state, preservedPosition, wasPlaying: false)
+        );
+        _recoveryState = OpenAlDeviceRecoveryPolicy.OnRecovered(_recoveryState, now);
+        _bufferReturned.Set();
+        LogDeviceRecovered(_logger, _contextLease!.DeviceName, "context-rebuild", preservedPosition.TotalSeconds);
     }
 
     /// <summary>
@@ -76,27 +122,45 @@ public sealed partial class OpenAlAudioSink
         _recoveryState = decision.Next;
 
         if (decision.Action == DeviceRecoveryAction.ReopenDefaultDevice)
-            RecoverDeviceUnderLock(defaultName, now);
+            RecoverDeviceUnderLock(isConnected, defaultName, now);
     }
 
-    private void RecoverDeviceUnderLock(string? targetDeviceName, TimeSpan now)
+    private void RecoverDeviceUnderLock(bool wasConnected, string? targetDeviceName, TimeSpan now)
     {
         var wasPlaying = _state.Queue.SourceStarted;
         var preservedPosition = CapturePreservedPositionUnderLock();
 
         var reopened = _contextLease!.TryReopenDevice(targetDeviceName);
-        if (reopened)
+        if (reopened && wasConnected)
         {
-            // Recreate source and buffer pool cleanly (handles AL_INITIAL sources where
-            // alSourceStop is a no-op and alSourceUnqueueBuffers fails per OpenAL 1.1).
-            RecreateSourceAndBuffersUnderLock();
-        }
-        else
-        {
-            if (!RebuildDeviceLeaseUnderLock())
-                return;
+            // Live default-device switch: ALC_SOFT_reopen_device keeps the source, queued buffers,
+            // sample offset, and any active drain intact; only reapply gain and clear any latch.
+            ApplyEffectiveGain();
+            _awaitingDeviceRecovery = false;
+            Volatile.Write(ref _state, OpenAlAudioProtocol.CompleteInPlaceDeviceSwitch(_state));
+            _recoveryState = OpenAlDeviceRecoveryPolicy.OnRecovered(_recoveryState, now);
+            LogDeviceRecovered(
+                _logger,
+                _contextLease.DeviceName,
+                "ALC_SOFT_reopen_device (in-place)",
+                preservedPosition.TotalSeconds
+            );
+            return;
         }
 
+        if (reopened)
+        {
+            // Disconnected device reopened: recreate source and buffer pool cleanly (handles
+            // AL_INITIAL sources where alSourceStop is a no-op and alSourceUnqueueBuffers fails
+            // per OpenAL 1.1).
+            RecreateSourceAndBuffersUnderLock();
+        }
+        else if (!RebuildDeviceLeaseUnderLock())
+        {
+            return;
+        }
+
+        _awaitingDeviceRecovery = false;
         Volatile.Write(
             ref _state,
             OpenAlAudioProtocol.CompleteDeviceReopened(_state, preservedPosition, wasPlaying)
@@ -151,7 +215,11 @@ public sealed partial class OpenAlAudioSink
         _contextLease = _leaseFactory(OnDeviceRevoked);
         if (_contextLease is null)
         {
-            Volatile.Write(ref _state, OpenAlAudioProtocol.FailColdActivate(_state));
+            _awaitingDeviceRecovery = true;
+            Volatile.Write(
+                ref _state,
+                OpenAlAudioProtocol.FailColdActivate(_state) with { EndpointDisconnected = true }
+            );
             LogDeviceOpenFailed(_logger);
             return false;
         }

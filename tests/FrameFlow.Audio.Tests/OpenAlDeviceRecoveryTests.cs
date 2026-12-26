@@ -171,6 +171,79 @@ public sealed class OpenAlDeviceRecoveryTests
         var reopenedPaused = OpenAlAudioProtocol.CompleteDeviceReopened(paused, preserved, wasPlaying: false);
         Assert.Equal(OpenAlSinkPhase.Paused, reopenedPaused.Phase);
         Assert.Equal(preserved, reopenedPaused.PausedPosition);
+
+        // Staged samples are preserved and active drain is cleared when queue buffers are dropped.
+        var (draining, canDrain) = OpenAlAudioProtocol.BeginDrain(accepted, TimeSpan.FromSeconds(2), TimeSpan.Zero);
+        Assert.True(canDrain);
+        Assert.NotNull(draining.ActiveDrain);
+        var reopenedAfterDrain = OpenAlAudioProtocol.CompleteDeviceReopened(draining, preserved, wasPlaying: true);
+        Assert.Equal(4096, reopenedAfterDrain.Queue.StagingCount);
+        Assert.Null(reopenedAfterDrain.ActiveDrain);
+
+        // Live in-place switch clears disconnect without disturbing staging or active drain.
+        var liveSwitched = OpenAlAudioProtocol.CompleteInPlaceDeviceSwitch(
+            OpenAlAudioProtocol.ObserveEndpointLiveness(draining, isConnected: false).Next
+        );
+        Assert.False(liveSwitched.EndpointDisconnected);
+        Assert.Equal(4096, liveSwitched.Queue.StagingCount);
+        Assert.NotNull(liveSwitched.ActiveDrain);
+    }
+
+    [Fact]
+    public async Task Sink_RetriesPendingLeaseRebuildAfterTransientFailure()
+    {
+        var time = new ManualTimeProvider();
+        var device = new FakeOpenAlDevice();
+        var callCount = 0;
+        RecoverableLease? currentLease = null;
+
+        await using var sink = new OpenAlAudioSink(
+            logger: null,
+            timeProvider: time,
+            leaseFactory: _ =>
+            {
+                callCount++;
+                // Fail the first rebuild attempt (call 2), then succeed on call 3.
+                if (callCount == 2)
+                    return null;
+
+                currentLease = new RecoverableLease(device, $"OpenAL Soft on Device {callCount}")
+                {
+                    AllowInPlaceReopen = false,
+                };
+                return currentLease;
+            }
+        );
+        await sink.ActivateAsync();
+        Assert.Equal(1, callCount);
+
+        static PcmAudioBuffer MakeBlock(TimeSpan pts) =>
+            PcmAudioBuffer.Create(4800, 48_000, 2, pts, 4800, static (span, n) =>
+            {
+                span[..n].Clear();
+                return n;
+            });
+
+        await sink.PresentAsync(MakeBlock(TimeSpan.FromSeconds(1)));
+
+        // Disconnect triggers rebuild #1 (call 2), which returns null -> remains disconnected.
+        currentLease!.IsConnected = false;
+        currentLease.DefaultDeviceName = "OpenAL Soft on Device 3";
+        await sink.PresentAsync(MakeBlock(TimeSpan.FromSeconds(1.05)));
+        Assert.Equal(2, callCount);
+        Assert.True(sink.DeviceDisconnected);
+
+        // Inside retry cooldown: does not hammer leaseFactory.
+        time.Advance(TimeSpan.FromSeconds(1));
+        await sink.PresentAsync(MakeBlock(TimeSpan.FromSeconds(1.1)));
+        Assert.Equal(2, callCount);
+        Assert.True(sink.DeviceDisconnected);
+
+        // Past retry cooldown: retries and recovers automatically on PresentAsync.
+        time.Advance(TimeSpan.FromSeconds(2));
+        await sink.PresentAsync(MakeBlock(TimeSpan.FromSeconds(1.15)));
+        Assert.Equal(3, callCount);
+        Assert.False(sink.DeviceDisconnected);
     }
 
     [Fact]

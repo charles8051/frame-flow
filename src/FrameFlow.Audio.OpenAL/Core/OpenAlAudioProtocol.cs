@@ -303,10 +303,24 @@ internal static class OpenAlAudioProtocol
     }
 
     /// <summary>
-    /// Completes an automatic device reopen or rebuild (#942): clears
-    /// <see cref="OpenAlSinkState.EndpointDisconnected"/>, rebases the audio clock to
-    /// <paramref name="preservedPosition"/> at sample offset zero, invalidates interpolation
-    /// anchors, and preserves <see cref="OpenAlSinkPhase.Paused"/> vs re-priming state.
+    /// Completes a live in-place <c>ALC_SOFT_reopen_device</c> switch on a connected device (#942):
+    /// clears <see cref="OpenAlSinkState.EndpointDisconnected"/> while keeping the OpenAL source,
+    /// queued buffers, sample offset, and any active drain intact.
+    /// </summary>
+    public static OpenAlSinkState CompleteInPlaceDeviceSwitch(OpenAlSinkState state)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        return state.IsDisposed ? state : state with { EndpointDisconnected = false };
+    }
+
+    /// <summary>
+    /// Completes an automatic device reopen or rebuild after disconnect or lease replacement (#942):
+    /// clears <see cref="OpenAlSinkState.EndpointDisconnected"/>, preserves staged samples by
+    /// stopping/re-priming the queue latch without clearing <see cref="BufferQueueState.StagingCount"/>,
+    /// rebases the audio clock to <paramref name="preservedPosition"/> at sample offset zero,
+    /// invalidates interpolation anchors, clears any active drain (because previously queued tail
+    /// buffers on the dead device were lost), and preserves <see cref="OpenAlSinkPhase.Paused"/>
+    /// vs re-priming state.
     /// </summary>
     public static OpenAlSinkState CompleteDeviceReopened(
         OpenAlSinkState state,
@@ -325,9 +339,9 @@ internal static class OpenAlAudioProtocol
 
         var nextPhase = state.IsPaused
             ? OpenAlSinkPhase.Paused
-            : state.ActiveDrain is not null
-                ? OpenAlSinkPhase.Draining
-                : wasPlaying
+            : wasPlaying
+                ? OpenAlSinkPhase.Priming
+                : state.ActiveDrain is not null
                     ? OpenAlSinkPhase.Priming
                     : state.Phase;
 
@@ -339,8 +353,9 @@ internal static class OpenAlAudioProtocol
             Clock = clock,
             ClockAnchor = AudioClockAnchor.None,
             RateAnchor = AudioClockRateAnchor.None,
-            Queue = state.Queue.ResetForActivation(),
+            Queue = state.Queue.MarkSourceStopped(),
             PausedPosition = state.IsPaused ? preservedPosition : null,
+            ActiveDrain = null,
         };
     }
 
