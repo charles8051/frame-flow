@@ -2019,6 +2019,11 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
 
                         // DispatchLoopAsync is the sole writer of _coordination until TearDownAsync
                         // finishes awaiting loopStopped; only then does DisposeCoordination() run.
+                        // The _dispose.HasBegun checks below short-circuit reentrant or already-started
+                        // disposal; a concurrent DisposeAsync() racing past a check is accepted because
+                        // TearDownAsync awaits loopStopped, cancels and awaits _seekRunners, and then
+                        // calls DisposeCoordination() to return SeekingState to NotSeeking before
+                        // disposing the session (same contract as the loop-entry check above).
                         if (seekDecision.FirstTransition is { } firstSeekTransition)
                         {
                             // Expose the intermediate SeekPending state to observers before advancing to SeekInProgress.
