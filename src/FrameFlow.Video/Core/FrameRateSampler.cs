@@ -42,16 +42,10 @@ internal readonly record struct FrameRateSampler(
             LastTimeline != timeline
             || NextAllowedPts is not { } nextAllowed
             || pts < nextAllowed - MinInterval
+            || pts >= nextAllowed
         )
         {
             return (new FrameRateSampler(MinInterval, timeline, pts + MinInterval), true);
-        }
-
-        if (pts >= nextAllowed)
-        {
-            var stepped = nextAllowed + MinInterval;
-            var next = pts >= stepped ? pts + MinInterval : stepped;
-            return (new FrameRateSampler(MinInterval, timeline, next), true);
         }
 
         return (this, false);

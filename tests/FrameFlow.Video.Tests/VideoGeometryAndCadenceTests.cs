@@ -1,7 +1,7 @@
 // Copyright 2026 Charles Lee
 // SPDX-License-Identifier: AGPL-3.0-only
 
-using System.Buffers.Binary;
+using System.Runtime.InteropServices;
 using CsCheck;
 using FrameFlow.Graph;
 using FrameFlow.Media;
@@ -56,7 +56,7 @@ public sealed class VideoGeometryAndCadenceTests
     private static uint PixelAt(IVideoFrame frame, int x, int y)
     {
         var cpu = frame.ToCpu();
-        return BinaryPrimitives.ReadUInt32LittleEndian(
+        return MemoryMarshal.Read<uint>(
             cpu.PlaneY.Span.Slice((y * cpu.StrideY) + (x * 4), 4)
         );
     }
@@ -201,9 +201,8 @@ public sealed class VideoGeometryAndCadenceTests
                 var spanSeconds = (step.TotalMilliseconds * Math.Max(0, count - 1)) / 1000.0;
                 var upperBound = (int)Math.Ceiling(spanSeconds * maxFps) + 1;
                 Assert.InRange(emitted.Count, 1, upperBound);
-                // Drift-free accumulator: emission i never arrives ahead of i * MinInterval from emission 0.
                 for (var i = 1; i < emitted.Count; i++)
-                    Assert.True(emitted[i] - emitted[0] >= TimeSpan.FromTicks(sampler.MinInterval.Ticks * i));
+                    Assert.True(emitted[i] - emitted[i - 1] >= sampler.MinInterval);
             });
 
         // Timeline change and backward jump reset cadence; long gap does not burst catch-up.
@@ -225,6 +224,17 @@ public sealed class VideoGeometryAndCadenceTests
         Assert.True(e4);
         Assert.True(e5);
         Assert.True(e6);
+
+        // Regression: 0, 150, 200 ms at 10 FPS must drop 200 ms (only 50 ms after emitted 150 ms).
+        var r = FrameRateSampler.FromMaxFps(10);
+        (r, var r0) = r.Step(t1, TimeSpan.FromMilliseconds(0));
+        (r, var r1) = r.Step(t1, TimeSpan.FromMilliseconds(150));
+        (r, var r2) = r.Step(t1, TimeSpan.FromMilliseconds(200));
+        (_, var r3) = r.Step(t1, TimeSpan.FromMilliseconds(250));
+        Assert.True(r0);
+        Assert.True(r1);
+        Assert.False(r2);
+        Assert.True(r3);
     }
 
     [Fact]

@@ -1,7 +1,6 @@
 // Copyright 2026 Charles Lee
 // SPDX-License-Identifier: AGPL-3.0-only
 
-using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 using FrameFlow.Media;
 
@@ -20,7 +19,10 @@ internal static class VideoGeometryCore
     public static bool IsSupportedPacked32(PixelFormat format) =>
         format is PixelFormat.Bgra32 or PixelFormat.Rgba32;
 
-    /// <summary>Packs <paramref name="color"/> into a 32-bit pixel value matching memory order.</summary>
+    /// <summary>
+    /// Packs <paramref name="color"/> into a native-endian 32-bit value whose in-memory byte order
+    /// matches <paramref name="format"/>.
+    /// </summary>
     public static uint PackColor(FrameColor color, PixelFormat format)
     {
         Span<byte> bytes = stackalloc byte[BytesPerPixel32];
@@ -44,7 +46,7 @@ internal static class VideoGeometryCore
                 );
         }
 
-        return BinaryPrimitives.ReadUInt32LittleEndian(bytes);
+        return MemoryMarshal.Read<uint>(bytes);
     }
 
     /// <summary>Validates that a crop rectangle lies strictly within source bounds.</summary>
