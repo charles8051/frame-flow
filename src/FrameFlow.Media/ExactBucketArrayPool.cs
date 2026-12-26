@@ -39,6 +39,7 @@ internal sealed class ExactBucketArrayPool<T> : ArrayPool<T>
     // to a Bucket whose Length is readonly, eliminating torn length/bucket reads.
     private readonly Bucket?[] _hotSlots = new Bucket?[4];
     private readonly ConcurrentDictionary<int, Bucket> _buckets = new();
+    private readonly Lock _bucketCreationGate = new();
     private long _retainedBytes;
     private long _tick;
 
@@ -187,12 +188,22 @@ internal sealed class ExactBucketArrayPool<T> : ArrayPool<T>
             return existing;
         }
 
-        if (_buckets.Count >= _maxBuckets)
-            EvictLeastRecentlyUsed();
+        lock (_bucketCreationGate)
+        {
+            if (_buckets.TryGetValue(length, out existing))
+            {
+                RecordHotBucket(existing);
+                return existing;
+            }
 
-        var created = _buckets.GetOrAdd(length, len => new Bucket(len, _maxArraysPerBucket));
-        RecordHotBucket(created);
-        return created;
+            if (_buckets.Count >= _maxBuckets)
+                EvictLeastRecentlyUsed();
+
+            var created = new Bucket(length, _maxArraysPerBucket);
+            _buckets[length] = created;
+            RecordHotBucket(created);
+            return created;
+        }
     }
 
     private void EvictLeastRecentlyUsed()

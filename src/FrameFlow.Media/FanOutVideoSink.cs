@@ -196,6 +196,16 @@ public sealed partial class FanOutVideoSink : IVideoSink, IClaimForwardingSink, 
 
             if (!vt.IsCompletedSuccessfully)
                 return PresentAsyncSlow(frame, pts, i, vt, thrown, ct);
+
+            try
+            {
+                // Consume completed ValueTasks so IValueTaskSource implementations can recycle.
+                vt.GetAwaiter().GetResult();
+            }
+            catch (Exception ex)
+            {
+                (thrown ??= []).Add(ex);
+            }
         }
 
         // All targets completed synchronously — avoid allocating an async state machine.
