@@ -92,6 +92,9 @@ public interface IMediaPlayer : IMediaTransport
     /// <summary>The source of the item that most recently started, or <see langword="null"/> before the first.</summary>
     IMediaSource? CurrentSource { get; }
 
+    /// <summary>Whether shuffle mode is enabled.</summary>
+    bool IsShuffled { get; }
+
     /// <summary>
     /// Adds a source that plays once, after the playlist items left in the current pass.
     /// </summary>
@@ -259,6 +262,52 @@ public interface IMediaPlayer : IMediaTransport
     /// </para>
     /// </remarks>
     Task SkipToNextAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// End the current item now and jump to the previous item in the active order (or the last
+    /// item when wrapping under <see cref="RepeatMode.All"/>).
+    /// </summary>
+    /// <returns>
+    /// A failed <see cref="Result"/> with <see cref="ErrorCategory.InvalidOperation"/> when there
+    /// is no previous item, or when the player is in <see cref="PlaybackState.Error"/> or disposed.
+    /// </returns>
+    Task<Result> SkipToPreviousAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Moves <paramref name="item"/> within the playlist to <paramref name="targetIndex"/>.
+    /// </summary>
+    /// <returns>
+    /// A failed <see cref="Result"/> with <see cref="ErrorCategory.InvalidOperation"/> when
+    /// <paramref name="item"/> is not in the playlist, or when the player is in
+    /// <see cref="PlaybackState.Error"/> or disposed.
+    /// </returns>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="targetIndex"/> is outside the playlist's bounds.
+    /// </exception>
+    Task<Result> MoveAsync(
+        PlaylistItem item,
+        int targetIndex,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Enables or disables shuffle mode. When <paramref name="seed"/> is supplied, the shuffle
+    /// permutation is deterministic for that seed.
+    /// </summary>
+    /// <remarks>
+    /// Disabling shuffle resumes sequential playlist order immediately after the current playlist
+    /// item (or at the next shuffled item's playlist index when the current item is not in the
+    /// playlist, such as a one-shot item).
+    /// </remarks>
+    /// <returns>
+    /// A failed <see cref="Result"/> with <see cref="ErrorCategory.InvalidOperation"/> when the
+    /// player is in <see cref="PlaybackState.Error"/> or disposed.
+    /// </returns>
+    Task<Result> SetShuffleAsync(
+        bool enabled,
+        int? seed = null,
+        CancellationToken cancellationToken = default
+    );
 
     /// <summary>
     /// Fires once per hand-off (including the first item) when the presenter

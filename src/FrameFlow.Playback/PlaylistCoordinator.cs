@@ -106,6 +106,9 @@ internal sealed class PlaylistCoordinator
         set => Apply(q => q.WithRepeatMode(value));
     }
 
+    /// <summary>Whether shuffle mode is enabled.</summary>
+    public bool IsShuffled => Queue.IsShuffled;
+
     /// <summary>Fires once per hand-off (including the first item) with the now-current item.</summary>
     public IObservable<PlaylistTransition> SourceTransitioned => _transitioned;
 
@@ -212,6 +215,42 @@ internal sealed class PlaylistCoordinator
     {
         ArgumentNullException.ThrowIfNull(item);
         return Apply(q => q.Remove(item));
+    }
+
+    /// <summary>Moves a playlist item to <paramref name="targetIndex"/>.</summary>
+    public (bool Moved, bool Found) Move(PlaylistItem item, int targetIndex)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        return Apply(q =>
+        {
+            var (queue, moved, found) = q.Move(item, targetIndex);
+            return (queue, (moved, found));
+        });
+    }
+
+    /// <summary>Jumps to the item before the current position, if any.</summary>
+    public JumpRequest RequestSkipPrevious()
+    {
+        Action? handler;
+        JumpRequest result;
+        lock (_gate)
+        {
+            var (queue, jumpResult) = _queue.RequestSkipPrevious();
+            result = jumpResult;
+            Commit(queue);
+            handler = result == JumpRequest.Pending ? _jumpHandler : null;
+        }
+
+        RaiseChanged();
+        handler?.Invoke();
+        return result;
+    }
+
+    /// <summary>Enables or disables shuffle mode with an optional deterministic seed.</summary>
+    public void SetShuffle(bool enabled, int? seed = null)
+    {
+        var resolvedSeed = seed ?? Random.Shared.Next();
+        Apply(q => q.SetShuffle(enabled, resolvedSeed));
     }
 
     /// <summary>

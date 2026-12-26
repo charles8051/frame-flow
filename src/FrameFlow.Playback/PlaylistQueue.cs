@@ -89,6 +89,22 @@ internal sealed record PlaylistQueue
     /// <summary>The repeat mode.</summary>
     public RepeatMode Repeat { get; private init; }
 
+    /// <summary>Whether shuffle mode is enabled.</summary>
+    public bool IsShuffled { get; private init; }
+
+    /// <summary>The current seed driving <see cref="ShuffleOrder"/>.</summary>
+    public int ShuffleSeed { get; private init; }
+
+    /// <summary>Deterministic permutation of <see cref="Playlist"/> when shuffled.</summary>
+    public ImmutableList<PlaylistItem> ShuffleOrder { get; private init; } = [];
+
+    /// <summary>The gap cursor into <see cref="ShuffleOrder"/> when shuffled.</summary>
+    public int ShuffleCursor { get; private init; }
+
+    private ImmutableList<PlaylistItem> EffectiveOrder => IsShuffled ? ShuffleOrder : Playlist;
+
+    private int EffectiveCursor => IsShuffled ? ShuffleCursor : Cursor;
+
     /// <summary>Items that failed in a row without making progress. See <see cref="ItemFailed"/>.</summary>
     public int ConsecutiveFailures { get; private init; }
 
@@ -226,8 +242,61 @@ internal sealed record PlaylistQueue
         this with
         {
             Playlist = Playlist.Add(item),
+            ShuffleOrder = IsShuffled ? ShuffleOrder.Add(item) : ShuffleOrder,
             Revision = Revision + 1,
         };
+
+    /// <summary>Enables or disables shuffle mode using <paramref name="seed"/>.</summary>
+    public PlaylistQueue SetShuffle(bool enabled, int seed)
+    {
+        if (!enabled)
+        {
+            if (!IsShuffled)
+                return this;
+            var resume = Current is not null && !CurrentRemoved && Playlist.IndexOf(Current) is >= 0 and var idx
+                ? idx + 1
+                : Current is null && ShuffleCursor == 0 ? 0 : EffectiveResumeIndex();
+            return this with { IsShuffled = false, ShuffleOrder = [], ShuffleCursor = 0, Cursor = resume, Revision = Revision + 1 };
+        }
+
+        var pinFirst = Current is not null && !CurrentRemoved && Playlist.Contains(Current) ? Current : null;
+        var (order, shuffleCursor) = pinFirst is not null
+            ? (PlaylistShuffle.BuildOrder(Playlist, seed, pinFirst: pinFirst), 1)
+            : (
+                PlaylistShuffle.BuildOrderForRemaining(Playlist, seed, Current is not null && Cursor > 0 ? Math.Clamp(Cursor, 0, Playlist.Count) : 0),
+                Current is not null && Cursor > 0 ? Math.Clamp(Cursor, 0, Playlist.Count) : 0
+            );
+        return this with { IsShuffled = true, ShuffleSeed = seed, ShuffleOrder = order, ShuffleCursor = shuffleCursor, Revision = Revision + 1 };
+    }
+
+    /// <summary>Moves a playlist item to <paramref name="targetIndex"/>.</summary>
+    public (PlaylistQueue Queue, bool Moved, bool Found) Move(PlaylistItem item, int targetIndex)
+    {
+        var oldIndex = Playlist.IndexOf(item);
+        if (oldIndex < 0)
+            return (this, false, false);
+        if (targetIndex < 0 || targetIndex >= Playlist.Count)
+            throw new ArgumentOutOfRangeException(
+                nameof(targetIndex),
+                targetIndex,
+                $"Target index must be between 0 and {Playlist.Count - 1}."
+            );
+        if (oldIndex == targetIndex)
+            return (this, false, true);
+
+        var playlist = Playlist.RemoveAt(oldIndex).Insert(targetIndex, item);
+        var movedIsCurrent = ReferenceEquals(item, Current) && !CurrentRemoved;
+        int? currentIndex = Current is not null && !CurrentRemoved && playlist.IndexOf(Current) is >= 0 and var ci ? ci : null;
+        var cursor = PlaylistOrder.CursorAfterMove(oldIndex, targetIndex, Cursor, playlist.Count, movedIsCurrent, currentIndex);
+        return (this with { Playlist = playlist, Cursor = cursor, Revision = Revision + 1 }, true, true);
+    }
+
+    /// <summary>Records a jump to the item before the current position, if any.</summary>
+    public (PlaylistQueue Queue, JumpRequest Result) RequestSkipPrevious()
+    {
+        var target = PlaylistOrder.PreviousTarget(EffectiveOrder, EffectiveCursor, Current, CurrentRemoved, Repeat);
+        return target is null ? (this, JumpRequest.NotInPlayer) : RequestJump(target);
+    }
 
     /// <summary>Adds a one-shot item after the queued items.</summary>
     public PlaylistQueue Enqueue(PlaylistItem item) =>
@@ -265,6 +334,8 @@ internal sealed record PlaylistQueue
     {
         var playlist = Playlist;
         var cursor = Cursor;
+        var shuffleOrder = ShuffleOrder;
+        var shuffleCursor = ShuffleCursor;
         var next = Next;
         var queued = Queued;
         var removed = false;
@@ -275,6 +346,13 @@ internal sealed record PlaylistQueue
             playlist = playlist.RemoveAt(index);
             if (index < cursor)
                 cursor--;
+            var shuffleIndex = shuffleOrder.IndexOf(item);
+            if (shuffleIndex >= 0)
+            {
+                shuffleOrder = shuffleOrder.RemoveAt(shuffleIndex);
+                if (shuffleIndex < shuffleCursor)
+                    shuffleCursor--;
+            }
             removed = true;
         }
         else if (next.Contains(item))
@@ -303,6 +381,8 @@ internal sealed record PlaylistQueue
             {
                 Playlist = playlist,
                 Cursor = cursor,
+                ShuffleOrder = shuffleOrder,
+                ShuffleCursor = shuffleCursor,
                 Next = next,
                 Queued = queued,
                 CurrentRemoved = currentRemoved,
@@ -321,6 +401,8 @@ internal sealed record PlaylistQueue
         this with
         {
             Playlist = [],
+            ShuffleOrder = [],
+            ShuffleCursor = 0,
             Next = [],
             Queued = [],
             PendingJump = null,
@@ -343,6 +425,9 @@ internal sealed record PlaylistQueue
             );
 
         var cleared = Clear();
+        var nextPlaylist = ImmutableList.CreateRange(items);
+        var nextSeed = IsShuffled ? PlaylistShuffle.NextSeed(ShuffleSeed) : ShuffleSeed;
+        var nextShuffle = IsShuffled ? PlaylistShuffle.BuildOrder(nextPlaylist, nextSeed, pinFirst: items[0]) : [];
         return cleared with
         {
             // A replay from Ended that has taken its item but not yet started a session starts on
@@ -352,7 +437,10 @@ internal sealed record PlaylistQueue
             // A new playlist is a new pass: its items get a fresh attempt.
             FailedSinceStart = FailedSinceStart.Clear(),
             ConsecutiveFailures = 0,
-            Playlist = [.. items],
+            Playlist = nextPlaylist,
+            ShuffleSeed = nextSeed,
+            ShuffleOrder = nextShuffle,
+            ShuffleCursor = 0,
             PendingJump = items[0],
             Revision = cleared.Revision + 1,
         };
@@ -478,8 +566,8 @@ internal sealed record PlaylistQueue
         if (!Next.IsEmpty)
             return (this with { Next = Next.RemoveAt(0) }).Take(Next[0], wrapped: false, byAdvance: true);
 
-        if (Cursor < Playlist.Count)
-            return Take(Playlist[Cursor], wrapped: false, byAdvance: true);
+        if (EffectiveCursor < EffectiveOrder.Count)
+            return Take(EffectiveOrder[EffectiveCursor], wrapped: false, byAdvance: true);
 
         if (!Queued.IsEmpty)
             return (this with { Queued = Queued.RemoveAt(0) }).Take(Queued[0], wrapped: false, byAdvance: true);
@@ -489,7 +577,7 @@ internal sealed record PlaylistQueue
             && (Repeat == RepeatMode.All || (Repeat == RepeatMode.One && movesOn))
         )
         {
-            return Take(Playlist[0], wrapped: true, byAdvance: true);
+            return TakeWrapped(byAdvance: true);
         }
 
         return (this, new NextDecision(NextKind.End, null, Wrapped: false));
@@ -569,7 +657,10 @@ internal sealed record PlaylistQueue
 
     /// <summary>A public copy of the queue.</summary>
     public PlaylistSnapshot Snapshot() =>
-        new(Playlist, Next, Queued, Current, CurrentStarted, Cursor, PendingJump, Revision);
+        new(Playlist, Next, Queued, Current, CurrentStarted, EffectiveResumeIndex(), PendingJump, Revision, IsShuffled);
+
+    private int EffectiveResumeIndex() =>
+        PlaylistOrder.EffectiveResumeIndex(Playlist, Cursor, IsShuffled, ShuffleOrder, ShuffleCursor);
 
     /// <summary>Whether <paramref name="item"/> is a playlist, next or queued item.</summary>
     public bool InPlayer(PlaylistItem item) =>
@@ -589,6 +680,10 @@ internal sealed record PlaylistQueue
         && ReferenceEquals(Reported, other.Reported)
         && Equals(ReportedInfo, other.ReportedInfo)
         && Repeat == other.Repeat
+        && IsShuffled == other.IsShuffled
+        && ShuffleSeed == other.ShuffleSeed
+        && ShuffleOrder.SequenceEqual(other.ShuffleOrder)
+        && ShuffleCursor == other.ShuffleCursor
         && ConsecutiveFailures == other.ConsecutiveFailures
         && FailedSinceStart.SetEquals(other.FailedSinceStart)
         && LatchedAdvance == other.LatchedAdvance
@@ -596,7 +691,7 @@ internal sealed record PlaylistQueue
         && TransitionCount == other.TransitionCount;
 
     public override int GetHashCode() =>
-        HashCode.Combine(Playlist.Count, Cursor, Next.Count, Queued.Count, Current, Revision);
+        HashCode.Combine(Playlist.Count, Cursor, Next.Count, Queued.Count, Current, Revision, IsShuffled, ShuffleSeed);
 
     // ── Private ─────────────────────────────────────────────────────────────
 
@@ -606,11 +701,21 @@ internal sealed record PlaylistQueue
             return Taken((this with { PendingJump = null }).Take(jump, wrapped: false));
         if (!Next.IsEmpty)
             return Taken((this with { Next = Next.RemoveAt(0) }).Take(Next[0], wrapped: false));
-        if (Cursor < Playlist.Count)
-            return Taken(Take(Playlist[Cursor], wrapped: false));
+        if (EffectiveCursor < EffectiveOrder.Count)
+            return Taken(Take(EffectiveOrder[EffectiveCursor], wrapped: false));
         if (!Queued.IsEmpty)
             return Taken((this with { Queued = Queued.RemoveAt(0) }).Take(Queued[0], wrapped: false));
-        return Playlist.IsEmpty ? (this, null) : Taken(Take(Playlist[0], wrapped: false));
+        return Playlist.IsEmpty ? (this, null) : Taken(TakeWrapped(byAdvance: false));
+    }
+
+    private (PlaylistQueue Queue, NextDecision Decision) TakeWrapped(bool byAdvance)
+    {
+        if (!IsShuffled)
+            return Take(Playlist[0], wrapped: byAdvance, byAdvance: byAdvance);
+        var nextSeed = PlaylistShuffle.NextSeed(ShuffleSeed);
+        var nextOrder = PlaylistShuffle.BuildOrder(Playlist, nextSeed, avoidFirst: Current);
+        return (this with { ShuffleSeed = nextSeed, ShuffleOrder = nextOrder, ShuffleCursor = 0 })
+            .Take(nextOrder[0], wrapped: byAdvance, byAdvance: byAdvance);
     }
 
     private static (PlaylistQueue Queue, PlaylistItem? Item) Taken(
@@ -626,7 +731,14 @@ internal sealed record PlaylistQueue
         var queue = this;
         var index = Playlist.IndexOf(item);
         if (index >= 0)
-            queue = queue with { Cursor = index + 1 };
+        {
+            var shuffleIndex = IsShuffled ? ShuffleOrder.IndexOf(item) : -1;
+            queue = queue with
+            {
+                Cursor = index + 1,
+                ShuffleCursor = shuffleIndex >= 0 ? shuffleIndex + 1 : ShuffleCursor,
+            };
+        }
         else if (Next.Contains(item))
             queue = queue with { Next = Next.Remove(item) };
         else if (Queued.Contains(item))

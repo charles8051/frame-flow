@@ -44,7 +44,8 @@ public sealed class PlaylistSnapshot
         bool currentStarted,
         int resumeIndex,
         PlaylistItem? pendingJump,
-        long revision
+        long revision,
+        bool isShuffled = false
     )
     {
         ArgumentNullException.ThrowIfNull(playlist);
@@ -98,6 +99,7 @@ public sealed class PlaylistSnapshot
         ResumeIndex = resumeIndex;
         PendingJump = pendingJump;
         Revision = revision;
+        IsShuffled = isShuffled;
     }
 
     /// <summary>
@@ -132,7 +134,9 @@ public sealed class PlaylistSnapshot
 
     /// <summary>
     /// The index in <see cref="Playlist"/> of the item the playlist continues with.
-    /// Equal to the playlist's count at the end of a pass.
+    /// Equal to the playlist's count at the end of a pass. When <see cref="IsShuffled"/> is
+    /// <see langword="true"/>, this points to the next item selected by the active shuffle order
+    /// rather than advancing sequentially through <see cref="Playlist"/>.
     /// </summary>
     public int ResumeIndex { get; }
 
@@ -141,6 +145,9 @@ public sealed class PlaylistSnapshot
 
     /// <summary>Rises on every edit to the queue and every hand-off.</summary>
     public long Revision { get; }
+
+    /// <summary>Whether shuffle mode is enabled.</summary>
+    public bool IsShuffled { get; }
 
     /// <summary>
     /// Returns <paramref name="items"/> when it cannot change under the snapshot, and a copy

@@ -256,6 +256,8 @@ internal sealed class PlaylistMediaPlayerCore : IMediaPlayer
 
     public IMediaSource? CurrentSource => _coordinator.CurrentSource;
 
+    public bool IsShuffled => _coordinator.IsShuffled;
+
     public IObservable<PlaylistTransition> SourceTransitioned => _coordinator.SourceTransitioned;
 
     public IObservable<PlaylistSnapshot> PlaylistChanged => _coordinator.PlaylistChanged;
@@ -314,6 +316,57 @@ internal sealed class PlaylistMediaPlayerCore : IMediaPlayer
     {
         _coordinator.RequestSkip();
         return Task.CompletedTask;
+    }
+
+    public Task<Result> SkipToPreviousAsync(CancellationToken cancellationToken = default)
+    {
+        if (RefusalWhileUnusable("skip to the previous item") is { } refused)
+            return Task.FromResult(Result.Fail(refused));
+
+        return Task.FromResult(
+            _coordinator.RequestSkipPrevious() switch
+            {
+                JumpRequest.NotInPlayer => Result.Fail(
+                    ErrorCategory.InvalidOperation,
+                    "Cannot skip to the previous item: there is no previous item."
+                ),
+                _ => Result.Ok(),
+            }
+        );
+    }
+
+    public Task<Result> MoveAsync(
+        PlaylistItem item,
+        int targetIndex,
+        CancellationToken cancellationToken = default
+    )
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        if (RefusalWhileUnusable("move an item") is { } refused)
+            return Task.FromResult(Result.Fail(refused));
+
+        var (_, found) = _coordinator.Move(item, targetIndex);
+        return Task.FromResult(
+            found
+                ? Result.Ok()
+                : Result.Fail(
+                    ErrorCategory.InvalidOperation,
+                    $"Cannot move '{item}': it is not in the playlist."
+                )
+        );
+    }
+
+    public Task<Result> SetShuffleAsync(
+        bool enabled,
+        int? seed = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (RefusalWhileUnusable("change shuffle mode") is { } refused)
+            return Task.FromResult(Result.Fail(refused));
+
+        _coordinator.SetShuffle(enabled, seed);
+        return Task.FromResult(Result.Ok());
     }
 
     public Task<Result> JumpToAsync(PlaylistItem item, CancellationToken cancellationToken = default)

@@ -202,10 +202,11 @@ FrameFlow.Playback.PlaylistItemStalled.Stall.init -> void
 FrameFlow.Playback.PlaylistSnapshot
 FrameFlow.Playback.PlaylistSnapshot.Current.get -> FrameFlow.Playback.PlaylistItem?
 FrameFlow.Playback.PlaylistSnapshot.CurrentStarted.get -> bool
+FrameFlow.Playback.PlaylistSnapshot.IsShuffled.get -> bool
 FrameFlow.Playback.PlaylistSnapshot.Next.get -> System.Collections.Generic.IReadOnlyList<FrameFlow.Playback.PlaylistItem!>!
 FrameFlow.Playback.PlaylistSnapshot.PendingJump.get -> FrameFlow.Playback.PlaylistItem?
 FrameFlow.Playback.PlaylistSnapshot.Playlist.get -> System.Collections.Generic.IReadOnlyList<FrameFlow.Playback.PlaylistItem!>!
-FrameFlow.Playback.PlaylistSnapshot.PlaylistSnapshot(System.Collections.Generic.IReadOnlyList<FrameFlow.Playback.PlaylistItem!>! playlist, System.Collections.Generic.IReadOnlyList<FrameFlow.Playback.PlaylistItem!>! next, System.Collections.Generic.IReadOnlyList<FrameFlow.Playback.PlaylistItem!>! queued, FrameFlow.Playback.PlaylistItem? current, bool currentStarted, int resumeIndex, FrameFlow.Playback.PlaylistItem? pendingJump, long revision) -> void
+FrameFlow.Playback.PlaylistSnapshot.PlaylistSnapshot(System.Collections.Generic.IReadOnlyList<FrameFlow.Playback.PlaylistItem!>! playlist, System.Collections.Generic.IReadOnlyList<FrameFlow.Playback.PlaylistItem!>! next, System.Collections.Generic.IReadOnlyList<FrameFlow.Playback.PlaylistItem!>! queued, FrameFlow.Playback.PlaylistItem? current, bool currentStarted, int resumeIndex, FrameFlow.Playback.PlaylistItem? pendingJump, long revision, bool isShuffled = false) -> void
 FrameFlow.Playback.PlaylistSnapshot.Queued.get -> System.Collections.Generic.IReadOnlyList<FrameFlow.Playback.PlaylistItem!>!
 FrameFlow.Playback.PlaylistSnapshot.ResumeIndex.get -> int
 FrameFlow.Playback.PlaylistSnapshot.Revision.get -> long
