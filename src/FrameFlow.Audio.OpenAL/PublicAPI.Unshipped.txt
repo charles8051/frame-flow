@@ -2,6 +2,8 @@
 FrameFlow.Audio.OpenAL.FrameFlowOpenAlServiceCollectionExtensions
 FrameFlow.Audio.OpenAL.OpenAlAudioSink
 FrameFlow.Audio.OpenAL.OpenAlAudioSink.ActivateAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+FrameFlow.Audio.OpenAL.OpenAlAudioSink.AutoRecoverDevice.get -> bool
+FrameFlow.Audio.OpenAL.OpenAlAudioSink.AutoRecoverDevice.set -> void
 FrameFlow.Audio.OpenAL.OpenAlAudioSink.BackpressureCount.get -> long
 FrameFlow.Audio.OpenAL.OpenAlAudioSink.BlocksWritten.get -> long
 FrameFlow.Audio.OpenAL.OpenAlAudioSink.DeactivateAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask

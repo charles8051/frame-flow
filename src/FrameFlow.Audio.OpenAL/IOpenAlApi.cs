@@ -104,6 +104,19 @@ internal interface IOpenAlContextLease : IDisposable
 
     /// <summary>Whether the device still considers itself connected (<c>ALC_CONNECTED</c>).</summary>
     bool IsConnected { get; }
+
+    /// <summary>
+    /// Queries the current OS default playback device name, or <see langword="null"/> when the
+    /// backend does not expose default-device enumeration (#942).
+    /// </summary>
+    string? QueryDefaultDeviceName() => null;
+
+    /// <summary>
+    /// Attempts an in-place reopen via <c>ALC_SOFT_reopen_device</c> onto
+    /// <paramref name="deviceName"/> (or the OS default when <see langword="null"/>). Returns
+    /// <see langword="false"/> when unsupported or when reopening fails (#942).
+    /// </summary>
+    bool TryReopenDevice(string? deviceName = null) => false;
 }
 
 /// <summary>

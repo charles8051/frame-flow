@@ -302,6 +302,48 @@ internal static class OpenAlAudioProtocol
         return new(state with { EndpointDisconnected = true }, JustDisconnected: true);
     }
 
+    /// <summary>
+    /// Completes an automatic device reopen or rebuild (#942): clears
+    /// <see cref="OpenAlSinkState.EndpointDisconnected"/>, rebases the audio clock to
+    /// <paramref name="preservedPosition"/> at sample offset zero, invalidates interpolation
+    /// anchors, and preserves <see cref="OpenAlSinkPhase.Paused"/> vs re-priming state.
+    /// </summary>
+    public static OpenAlSinkState CompleteDeviceReopened(
+        OpenAlSinkState state,
+        TimeSpan preservedPosition,
+        bool wasPlaying
+    )
+    {
+        ArgumentNullException.ThrowIfNull(state);
+
+        if (state.IsDisposed)
+            return state;
+
+        var clock = state.SampleRate > 0
+            ? state.Clock.RebaseOnResume(preservedPosition, deviceSampleOffset: 0, state.SampleRate)
+            : state.Clock.SeekBaseline(preservedPosition);
+
+        var nextPhase = state.IsPaused
+            ? OpenAlSinkPhase.Paused
+            : state.ActiveDrain is not null
+                ? OpenAlSinkPhase.Draining
+                : wasPlaying
+                    ? OpenAlSinkPhase.Priming
+                    : state.Phase;
+
+        return state with
+        {
+            Phase = nextPhase,
+            HasDevice = true,
+            EndpointDisconnected = false,
+            Clock = clock,
+            ClockAnchor = AudioClockAnchor.None,
+            RateAnchor = AudioClockRateAnchor.None,
+            Queue = state.Queue.ResetForActivation(),
+            PausedPosition = state.IsPaused ? preservedPosition : null,
+        };
+    }
+
     /// <summary>Decides whether a staging upload may proceed this attempt.</summary>
     public static UploadDecision PlanUpload(OpenAlSinkState state, int freeBufferCount, AlSourceState sourceState)
     {
