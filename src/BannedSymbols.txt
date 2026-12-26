@@ -18,6 +18,7 @@ P:System.Environment.TickCount64;Pure cores must not read the tick count. Pass t
 
 // Unseeded randomness and non-deterministic IDs
 P:System.Random.Shared;Pure cores must not use ambient randomness. Pass a seed or value from the shell.
+M:System.Random.#ctor;Pure cores must not construct ambient Random instances. Pass a seeded Random(int) or value from the shell.
 M:System.Guid.NewGuid;Pure cores must not mint random IDs. Pass IDs from the shell.
 
 // Blocking, delays, and ambient timers

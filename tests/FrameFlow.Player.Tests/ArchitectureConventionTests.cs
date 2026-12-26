@@ -73,6 +73,7 @@ public sealed class ArchitectureConventionTests
     {
         var violations = FindCoreViolations(typeof(SyntheticImpureCore));
         Assert.Contains(violations, v => v.Contains("mutable static field", StringComparison.Ordinal));
+        Assert.Contains(violations, v => v.Contains("mutable static property", StringComparison.Ordinal));
         Assert.Contains(violations, v => v.Contains("async/IO/cancellation type", StringComparison.Ordinal));
     }
 
@@ -129,6 +130,12 @@ public sealed class ArchitectureConventionTests
                 yield return $"{type.FullName}.{field.Name}: mutable static field";
         }
 
+        foreach (var prop in type.GetProperties(StaticFlags))
+        {
+            if (prop.GetSetMethod(nonPublic: true) is not null)
+                yield return $"{type.FullName}.{prop.Name}: mutable static property";
+        }
+
         const BindingFlags MemberFlags =
             BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
         foreach (var method in type.GetMethods(MemberFlags))
@@ -177,6 +184,8 @@ public sealed class ArchitectureConventionTests
 #pragma warning disable CS0649, CA2211
         public static int Counter;
 #pragma warning restore CS0649, CA2211
+
+        public static int MutableProperty { get; set; }
 
         public static Task DoWorkAsync(CancellationToken ct) => Task.CompletedTask;
     }
