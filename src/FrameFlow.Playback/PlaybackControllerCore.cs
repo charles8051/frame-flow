@@ -1014,6 +1014,12 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
         Volatile.Write(ref _coordination, decision.Next);
 
         FailPendingSeekDrainCommands(decision.DrainedCommands, DisposeFailureMessage);
+        if (_pendingDrainCommands.Count > 0)
+        {
+            foreach (var orphaned in _pendingDrainCommands.Values)
+                orphaned.Completion.TrySetResult(Result.Fail(ErrorCategory.System, DisposeFailureMessage));
+            _pendingDrainCommands.Clear();
+        }
 
         var activeSeekCancellation = _activeSeekCancellation;
         _activeSeekCancellation = null;
@@ -1657,7 +1663,17 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
         activeSeekCancellation?.Dispose();
 
         if (decision.SeekTransition is { } transition)
-            EmitSeekTransition(transition);
+        {
+            try
+            {
+                EmitSeekTransition(transition);
+            }
+            catch
+            {
+                FailPendingSeekDrainCommands(decision.DrainedCommands, "Seek state transition observer threw.");
+                throw;
+            }
+        }
 
         switch (decision.Kind)
         {
@@ -1999,9 +2015,16 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
                                 break;
                         }
 
-                        Volatile.Write(ref _coordination, seekDecision.Next);
                         if (seekDecision.FirstTransition is { } firstSeekTransition)
+                        {
+                            // Expose the intermediate SeekPending state to observers before advancing to SeekInProgress.
+                            Volatile.Write(
+                                ref _coordination,
+                                seekDecision.Next with { SeekState = firstSeekTransition.Destination }
+                            );
                             EmitSeekTransition(firstSeekTransition);
+                        }
+                        Volatile.Write(ref _coordination, seekDecision.Next);
                         if (seekDecision.SecondTransition is { } secondSeekTransition)
                             EmitSeekTransition(secondSeekTransition);
                         StartSeekRunner(
