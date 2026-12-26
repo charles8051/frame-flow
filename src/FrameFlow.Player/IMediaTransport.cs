@@ -402,4 +402,29 @@ public interface IMediaTransport : IAsyncDisposable
     /// <see cref="Muted"/> when you subscribe. Completes when the player is disposed.
     /// </remarks>
     IObservable<bool> MutedChanged { get; }
+
+    /// <summary>Active A/B loop range on the current item, or <see langword="null"/> when none is set (#941).</summary>
+    LoopRange? LoopRange { get; }
+
+    /// <summary>Stream of <see cref="LoopRange"/> changes (#941).</summary>
+    /// <remarks>
+    /// Fires only when <see cref="LoopRange"/> changes, and resets to <see langword="null"/> on
+    /// item transitions. Completes when the player is disposed.
+    /// </remarks>
+    IObservable<LoopRange?> LoopRangeChanged { get; }
+
+    /// <summary>
+    /// Sets, adjusts, or clears (when both endpoints are <see langword="null"/>) the active A/B loop
+    /// range on the current item without reloading the session (#941).
+    /// </summary>
+    /// <returns>
+    /// A failed <see cref="Result"/> with <see cref="ErrorCategory.InvalidOperation"/> when the
+    /// range cannot be resolved against the item duration, or when the player is in
+    /// <see cref="PlaybackState.Error"/> or disposed.
+    /// </returns>
+    Task<Result> SetLoopRangeAsync(
+        TimeSpan? start,
+        TimeSpan? end,
+        CancellationToken cancellationToken = default
+    );
 }

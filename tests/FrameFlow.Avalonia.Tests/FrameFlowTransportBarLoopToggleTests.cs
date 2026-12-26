@@ -266,6 +266,9 @@ public sealed class FrameFlowTransportBarLoopToggleTests
         public bool Muted { get; set; }
         public IObservable<float> VolumeChanged { get; } = new Subject<float>();
         public IObservable<bool> MutedChanged { get; } = new Subject<bool>();
+        public LoopRange? LoopRange => null;
+        public IObservable<LoopRange?> LoopRangeChanged { get; } = new Subject<LoopRange?>();
+        public Task<Result> SetLoopRangeAsync(TimeSpan? start, TimeSpan? end, CancellationToken cancellationToken = default) => Task.FromResult(Result.Ok());
 
         public IObservable<PlaybackState> StateChanged { get; } = new Subject<PlaybackState>();
         public IObservable<TimeSpan> PositionTick { get; } = new Subject<TimeSpan>();
