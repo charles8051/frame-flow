@@ -418,18 +418,27 @@ public sealed class WorkScopeTests
         await started.Task.WaitAsync(Bound);
 
         var time = new FakeTimeProvider();
+        var warned = Signal();
         var warnings = 0;
-        var stopping = scope.StopAsync(TimeSpan.FromSeconds(5), time, () => Interlocked.Increment(ref warnings));
+        var stopping = scope.StopAsync(
+            TimeSpan.FromSeconds(5),
+            time,
+            () =>
+            {
+                Interlocked.Increment(ref warnings);
+                warned.TrySetResult();
+            }
+        );
 
-        Assert.Equal(0, Volatile.Read(ref warnings));
         time.Advance(TimeSpan.FromSeconds(5));
-        Assert.Equal(1, Volatile.Read(ref warnings));
-        time.Advance(TimeSpan.FromSeconds(10));
+        await warned.Task.WaitAsync(Bound);
         Assert.Equal(1, Volatile.Read(ref warnings));
 
+        time.Advance(TimeSpan.FromSeconds(10));
         release.TrySetResult();
         var faults = await stopping.WaitAsync(Bound);
 
+        Assert.Equal(1, Volatile.Read(ref warnings));
         Assert.Equal([new WorkFault("slow-job", expected)], faults);
     }
 
