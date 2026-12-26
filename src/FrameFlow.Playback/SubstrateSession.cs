@@ -106,6 +106,7 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
     // the wrong question (a video-only item paced against an unactivated audio sink's frozen sample
     // counter would stall). _ownedClock is the wallclock the runtime was constructed with, until the
     // open replaces it with the audio sink's clock or the teardown frees it.
+    private readonly TimeProvider? _wallclockTime;
     private IClockSource _clockSource;
 
     // What the master clock read before the audio sink was resumed, until the clocks are.
@@ -113,6 +114,9 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
     [System.Diagnostics.CodeAnalysis.SuppressMessage(
         "Reliability", "CA2213", Justification = "Freed by the open that replaces it, or by the teardown's Free(Clock).")]
     private WallClockSource? _ownedClock;
+    [System.Diagnostics.CodeAnalysis.SuppressMessage(
+        "Reliability", "CA2213", Justification = "Freed by the teardown's Free(Clock).")]
+    private AudioFailoverClockSource? _failoverClock;
 
     // What the open opened. Written by the open's action, before its outcome is queued; read by
     // the reader, the run's work and the diagnostics.
@@ -286,6 +290,7 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
         // audio sink's IClockSource iff this item actually has a decodable audio stream the sink
         // will play (the ADR-0003 audio-master rule, evaluated per item), and frees it then. Its
         // time is WallClockSource's own unless a test steps it on a fake.
+        _wallclockTime = wallclockTime;
         _ownedClock = new WallClockSource(wallclockTime);
         _clockSource = _ownedClock;
 
@@ -917,6 +922,7 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
                     // and the attach seats them on it (media-clips decision 8). The clock it owns it
                     // seats now.
                     _ownedClock?.SeekBaseline(seat.Target);
+                    _failoverClock?.ResetForRun(_clock.IsPaused);
                 }
                 break;
             case RuntimeAction.SeatBaseline baseline:
@@ -937,12 +943,14 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
                     wallclock.Start();
                     wallclock.Seek(start.Origin);
                 }
+                _failoverClock?.Resume();
                 HoldPositionForSound(start.Origin);
                 break;
             case RuntimeAction.PauseClocks:
                 _clock.Pause();
                 TellSinkOfClock();
                 _ownedClock?.Pause();
+                _failoverClock?.Pause();
                 break;
             case RuntimeAction.ResumeClocks:
                 // The sink hears before the wallclock runs, which can release a frame to it at once.
@@ -950,6 +958,7 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
                 _clock.Resume();
                 TellSinkOfClock();
                 _ownedClock?.Resume();
+                _failoverClock?.Resume();
                 // The sound resumes before the clocks do, and may have moved by now.
                 HoldPositionForSound(restedAt, _soundBeforeResume);
                 _soundBeforeResume = null;
@@ -1021,7 +1030,8 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
     // does not wait on one. [[position-waits-for-the-audio-clock/D1]]
     private void HoldPositionForSound(TimeSpan at, TimeSpan? soundBefore = null)
     {
-        if (_ownedClock is not null || _clock is not HoldingPlaybackClock clock || _clockSource is not ISeekableClock)
+        var seekable = _failoverClock?.InnerIsSeekable ?? (_clockSource is ISeekableClock);
+        if (_ownedClock is not null || _clock is not HoldingPlaybackClock clock || !seekable)
             return;
 
         var (sound, media) = (_clockSource, _media);
@@ -1062,6 +1072,10 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
                 _ownedClock = null;
                 if (wallclock is not null)
                     await wallclock.DisposeAsync().ConfigureAwait(false);
+                var failover = _failoverClock;
+                _failoverClock = null;
+                if (failover is not null)
+                    await failover.DisposeAsync().ConfigureAwait(false);
             }
             else if (_media is { } media)
             {
@@ -1224,7 +1238,12 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
         // removes the stall a video-only item would hit when paced against an attached but
         // unactivated audio sink's frozen counter.
         var hasAudio = (media.Resources & ItemResources.AudioDecoder) != 0;
-        IClockSource master = hasAudio && _audioSink is IClockSource audioClock ? audioClock : _ownedClock!;
+#pragma warning disable CA2000 // Disposed in the catch below if OpenPacer throws, or owned by _failoverClock and freed by Free(Clock).
+        AudioFailoverClockSource? failover = hasAudio && _audioSink is IClockSource audioClock
+            ? new AudioFailoverClockSource(audioClock, _wallclockTime)
+            : null;
+#pragma warning restore CA2000
+        IClockSource master = failover ?? (IClockSource)_ownedClock!;
         try
         {
             media.OpenPacer(master);
@@ -1232,6 +1251,17 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
         catch (Exception failure)
         {
             var failures = new List<Exception> { failure };
+            if (failover is not null)
+            {
+                try
+                {
+                    await failover.DisposeAsync().ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    failures.Add(ex);
+                }
+            }
             foreach (var resource in MediaResources)
             {
                 if ((media.Resources & resource) == 0)
@@ -1252,9 +1282,10 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
 
         // Nothing below fails: the media is the runtime's.
         _media = media;
-        if (!ReferenceEquals(master, _ownedClock) && _ownedClock is { } provisional)
+        if (failover is not null && _ownedClock is { } provisional)
         {
-            _clockSource = master;
+            _failoverClock = failover;
+            _clockSource = failover;
             _ownedClock = null;
             try
             {
@@ -1311,6 +1342,7 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
             // (#824). The post never blocks the pacer's thread.
             OnPacerFaulted = ex => Post(new Input.Faulted(ex)),
             OnFlushingDecoders = token => OnFlushingDecoders?.Invoke(token),
+            OnAudioDrainedForGeneration = gen => _failoverClock?.NotifyAudioDrained(gen),
             LoggerFactory = _loggerFactory,
         };
 
@@ -1341,6 +1373,9 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
                 (outcome, onlyUntimed) => Post(new Input.StillWalkEnded(start.Run, outcome, onlyUntimed))
             )
             : null;
+        var clockGen = _failoverClock?.ResetForRun(_clock.IsPaused) ?? 0;
+        if (_media is SubstrateMedia sm)
+            sm.SetAudioDrainGeneration(clockGen);
         _media!.BeginRun(timeline, start.Graph, start.Floor, start.End, start.HoldForSettle, still, () => Post(new Input.AudioBlocks(start.Run)));
         _logger.LogDebug(RunLaunchedMessage, start.Run, timeline);
 

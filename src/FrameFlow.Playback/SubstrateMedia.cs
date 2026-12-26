@@ -74,6 +74,12 @@ internal sealed class SubstrateMediaOpener : IItemMediaOpener
     /// <inheritdoc cref="SubstrateSession.OnFlushingDecoders"/>
     public Action<CancellationToken>? OnFlushingDecoders { get; init; }
 
+    /// <summary>
+    /// Called once when the audio branch has delivered all buffers and
+    /// <see cref="IAudioSink.DrainAsync"/> completes cleanly for the current run (#671).
+    /// </summary>
+    public Action<long>? OnAudioDrainedForGeneration { get; init; }
+
     public required ILoggerFactory LoggerFactory { get; init; }
 
     public async ValueTask<IItemMedia> OpenAsync(IMediaSource source, CancellationToken cancellationToken) =>
@@ -172,6 +178,24 @@ internal sealed class SubstrateMedia : IItemMedia
     // Whether the current run reads the kept frames. Nothing of its graph touches a decoder or the audio
     // sink. Written before a run starts.
     private bool _readsKeptFrames;
+
+    // Per-run audio drain coordination (#671). When the audio branch finishes cleanly while video
+    // is still playing, it starts DrainAsync once and hands the video pacer's master clock over to
+    // monotonic time once drained; RunGraphAsync awaits the same task instead of calling DrainAsync
+    // a second time.
+    private readonly Lock _audioDrainGate = new();
+    private CancellationTokenSource? _audioDrainCts;
+    private Task? _audioDrainTask;
+    private long _audioDrainRunId;
+    private long _pendingAudioDrainClockGeneration;
+    private long _activeAudioDrainClockGeneration;
+
+    /// <summary>Stages the failover clock generation for the next <see cref="BeginRun"/> (#671).</summary>
+    internal void SetAudioDrainGeneration(long generation)
+    {
+        lock (_audioDrainGate)
+            _pendingAudioDrainClockGeneration = generation;
+    }
 
     private SubstrateMedia(
         SubstrateMediaOpener settings,
@@ -605,6 +629,13 @@ internal sealed class SubstrateMedia : IItemMedia
         // run's "drained" signal can't satisfy this run's end of stream. Done for every run, so
         // a rewind over the retained graph re-arms it too.
         _pacer?.BeginRun(videoFloor, holdForSettle, still is not null);
+        lock (_audioDrainGate)
+        {
+            _audioDrainRunId++;
+            _activeAudioDrainClockGeneration = _pendingAudioDrainClockGeneration;
+            _audioDrainTask = null;
+            _audioDrainCts = null;
+        }
     }
 
     /// <inheritdoc/>
@@ -674,31 +705,74 @@ internal sealed class SubstrateMedia : IItemMedia
     /// <inheritdoc/>
     public async Task RunGraphAsync(CancellationToken cancellationToken)
     {
-        await _graph!.RunAsync(cancellationToken).ConfigureAwait(false);
-        cancellationToken.ThrowIfCancellationRequested();
-
-        // ADR-0057 Stage 2: the graph forwards frames to the select-by-clock pacer at DECODE
-        // rate, so graph completion does NOT mean the clip finished PLAYING. The end of stream
-        // waits for the pacer to drain its buffer at clock cadence — otherwise a video-only clip
-        // (no audio pump to gate the graph) would signal Ended early and a RepeatMode.One loop
-        // would fire every few ms. (With audio, the audio sink pump already holds the graph to
-        // real-time; this also covers no-audio.)
-        if (_pacer is { } pacer)
+        using var drainCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        long runId;
+        lock (_audioDrainGate)
         {
-            pacer.SignalInputComplete();
-            await pacer.WaitForDrainAsync(cancellationToken).ConfigureAwait(false);
+            runId = _audioDrainRunId;
+            _audioDrainCts = drainCts;
+            _audioDrainTask = null;
         }
 
-        // Graph completion means the audio sink has been handed the last buffer, not that it has
-        // been heard: an OpenAL sink still has up to a pool of buffers queued and a partial block
-        // staged, and whoever acts on the end of stream deactivates it (#609). With no video there
-        // is no pacer above to wait out, so an audio-only item ended about a second early and lost
-        // that second. Every item with audio waits, so ended means heard; with video the pacer
-        // has already held this to the audio clock, and the wait is the audio's tail.
-        if (HasAudio && !_readsKeptFrames)
-            await _settings.AudioSink!.DrainAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await _graph!.RunAsync(cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
 
-        cancellationToken.ThrowIfCancellationRequested();
+            // ADR-0057 Stage 2: the graph forwards frames to the select-by-clock pacer at DECODE
+            // rate, so graph completion does NOT mean the clip finished PLAYING. The end of stream
+            // waits for the pacer to drain its buffer at clock cadence — otherwise a video-only clip
+            // (no audio pump to gate the graph) would signal Ended early and a RepeatMode.One loop
+            // would fire every few ms. (With audio, the audio sink pump already holds the graph to
+            // real-time; this also covers no-audio.)
+            if (_pacer is { } pacer)
+            {
+                pacer.SignalInputComplete();
+                await pacer.WaitForDrainAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            // Graph completion means the audio sink has been handed the last buffer, not that it has
+            // been heard: an OpenAL sink still has up to a pool of buffers queued and a partial block
+            // staged, and whoever acts on the end of stream deactivates it (#609). With no video there
+            // is no pacer above to wait out, so an audio-only item ended about a second early and lost
+            // that second. Every item with audio waits, so ended means heard; with video the pacer
+            // has already held this to the audio clock, and the wait is the audio's tail.
+            if (HasAudio && !_readsKeptFrames)
+            {
+                Task? startedDrain;
+                lock (_audioDrainGate)
+                    startedDrain = _audioDrainRunId == runId ? _audioDrainTask : null;
+
+                if (startedDrain is not null)
+                    await startedDrain.ConfigureAwait(false);
+                else
+                    await _settings.AudioSink!.DrainAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+        finally
+        {
+            drainCts.Cancel();
+            Task? backgroundDrain;
+            lock (_audioDrainGate)
+            {
+                backgroundDrain = _audioDrainRunId == runId ? _audioDrainTask : null;
+                if (_audioDrainRunId == runId)
+                    _audioDrainCts = null;
+            }
+            if (backgroundDrain is not null)
+            {
+                try
+                {
+                    await backgroundDrain.ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Observed here so cancellation or drain faults cannot surface as unobserved tasks.
+                }
+            }
+        }
     }
 
     /// <inheritdoc/>
@@ -997,10 +1071,48 @@ internal sealed class SubstrateMedia : IItemMedia
                 .Then(_gates.Audio.AsOperator("audio-gate"));
             if (_settings.AudioConfigurator is not null)
                 chain = _settings.AudioConfigurator(chain);
-            chain.To(_settings.AudioSink!.AsSinkNode("audio-sink"));
+            var audioSinkNode = _settings.AudioSink!.AsSinkNode("audio-sink");
+            if (hasVideo && _settings.OnAudioDrainedForGeneration is not null)
+                audioSinkNode.OnInputCompleted = StartAudioDrainForCurrentRun;
+            chain.To(audioSinkNode);
         }
 
         return graph;
+    }
+
+    private void StartAudioDrainForCurrentRun()
+    {
+        if (_readsKeptFrames || _settings.AudioSink is not { } audioSink)
+            return;
+
+        CancellationTokenSource? drainCts;
+        long runId;
+        long clockGen;
+        lock (_audioDrainGate)
+        {
+            if (_audioDrainTask is not null || _audioDrainCts is not { } cts || cts.IsCancellationRequested)
+                return;
+            drainCts = cts;
+            runId = _audioDrainRunId;
+            clockGen = _activeAudioDrainClockGeneration;
+            _audioDrainTask = DrainAndNotifyAsync(audioSink, runId, clockGen, drainCts.Token);
+        }
+
+        async Task DrainAndNotifyAsync(IAudioSink sink, long expectedRunId, long expectedClockGen, CancellationToken ct)
+        {
+            await sink.DrainAsync(ct).ConfigureAwait(false);
+            if (ct.IsCancellationRequested)
+                return;
+            lock (_audioDrainGate)
+            {
+                if (_audioDrainRunId != expectedRunId)
+                    return;
+            }
+            // Checked atomically against AudioFailoverClockSource's own generation under its lock,
+            // so even a BeginRun/SeekBaseline landing right after releasing _audioDrainGate rejects
+            // this stale notification.
+            _settings.OnAudioDrainedForGeneration?.Invoke(expectedClockGen);
+        }
     }
 
     /// <summary>
