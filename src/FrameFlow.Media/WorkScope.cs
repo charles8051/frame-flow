@@ -17,13 +17,13 @@ namespace FrameFlow.Media;
 /// ends. Only its end lets it go. Once the scope is stopped, it starts nothing.
 /// </para>
 /// <para>
-/// <b>Stop.</b> <see cref="StopAsync"/> cancels the work, waits for every piece of it to end, and
+/// <b>Stop.</b> <see cref="StopAsync(CancellationToken)"/> cancels the work, waits for every piece of it to end, and
 /// returns the faults it ended with that no stop has returned yet: every fault but a cancellation
 /// the work was asked for, each once. The caller's token abandons only the caller's wait. The work
 /// stays held and cancelled, and the next stop waits for it and returns its faults.
 /// </para>
 /// <para>
-/// Work must not await its own scope's <see cref="StopAsync"/>: the stop waits for the work, which
+/// Work must not await its own scope's <see cref="StopAsync(CancellationToken)"/>: the stop waits for the work, which
 /// would be waiting for the stop, and neither would end until that wait is abandoned.
 /// </para>
 /// <para>
