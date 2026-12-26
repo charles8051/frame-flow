@@ -223,7 +223,7 @@ internal enum TriggerFreshness
 /// <b>replay-from-Ended:</b> handled by the shell's higher-level <c>Play</c>-from-<c>Ended</c>
 /// recovery (unload + reload + play); the protocol exposes the <c>Ended × Play</c> cell and
 /// the <see cref="PlaybackInputs.HasSession"/> guard it consults. See
-/// <see cref="PlaybackControllerCore.TryHandleReplayFromEndedAsync"/>.
+/// <see cref="PlaybackCoordinationProtocol.RouteUserTrigger"/>.
 /// </description></item>
 /// <item><description>
 /// <b>stale-trigger drop:</b> any unpermitted <c>(state, trigger)</c> returns

@@ -1716,6 +1716,81 @@ public sealed class PlaybackDispatchProtocolTests
         }
     }
 
+    [Fact]
+    public async Task Seek_ExposesSeekPendingDuringFirstTransition_AndSeekInProgressDuringSecond()
+    {
+        var session = new FakeSession();
+        var (controller, _, _) = NewControllerWithFactory(session);
+        await using var _d = controller;
+        await controller.LoadAsync(new FakeSource());
+
+        var observed = new List<(SeekState From, SeekState To, SeekState Current)>();
+        using var sub = controller.SeekStateChanged.Subscribe(
+            new Relay<StateTransition<SeekState>>(t =>
+                observed.Add((t.Previous, t.Current, controller.SeekingState))
+            )
+        );
+
+        var result = await controller.SeekAsync(TimeSpan.FromSeconds(1));
+        Assert.True(result.IsSuccess);
+        Assert.True(observed.Count >= 2);
+        Assert.Equal((SeekState.NotSeeking, SeekState.SeekPending, SeekState.SeekPending), observed[0]);
+        Assert.Equal((SeekState.SeekPending, SeekState.SeekInProgress, SeekState.SeekInProgress), observed[1]);
+    }
+
+    [Fact]
+    public async Task Seek_WhenDisposedDuringSeekPendingTransition_DoesNotAdvanceOrStartSeek()
+    {
+        var session = new FakeSession();
+        var (controller, _, _) = NewControllerWithFactory(session);
+        await controller.LoadAsync(new FakeSource());
+
+        var observed = new List<SeekState>();
+        Task? disposeTask = null;
+        using var sub = controller.SeekStateChanged.Subscribe(
+            new Relay<StateTransition<SeekState>>(t =>
+            {
+                observed.Add(t.Current);
+                if (t.Current == SeekState.SeekPending)
+                    disposeTask = controller.DisposeAsync().AsTask();
+            })
+        );
+
+        var result = await controller.SeekAsync(TimeSpan.FromSeconds(1));
+        Assert.NotNull(disposeTask);
+        await disposeTask;
+
+        Assert.False(result.IsSuccess);
+        Assert.DoesNotContain(SeekState.SeekInProgress, observed);
+        Assert.Equal(SeekState.NotSeeking, controller.SeekingState);
+        Assert.Equal(0, Volatile.Read(ref session.SeekCalls));
+    }
+
+    [Fact]
+    public async Task Seek_WhenDisposedDuringSeekInProgressTransition_DoesNotStartSeekAndResetsSeekState()
+    {
+        var session = new FakeSession();
+        var (controller, _, _) = NewControllerWithFactory(session);
+        await controller.LoadAsync(new FakeSource());
+
+        Task? disposeTask = null;
+        using var sub = controller.SeekStateChanged.Subscribe(
+            new Relay<StateTransition<SeekState>>(t =>
+            {
+                if (t.Current == SeekState.SeekInProgress)
+                    disposeTask = controller.DisposeAsync().AsTask();
+            })
+        );
+
+        var result = await controller.SeekAsync(TimeSpan.FromSeconds(1));
+        Assert.NotNull(disposeTask);
+        await disposeTask;
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(SeekState.NotSeeking, controller.SeekingState);
+        Assert.Equal(0, Volatile.Read(ref session.SeekCalls));
+    }
+
     private sealed class Relay<T>(Action<T> onNext) : IObserver<T>
     {
         private readonly Action<T> _onNext = onNext;
