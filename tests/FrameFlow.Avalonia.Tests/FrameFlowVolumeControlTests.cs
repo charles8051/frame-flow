@@ -203,6 +203,7 @@ public sealed class FrameFlowVolumeControlTests
         public PlaybackState State => PlaybackState.Idle;
         public TimeSpan Position => TimeSpan.Zero;
         public TimeSpan Duration => TimeSpan.Zero;
+        public BufferedRange? BufferedRange => null;
         public MediaInfo? MediaInfo => null;
 
         public IObservable<PlaybackState> StateChanged { get; } = new Never<PlaybackState>();

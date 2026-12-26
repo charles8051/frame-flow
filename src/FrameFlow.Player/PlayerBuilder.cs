@@ -35,6 +35,7 @@ internal sealed class PlayerBuilder : IPlayerBuilder
     private RepeatMode _repeatMode = RepeatMode.Off;
     private IPlaybackClock? _clock;
     private LatenessRecoveryOptions? _latenessRecovery;
+    private ReconnectOptions? _reconnectOptions;
     private TimeProvider? _timeProvider;
     // Null: derived from the video path (#294).
     private bool? _yieldHardwareFrames;
@@ -170,6 +171,14 @@ internal sealed class PlayerBuilder : IPlayerBuilder
         return this;
     }
 
+    public IPlayerBuilder WithReconnectPolicy(ReconnectOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        options.Validate();
+        _reconnectOptions = options;
+        return this;
+    }
+
     public IPlayerBuilder WithHardwareFrames(bool yieldHardwareFrames = true)
     {
         _yieldHardwareFrames = yieldHardwareFrames;
@@ -281,6 +290,7 @@ internal sealed class PlayerBuilder : IPlayerBuilder
             configureAudio: BranchComposition.Compose(_audioBranches, _audioConfigurator),
             clock: _clock,
             latenessRecovery: _latenessRecovery,
+            reconnectOptions: _reconnectOptions,
             timeProvider: _timeProvider,
             hardwareDevice: _hardwareDevice,
             preferredBackends: _preferredBackends,

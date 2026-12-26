@@ -88,6 +88,7 @@ public sealed class DemuxSession : IDemuxSession
     private long _packetsRead;
     private long _bytesRead;
     private long _seeksPerformed;
+    private long _latestPacketPtsTicks = -1; // -1 = none observed since open/seek
     private int _endOfStreamReached; // bool encoded as int for Interlocked.Exchange
 
     // Container time minus media time (#358). Read once at construction because
@@ -232,6 +233,7 @@ public sealed class DemuxSession : IDemuxSession
         _positionLost = false;
 
         _logger.LogDebug("Seek completed to position {Position}", position);
+        Volatile.Write(ref _latestPacketPtsTicks, -1);
         Interlocked.Increment(ref _seeksPerformed);
         return ValueTask.CompletedTask;
     }
@@ -708,9 +710,7 @@ public sealed class DemuxSession : IDemuxSession
         try
         {
             var packet = BuildManagedPacket(ctx);
-            Interlocked.Increment(ref _packetsRead);
-            if (packet.Data.Length > 0)
-                Interlocked.Add(ref _bytesRead, packet.Data.Length);
+            RecordPacketRead(packet.Data.Length, packet.HasPts ? packet.Pts : (packet.HasDts ? packet.Dts : null));
             return packet;
         }
         finally
@@ -727,21 +727,19 @@ public sealed class DemuxSession : IDemuxSession
             PacketsRead: Interlocked.Read(ref _packetsRead),
             BytesRead: Interlocked.Read(ref _bytesRead),
             SeeksPerformed: Interlocked.Read(ref _seeksPerformed),
-            EndOfStreamReached: Volatile.Read(ref _endOfStreamReached) == 1
+            EndOfStreamReached: Volatile.Read(ref _endOfStreamReached) == 1,
+            LatestPacketPts: Volatile.Read(ref _latestPacketPtsTicks) is >= 0 and var t ? TimeSpan.FromTicks(t) : null
         );
-
-    /// <summary>
-    /// Internal counter hook called by <c>DecodingPipeline.RunDemuxPumpAsync</c>
-    /// after each successful direct read from the format context. The pipeline
-    /// pump bypasses <see cref="ReadPacketAsync"/> for performance, so the
-    /// session-level diagnostics counters need an explicit increment from
-    /// that path (ADR-0034).
-    /// </summary>
-    internal void RecordPacketRead(int packetSizeBytes)
+    /// <summary>Internal hook bumping demux diagnostics counters from direct pump reads (ADR-0034).</summary>
+    internal void RecordPacketRead(int packetSizeBytes, TimeSpan? packetPts = null)
     {
         Interlocked.Increment(ref _packetsRead);
-        if (packetSizeBytes > 0)
-            Interlocked.Add(ref _bytesRead, packetSizeBytes);
+        if (packetSizeBytes > 0) Interlocked.Add(ref _bytesRead, packetSizeBytes);
+        if (packetPts is { } pts && pts >= TimeSpan.Zero)
+        {
+            long ticks = pts.Ticks, observed;
+            while (ticks > (observed = Volatile.Read(ref _latestPacketPtsTicks)) && Interlocked.CompareExchange(ref _latestPacketPtsTicks, ticks, observed) != observed) { }
+        }
     }
 
     /// <summary>
@@ -939,7 +937,7 @@ public sealed class DemuxSession : IDemuxSession
     /// with durations under ~29 years.
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static TimeSpan RescaleToTimeSpan(long timestamp, int timeBaseNum, int timeBaseDen)
+    internal static TimeSpan RescaleToTimeSpan(long timestamp, int timeBaseNum, int timeBaseDen)
     {
         if (timeBaseDen <= 0)
             return TimeSpan.Zero;

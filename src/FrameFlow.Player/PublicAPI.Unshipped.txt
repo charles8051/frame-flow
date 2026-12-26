@@ -26,6 +26,7 @@ FrameFlow.Player.FrameExtractionOptions.Width.init -> void
 FrameFlow.Player.FrameFlowPass
 FrameFlow.Player.FrameFlowPlayer
 FrameFlow.Player.IMediaTransport
+FrameFlow.Player.IMediaTransport.BufferedRange.get -> FrameFlow.Media.BufferedRange?
 FrameFlow.Player.IMediaTransport.Duration.get -> System.TimeSpan
 FrameFlow.Player.IMediaTransport.ErrorOccurred.get -> System.IObservable<FrameFlow.Media.PlaybackError!>!
 FrameFlow.Player.IMediaTransport.GetDiagnostics() -> FrameFlow.Playback.Diagnostics.PlaybackDiagnosticsSnapshot!
@@ -109,6 +110,7 @@ FrameFlow.Player.IPlayerBuilder.WithPreferredBackends(params FrameFlow.Media.Har
 FrameFlow.Player.IPlayerBuilder.WithExcludedCodecs(params string![]! codecs) -> FrameFlow.Player.IPlayerBuilder!
 FrameFlow.Player.IPlayerBuilder.WithHardwareFrames(bool yieldHardwareFrames = true) -> FrameFlow.Player.IPlayerBuilder!
 FrameFlow.Player.IPlayerBuilder.WithLatenessRecovery(FrameFlow.Playback.LatenessRecoveryOptions! options) -> FrameFlow.Player.IPlayerBuilder!
+FrameFlow.Player.IPlayerBuilder.WithReconnectPolicy(FrameFlow.Playback.ReconnectOptions! options) -> FrameFlow.Player.IPlayerBuilder!
 FrameFlow.Player.IPlayerBuilder.WithLogger(Microsoft.Extensions.Logging.ILoggerFactory? loggerFactory) -> FrameFlow.Player.IPlayerBuilder!
 FrameFlow.Player.IPlayerBuilder.WithMedia(FrameFlow.Media.MediaClip clip) -> FrameFlow.Player.IPlayerBuilder!
 FrameFlow.Player.IPlayerBuilder.WithMedia(FrameFlow.Media.IMediaSource! source) -> FrameFlow.Player.IPlayerBuilder!

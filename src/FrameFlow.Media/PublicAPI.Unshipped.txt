@@ -48,6 +48,14 @@ FrameFlow.Media.AudioStreamInfo.SampleRate.get -> int
 FrameFlow.Media.AudioStreamInfo.SampleRate.init -> void
 FrameFlow.Media.AudioStreamInfo.StreamIndex.get -> int
 FrameFlow.Media.AudioStreamInfo.StreamIndex.init -> void
+FrameFlow.Media.BufferedRange
+FrameFlow.Media.BufferedRange.AheadOf(System.TimeSpan position) -> System.TimeSpan
+FrameFlow.Media.BufferedRange.BufferedRange() -> void
+FrameFlow.Media.BufferedRange.BufferedRange(System.TimeSpan start, System.TimeSpan end) -> void
+FrameFlow.Media.BufferedRange.Duration.get -> System.TimeSpan
+FrameFlow.Media.BufferedRange.End.get -> System.TimeSpan
+FrameFlow.Media.BufferedRange.IsEmpty.get -> bool
+FrameFlow.Media.BufferedRange.Start.get -> System.TimeSpan
 FrameFlow.Media.CpuFrameData
 FrameFlow.Media.CpuFrameData.CpuFrameData() -> void
 FrameFlow.Media.CpuFrameData.CpuFrameData(System.ReadOnlyMemory<byte> PlaneY, System.ReadOnlyMemory<byte> PlaneU, System.ReadOnlyMemory<byte> PlaneV, int StrideY, int StrideU, int StrideV, int Width, int Height) -> void

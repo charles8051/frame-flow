@@ -24,11 +24,18 @@ namespace FrameFlow.Decoding.Diagnostics;
 /// at least one read attempt. Latches once set — a fresh seek does not clear
 /// it. Use the seek count to disambiguate when needed.
 /// </param>
+/// <param name="LatestPacketPts">
+/// Monotonic high-water mark of media-time packet timestamps (PTS, falling back to DTS when
+/// PTS is absent) observed since session open or the last seek, or <see langword="null"/>
+/// if no timestamped packet has been observed yet (#940). Note: this tracks the greatest
+/// timestamp read rather than strict gap-free contiguity across interleaved streams.
+/// </param>
 public sealed record DemuxSessionDiagnosticsSnapshot(
     long PacketsRead,
     long BytesRead,
     long SeeksPerformed,
-    bool EndOfStreamReached
+    bool EndOfStreamReached,
+    TimeSpan? LatestPacketPts = null
 )
 {
     /// <summary>

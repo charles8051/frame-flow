@@ -260,6 +260,7 @@ public sealed class FrameFlowTransportBarLoopToggleTests
         public PlaybackState State => PlaybackState.Paused;
         public TimeSpan Position => TimeSpan.Zero;
         public TimeSpan Duration => TimeSpan.Zero;
+        public BufferedRange? BufferedRange => null;
         public MediaInfo? MediaInfo => null;
         public bool SupportsVolumeControl => false;
         public float Volume { get; set; } = 1.0f;

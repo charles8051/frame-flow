@@ -173,6 +173,7 @@ public sealed class FrameFlowSeekBarDragTests
         public TimeSpan Position { get; set; }
 
         public TimeSpan Duration => TimeSpan.FromSeconds(100);
+        public BufferedRange? BufferedRange => null;
 
         public Task<Result> SeekAsync(TimeSpan position, CancellationToken cancellationToken = default)
         {

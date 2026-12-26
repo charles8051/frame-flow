@@ -877,6 +877,7 @@ public sealed class ChromeReattachTests
 
         public TimeSpan Position => TimeSpan.Zero;
         public TimeSpan Duration => TimeSpan.Zero;
+        public BufferedRange? BufferedRange => null;
         public bool SupportsVolumeControl => true;
         public float Volume { get; set; } = 1.0f;
         public bool Muted { get; set; }

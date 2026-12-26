@@ -4,6 +4,7 @@
 using System.Runtime.ExceptionServices;
 using FrameFlow.Media;
 using FrameFlow.Playback;
+using FrameFlow.Playback.Core;
 using FrameFlow.Playback.Diagnostics;
 
 namespace FrameFlow.Player;
@@ -36,11 +37,23 @@ internal sealed class PlaylistMediaPlayerCore : IMediaPlayer
         StateTransition<PlaybackState>,
         PlaybackState
     > _stateChanged;
+    private readonly ReconnectSupervisor? _reconnectSupervisor;
+    private readonly object _reconnectGate = new();
+    private long _reconnectGeneration;
+#pragma warning disable CA2213 // Disposed in TearDownAsync via FaultCollector.
+    private readonly IDisposable? _reconnectErrorSub;
+    private readonly IDisposable? _reconnectTransitionSub;
+    private readonly IDisposable? _reconnectStateSub;
+    private CancellationTokenSource? _reconnectAttemptCts;
+#pragma warning restore CA2213
+    private int _reconnectInFlight;
 
     internal PlaylistMediaPlayerCore(
         IPlaybackController controller,
         PlaylistCoordinator coordinator,
-        IAudioSink? audioSink
+        IAudioSink? audioSink,
+        ReconnectOptions? reconnectOptions = null,
+        TimeProvider? timeProvider = null
     )
     {
         _controller = controller;
@@ -53,6 +66,23 @@ internal sealed class PlaylistMediaPlayerCore : IMediaPlayer
             controller.PlaybackStateChanged,
             t => t.Current
         );
+
+        if (reconnectOptions is not null)
+        {
+            _reconnectSupervisor = new ReconnectSupervisor(reconnectOptions, timeProvider);
+            _reconnectAttemptCts = new CancellationTokenSource();
+            _reconnectErrorSub = controller.ErrorOccurred.Subscribe(OnErrorForReconnect);
+            _reconnectTransitionSub = coordinator.SourceTransitioned.Subscribe(_ =>
+            {
+                _reconnectSupervisor.Reset();
+                CancelPendingReconnect();
+            });
+            _reconnectStateSub = controller.PlaybackStateChanged.Subscribe(t =>
+            {
+                if (t.Current is PlaybackState.Paused or PlaybackState.Idle or PlaybackState.Unloaded)
+                    CancelPendingReconnect();
+            });
+        }
     }
 
     // ── IMediaTransport: state ─────────────────────────────────────────────────
@@ -60,6 +90,7 @@ internal sealed class PlaylistMediaPlayerCore : IMediaPlayer
     public PlaybackState State => _controller.State;
     public TimeSpan Position => _controller.Position;
     public TimeSpan Duration => _coordinator.CurrentDuration;
+    public BufferedRange? BufferedRange => GetDiagnostics().BufferedRange;
 
     // Null while nothing is loaded, matching IPlaybackController.MediaInfo. It used to throw,
     // which made a reachable state look like a caller error and cost FrameFlowStreamSummary a
@@ -78,7 +109,118 @@ internal sealed class PlaylistMediaPlayerCore : IMediaPlayer
     public IObservable<StateTransition<RepeatMode>> RepeatModeChanged =>
         _controller.RepeatModeChanged;
 
-    public PlaybackDiagnosticsSnapshot GetDiagnostics() => _controller.GetDiagnostics();
+    public PlaybackDiagnosticsSnapshot GetDiagnostics()
+    {
+        var snapshot = _controller.GetDiagnostics();
+        var buffered = BufferedRangeCalculator.Compute(
+            snapshot.Position,
+            snapshot.Duration,
+            snapshot.Pipeline.Stream.Demux.LatestPacketPts,
+            snapshot.Pipeline.Stream.Demux.EndOfStreamReached
+        );
+        return buffered is null ? snapshot : snapshot with { BufferedRange = buffered };
+    }
+
+    private void CancelPendingReconnect()
+    {
+        CancellationTokenSource? previous;
+        lock (_reconnectGate)
+        {
+            _reconnectGeneration++;
+            previous = _reconnectAttemptCts;
+            _reconnectAttemptCts = _dispose.HasBegun ? null : new CancellationTokenSource();
+            previous?.Cancel();
+        }
+        previous?.Dispose();
+    }
+
+    private void OnErrorForReconnect(PlaybackError error)
+    {
+        var supervisor = _reconnectSupervisor;
+        if (supervisor is null || _dispose.HasBegun)
+            return;
+
+        if (!ReconnectPolicy.IsTransient(error.Category))
+            return;
+
+        var source = _coordinator.CurrentSource;
+        if (source?.Uri is null)
+            return;
+
+        if (Interlocked.CompareExchange(ref _reconnectInFlight, 1, 0) != 0)
+            return;
+
+        long generation;
+        CancellationTokenSource? linked;
+        lock (_reconnectGate)
+        {
+            if (_dispose.HasBegun || _reconnectAttemptCts is null)
+            {
+                Volatile.Write(ref _reconnectInFlight, 0);
+                return;
+            }
+            generation = _reconnectGeneration;
+#pragma warning disable CA2000 // Disposed inside RunReconnectAsync.
+            linked = CancellationTokenSource.CreateLinkedTokenSource(_reconnectAttemptCts.Token);
+#pragma warning restore CA2000
+        }
+
+        _ = RunReconnectAsync(supervisor, source, error, generation, linked);
+    }
+
+    private async Task RunReconnectAsync(
+        ReconnectSupervisor supervisor,
+        IMediaSource source,
+        PlaybackError error,
+        long expectedGeneration,
+        CancellationTokenSource attemptCts
+    )
+    {
+        using var _ = attemptCts;
+        try
+        {
+            await supervisor
+                .RunRecoveryLoopAsync(
+                    error,
+                    async ct =>
+                    {
+                        if (
+                            _dispose.HasBegun
+                            || Volatile.Read(ref _reconnectGeneration) != expectedGeneration
+                            || !ReferenceEquals(_coordinator.CurrentSource, source)
+                            || _controller.State is PlaybackState.Paused or PlaybackState.Idle or PlaybackState.Unloaded
+                        )
+                        {
+                            return Result.Fail(ErrorCategory.InvalidOperation, "Playback stopped or source changed.");
+                        }
+
+                        var load = await _controller.LoadAsync(source, ct).ConfigureAwait(false);
+                        if (!load.IsSuccess)
+                            return load;
+
+                        if (
+                            _dispose.HasBegun
+                            || Volatile.Read(ref _reconnectGeneration) != expectedGeneration
+                            || !ReferenceEquals(_coordinator.CurrentSource, source)
+                        )
+                        {
+                            return Result.Fail(ErrorCategory.InvalidOperation, "Playback stopped or source changed.");
+                        }
+                        return await _controller.PlayAsync(ct).ConfigureAwait(false);
+                    },
+                    attemptCts.Token
+                )
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // Cancelled by pause, unload, source transition, or player disposal.
+        }
+        finally
+        {
+            Volatile.Write(ref _reconnectInFlight, 0);
+        }
+    }
 
     // Same shape as MediaPlayerCore: forward to the sink when it implements
     // IVolumeControl, otherwise keep the write locally so the getters
@@ -531,11 +673,25 @@ internal sealed class PlaylistMediaPlayerCore : IMediaPlayer
     private async ValueTask TearDownAsync()
     {
         var failures = new FaultCollector();
+        failures.Run(CancelPendingReconnect);
+        failures.Run(() => _reconnectErrorSub?.Dispose());
+        failures.Run(() => _reconnectTransitionSub?.Dispose());
+        failures.Run(() => _reconnectStateSub?.Dispose());
         await failures.RunAsync(() => _controller.DisposeAsync()).ConfigureAwait(false);
         failures.Run(_coordinator.Dispose);
         failures.Run(_loopRange.Dispose);
         failures.Run(_volumeChanged.Dispose);
         failures.Run(_mutedChanged.Dispose);
+        failures.Run(() =>
+        {
+            CancellationTokenSource? cts;
+            lock (_reconnectGate)
+            {
+                cts = _reconnectAttemptCts;
+                _reconnectAttemptCts = null;
+            }
+            cts?.Dispose();
+        });
         failures.ThrowIfAny();
     }
 }
