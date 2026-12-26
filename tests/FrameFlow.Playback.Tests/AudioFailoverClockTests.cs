@@ -205,4 +205,26 @@ public sealed class AudioFailoverClockTests
         audio.SetLatest(TimeSpan.FromSeconds(2.25));
         Assert.Equal(TimeSpan.FromSeconds(2.25), clock.Latest);
     }
+
+    [Fact]
+    public async Task StaleDrainGeneration_AfterResetOrSeek_IsIgnored()
+    {
+        var time = new FakeTimeProvider();
+        var audio = new StoppedAtClock(TimeSpan.FromSeconds(4.0));
+        await using var clock = new AudioFailoverClockSource(audio, time);
+
+        var run1Gen = clock.ResetForRun(paused: false);
+        var run2Gen = clock.ResetForRun(paused: false);
+        Assert.NotEqual(run1Gen, run2Gen);
+
+        // Stale notification from run 1 cannot hand off run 2.
+        clock.NotifyAudioDrained(run1Gen);
+        Assert.False(clock.IsHandedOff);
+
+        // Seek advances generation again, invalidating run 2's notification as well.
+        clock.SeekBaseline(TimeSpan.FromSeconds(1.0));
+        clock.NotifyAudioDrained(run2Gen);
+        Assert.False(clock.IsHandedOff);
+        Assert.Equal(TimeSpan.FromSeconds(1.0), clock.Latest);
+    }
 }

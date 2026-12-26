@@ -78,7 +78,7 @@ internal sealed class SubstrateMediaOpener : IItemMediaOpener
     /// Called once when the audio branch has delivered all buffers and
     /// <see cref="IAudioSink.DrainAsync"/> completes cleanly for the current run (#671).
     /// </summary>
-    public Action? OnAudioDrained { get; init; }
+    public Action<long>? OnAudioDrainedForGeneration { get; init; }
 
     public required ILoggerFactory LoggerFactory { get; init; }
 
@@ -187,6 +187,14 @@ internal sealed class SubstrateMedia : IItemMedia
     private CancellationTokenSource? _audioDrainCts;
     private Task? _audioDrainTask;
     private long _audioDrainRunId;
+    private long _audioDrainClockGeneration;
+
+    /// <summary>Captures the failover clock generation for the run about to start (#671).</summary>
+    internal void SetAudioDrainGeneration(long generation)
+    {
+        lock (_audioDrainGate)
+            _audioDrainClockGeneration = generation;
+    }
 
     private SubstrateMedia(
         SubstrateMediaOpener settings,
@@ -1062,7 +1070,7 @@ internal sealed class SubstrateMedia : IItemMedia
             if (_settings.AudioConfigurator is not null)
                 chain = _settings.AudioConfigurator(chain);
             var audioSinkNode = _settings.AudioSink!.AsSinkNode("audio-sink");
-            if (hasVideo && _settings.OnAudioDrained is not null)
+            if (hasVideo && _settings.OnAudioDrainedForGeneration is not null)
                 audioSinkNode.OnInputCompleted = StartAudioDrainForCurrentRun;
             chain.To(audioSinkNode);
         }
@@ -1077,16 +1085,18 @@ internal sealed class SubstrateMedia : IItemMedia
 
         CancellationTokenSource? drainCts;
         long runId;
+        long clockGen;
         lock (_audioDrainGate)
         {
             if (_audioDrainTask is not null || _audioDrainCts is not { } cts || cts.IsCancellationRequested)
                 return;
             drainCts = cts;
             runId = _audioDrainRunId;
-            _audioDrainTask = DrainAndNotifyAsync(audioSink, runId, drainCts.Token);
+            clockGen = _audioDrainClockGeneration;
+            _audioDrainTask = DrainAndNotifyAsync(audioSink, runId, clockGen, drainCts.Token);
         }
 
-        async Task DrainAndNotifyAsync(IAudioSink sink, long expectedRunId, CancellationToken ct)
+        async Task DrainAndNotifyAsync(IAudioSink sink, long expectedRunId, long expectedClockGen, CancellationToken ct)
         {
             await sink.DrainAsync(ct).ConfigureAwait(false);
             if (ct.IsCancellationRequested)
@@ -1096,7 +1106,10 @@ internal sealed class SubstrateMedia : IItemMedia
                 if (_audioDrainRunId != expectedRunId)
                     return;
             }
-            _settings.OnAudioDrained?.Invoke();
+            // Checked atomically against AudioFailoverClockSource's own generation under its lock,
+            // so even a BeginRun/SeekBaseline landing right after releasing _audioDrainGate rejects
+            // this stale notification.
+            _settings.OnAudioDrainedForGeneration?.Invoke(expectedClockGen);
         }
     }
 

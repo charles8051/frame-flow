@@ -1342,7 +1342,7 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
             // (#824). The post never blocks the pacer's thread.
             OnPacerFaulted = ex => Post(new Input.Faulted(ex)),
             OnFlushingDecoders = token => OnFlushingDecoders?.Invoke(token),
-            OnAudioDrained = () => _failoverClock?.NotifyAudioDrained(),
+            OnAudioDrainedForGeneration = gen => _failoverClock?.NotifyAudioDrained(gen),
             LoggerFactory = _loggerFactory,
         };
 
@@ -1373,7 +1373,9 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
                 (outcome, onlyUntimed) => Post(new Input.StillWalkEnded(start.Run, outcome, onlyUntimed))
             )
             : null;
-        _failoverClock?.ResetForRun(_clock.IsPaused);
+        var clockGen = _failoverClock?.ResetForRun(_clock.IsPaused) ?? 0;
+        if (_media is SubstrateMedia sm)
+            sm.SetAudioDrainGeneration(clockGen);
         _media!.BeginRun(timeline, start.Graph, start.Floor, start.End, start.HoldForSettle, still, () => Post(new Input.AudioBlocks(start.Run)));
         _logger.LogDebug(RunLaunchedMessage, start.Run, timeline);
 

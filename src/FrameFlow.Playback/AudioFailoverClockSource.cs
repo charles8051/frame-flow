@@ -23,6 +23,7 @@ internal sealed class AudioFailoverClockSource : IClockSource, ISeekableClock, I
     private readonly TimeProvider _timeProvider;
     private readonly Lock _gate = new();
     private AudioEndClockState _state = AudioEndClockState.Initial;
+    private long _generation;
 
     // Swapped under _gate and cancelled without disposing so concurrent waiters can safely observe
     // tokens captured just before a transition (matching WallClockSource / ClockSelectVideoSink).
@@ -166,6 +167,18 @@ internal sealed class AudioFailoverClockSource : IClockSource, ISeekableClock, I
     /// </summary>
     public void NotifyAudioDrained()
     {
+        long gen;
+        lock (_gate)
+            gen = _generation;
+        NotifyAudioDrained(gen);
+    }
+
+    /// <summary>
+    /// Anchors the monotonic continuation at the audio clock's current drained position if and only
+    /// if <paramref name="expectedGeneration"/> still matches the current run/seek generation.
+    /// </summary>
+    public void NotifyAudioDrained(long expectedGeneration)
+    {
         if (Volatile.Read(ref _disposed) != 0)
             return;
 
@@ -175,7 +188,7 @@ internal sealed class AudioFailoverClockSource : IClockSource, ISeekableClock, I
         CancellationTokenSource? toCancel = null;
         lock (_gate)
         {
-            if (_state.HandedOff)
+            if (_generation != expectedGeneration || _state.HandedOff)
                 return;
             _state = _state.OnAudioDrained(drainedPosition, now);
             toCancel = SwapRecheckUnderLock();
@@ -218,12 +231,17 @@ internal sealed class AudioFailoverClockSource : IClockSource, ISeekableClock, I
         toCancel?.Cancel();
     }
 
-    /// <summary>Returns to following the audio clock for a new run (seek or loop rewind).</summary>
-    public void ResetForRun(bool paused)
+    /// <summary>
+    /// Returns to following the audio clock for a new run (seek or loop rewind) and returns the
+    /// new generation token so stale drain notifications from earlier runs are ignored.
+    /// </summary>
+    public long ResetForRun(bool paused)
     {
+        long gen;
         CancellationTokenSource? toCancel = null;
         lock (_gate)
         {
+            gen = ++_generation;
             var next = _state.ResetForRun(paused);
             if (next != _state)
             {
@@ -232,6 +250,7 @@ internal sealed class AudioFailoverClockSource : IClockSource, ISeekableClock, I
             }
         }
         toCancel?.Cancel();
+        return gen;
     }
 
     /// <inheritdoc/>
@@ -240,6 +259,7 @@ internal sealed class AudioFailoverClockSource : IClockSource, ISeekableClock, I
         CancellationTokenSource? toCancel;
         lock (_gate)
         {
+            _generation++;
             _state = _state.ResetForRun(_state.Paused);
             toCancel = SwapRecheckUnderLock();
         }
