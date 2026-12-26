@@ -74,6 +74,11 @@ public interface IMuxer : IAsyncDisposable
     /// <see cref="AddStreamCopy"/>), rebasing timestamps relative to
     /// <paramref name="timestampOffset"/> and rescaling into the output stream time base.
     /// </summary>
+    /// <remarks>
+    /// Copies compressed payload, timestamps, duration, and the keyframe flag. Packet side data
+    /// (such as <c>AV_PKT_DATA_SKIP_SAMPLES</c> for encoder-delay trimming) is not yet carried by
+    /// <see cref="DemuxPacket"/> and is therefore not preserved.
+    /// </remarks>
     ValueTask WriteAsync(
         DemuxPacket packet,
         int outputStreamIndex,

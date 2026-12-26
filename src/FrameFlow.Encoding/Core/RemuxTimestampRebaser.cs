@@ -7,7 +7,7 @@ namespace FrameFlow.Encoding.Core;
 internal readonly record struct MuxedTimestamps(long Pts, long Dts, long Duration);
 
 /// <summary>Per-stream monotonic DTS state for lossless stream-copy remuxing.</summary>
-internal readonly record struct RemuxStreamState(long? LastOutputDts);
+internal readonly record struct RemuxStreamState(long? LastOutputDts, long LastOutputDuration = 1);
 
 /// <summary>Decision returned by <see cref="TrimWindowFilter.Decide"/> for a demuxed packet.</summary>
 internal enum TrimWindowAction
@@ -85,14 +85,15 @@ internal static class RemuxTimestampRebaser
                 ? Math.Max(1L, RescaleTicksToStream(duration.Ticks, dstNum, dstDen))
                 : 0L;
 
+        var nextDuration = outDuration > 0 ? outDuration : Math.Max(1L, state.LastOutputDuration);
         if (!hasDts && !hasPts)
         {
             if (state.LastOutputDts is { } lastOnly)
             {
-                var nextTs = lastOnly + 1;
-                return (new RemuxStreamState(nextTs), new MuxedTimestamps(nextTs, nextTs, outDuration));
+                var nextTs = lastOnly + Math.Max(1L, state.LastOutputDuration);
+                return (new RemuxStreamState(nextTs, nextDuration), new MuxedTimestamps(nextTs, nextTs, outDuration));
             }
-            return (state, new MuxedTimestamps(noPtsValue, noPtsValue, outDuration));
+            return (new RemuxStreamState(null, nextDuration), new MuxedTimestamps(noPtsValue, noPtsValue, outDuration));
         }
 
         var dtsTicks = hasDts ? (dts - origin).Ticks : (pts - origin).Ticks;
@@ -107,7 +108,7 @@ internal static class RemuxTimestampRebaser
         if (outPts < outDts)
             outPts = outDts;
 
-        return (new RemuxStreamState(outDts), new MuxedTimestamps(outPts, outDts, outDuration));
+        return (new RemuxStreamState(outDts, nextDuration), new MuxedTimestamps(outPts, outDts, outDuration));
     }
 }
 
@@ -132,6 +133,9 @@ internal static class TrimWindowFilter
 
         if (!state.Started)
         {
+            if (start is { } startTime && hasPacketTime && packetTime < startTime)
+                return (state, TrimWindowAction.Skip);
+
             if (hasVideo && !(isVideoStream && isKeyFrame))
                 return (state, TrimWindowAction.Skip);
 

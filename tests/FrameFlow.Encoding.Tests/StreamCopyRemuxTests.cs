@@ -67,7 +67,7 @@ public sealed class StreamCopyRemuxTests
         Assert.True(p1.Pts >= p1.Dts);
         Assert.Equal(0, p1.Duration);
 
-        // Missing timestamps advance monotonically once a stream has started.
+        // Missing timestamps advance by the previous packet's duration (3600 ticks) once started.
         (_, var p2) = RemuxTimestampRebaser.RebasePacket(
             state,
             pts: TimeSpan.Zero,
@@ -80,7 +80,7 @@ public sealed class StreamCopyRemuxTests
             dstDen: 90000,
             noPtsValue: NoPts
         );
-        Assert.Equal(p1.Dts + 1, p2.Dts);
+        Assert.Equal(p1.Dts + 3600, p2.Dts);
         Assert.Equal(p2.Dts, p2.Pts);
     }
 
@@ -134,7 +134,12 @@ public sealed class StreamCopyRemuxTests
         Assert.Equal(TrimWindowAction.Skip, v0);
         Assert.False(state.Started);
 
-        // First video keyframe starts and latches origin.
+        // Keyframe strictly before requested start is also skipped.
+        (state, var vEarlyKey) = TrimWindowFilter.Decide(state, start, end, true, true, true, TimeSpan.FromSeconds(1.95), true);
+        Assert.Equal(TrimWindowAction.Skip, vEarlyKey);
+        Assert.False(state.Started);
+
+        // First video keyframe at or after start latches origin.
         (state, var v1) = TrimWindowFilter.Decide(state, start, end, true, true, true, TimeSpan.FromSeconds(2.0), true);
         Assert.Equal(TrimWindowAction.Write, v1);
         Assert.True(state.Started);

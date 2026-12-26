@@ -30,8 +30,13 @@ public static class Muxer
     /// <summary>
     /// Losslessly remuxes (stream-copies) video and audio streams from <paramref name="sourcePath"/>
     /// into an MP4 file at <paramref name="destinationPath"/>, optionally trimmed to
-    /// [<paramref name="start"/>, <paramref name="end"/>) aligned on the starting keyframe.
+    /// [<paramref name="start"/>, <paramref name="end"/>) starting at the first keyframe (for
+    /// video) or packet (for audio-only) at or after <paramref name="start"/>.
     /// </summary>
+    /// <remarks>
+    /// Packet side data (such as <c>AV_PKT_DATA_SKIP_SAMPLES</c>) is not yet carried by
+    /// <see cref="DemuxPacket"/> and is not preserved on remux.
+    /// </remarks>
     public static Task<string> RemuxAsync(
         string sourcePath,
         string destinationPath,
@@ -56,8 +61,13 @@ public static class Muxer
     /// <summary>
     /// Losslessly remuxes (stream-copies) video and audio streams from <paramref name="source"/>
     /// into an MP4 file at <paramref name="destinationPath"/>, optionally trimmed to
-    /// [<paramref name="start"/>, <paramref name="end"/>) aligned on the starting keyframe.
+    /// [<paramref name="start"/>, <paramref name="end"/>) starting at the first keyframe (for
+    /// video) or packet (for audio-only) at or after <paramref name="start"/>.
     /// </summary>
+    /// <remarks>
+    /// Packet side data (such as <c>AV_PKT_DATA_SKIP_SAMPLES</c>) is not yet carried by
+    /// <see cref="DemuxPacket"/> and is not preserved on remux.
+    /// </remarks>
     public static async Task<string> RemuxAsync(
         IMediaSource source,
         string destinationPath,
