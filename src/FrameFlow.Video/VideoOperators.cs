@@ -4,6 +4,7 @@
 using FrameFlow.Decoding;
 using FrameFlow.Graph;
 using FrameFlow.Media;
+using FrameFlow.Video.Core;
 
 namespace FrameFlow.Video;
 
@@ -278,5 +279,276 @@ public static class VideoOperators
             // sws_scale reads the input's pixels on the CPU (#435).
             domains: FrameDomainRule.CpuOnly
         );
+    }
+
+    /// <summary>
+    /// Builds an operator node that crops each packed 32-bit CPU frame (<see cref="PixelFormat.Bgra32"/>
+    /// or <see cref="PixelFormat.Rgba32"/>) to the specified rectangle.
+    /// </summary>
+    public static OperatorNode<IVideoFrame, IVideoFrame> Crop(
+        string id,
+        int x,
+        int y,
+        int width,
+        int height
+    )
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        ArgumentOutOfRangeException.ThrowIfNegative(x);
+        ArgumentOutOfRangeException.ThrowIfNegative(y);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(width);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(height);
+
+        return new OperatorNode<IVideoFrame, IVideoFrame>(
+            id,
+            (input, ct) =>
+            {
+                var src = RequirePacked32Cpu(input, id);
+                VideoGeometryCore.ValidateCrop(input.Width, input.Height, x, y, width, height);
+                var output = CpuVideoFrame.Create(
+                    input.Format,
+                    width,
+                    height,
+                    input.Pts,
+                    input.Duration,
+                    input.Timeline,
+                    (Src: src, X: x, Y: y),
+                    static (planes, s) =>
+                        VideoGeometryCore.CropPacked32(
+                            s.Src.PlaneY.Span,
+                            s.Src.StrideY,
+                            planes.Y,
+                            planes.StrideY,
+                            s.X,
+                            s.Y,
+                            planes.Width,
+                            planes.Height
+                        ),
+                    sampleAspectRatio: input.SampleAspectRatio,
+                    rotation: input.Rotation,
+                    colorRange: input.ColorRange,
+                    colorMatrix: input.ColorMatrix
+                );
+                return ValueTask.FromResult<IVideoFrame?>(output);
+            },
+            holding: FrameHolding.Boundary,
+            domains: FrameDomainRule.CpuOnly
+        );
+    }
+
+    /// <summary>
+    /// Builds an operator node that rotates each packed 32-bit CPU frame orthogonally clockwise.
+    /// </summary>
+    public static OperatorNode<IVideoFrame, IVideoFrame> Rotate(
+        string id,
+        VideoRotation rotation
+    )
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        if (!Enum.IsDefined(rotation))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(rotation),
+                rotation,
+                "Undefined VideoRotation value."
+            );
+        }
+
+        return new OperatorNode<IVideoFrame, IVideoFrame>(
+            id,
+            (input, ct) =>
+            {
+                var src = RequirePacked32Cpu(input, id);
+                var (dstWidth, dstHeight) = VideoGeometryCore.RotateDimensions(
+                    input.Width,
+                    input.Height,
+                    rotation
+                );
+                var output = CpuVideoFrame.Create(
+                    input.Format,
+                    dstWidth,
+                    dstHeight,
+                    input.Pts,
+                    input.Duration,
+                    input.Timeline,
+                    (Src: src, SrcW: input.Width, SrcH: input.Height, Rotation: rotation),
+                    static (planes, s) =>
+                        VideoGeometryCore.RotatePacked32(
+                            s.Src.PlaneY.Span,
+                            s.SrcW,
+                            s.SrcH,
+                            s.Src.StrideY,
+                            planes.Y,
+                            planes.StrideY,
+                            s.Rotation
+                        ),
+                    sampleAspectRatio: VideoGeometryCore.RotateSampleAspectRatio(
+                        input.SampleAspectRatio,
+                        rotation
+                    ),
+                    rotation: input.Rotation,
+                    colorRange: input.ColorRange,
+                    colorMatrix: input.ColorMatrix
+                );
+                return ValueTask.FromResult<IVideoFrame?>(output);
+            },
+            holding: FrameHolding.Boundary,
+            domains: FrameDomainRule.CpuOnly
+        );
+    }
+
+    /// <summary>
+    /// Builds an operator node that mirrors each packed 32-bit CPU frame horizontally, vertically, or both.
+    /// </summary>
+    public static OperatorNode<IVideoFrame, IVideoFrame> Flip(string id, VideoFlip flip)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        if ((flip & ~VideoFlip.Both) != 0)
+            throw new ArgumentOutOfRangeException(nameof(flip), flip, "Undefined VideoFlip flags.");
+
+        return new OperatorNode<IVideoFrame, IVideoFrame>(
+            id,
+            (input, ct) =>
+            {
+                var src = RequirePacked32Cpu(input, id);
+                var output = CpuVideoFrame.Create(
+                    input.Format,
+                    input.Width,
+                    input.Height,
+                    input.Pts,
+                    input.Duration,
+                    input.Timeline,
+                    (Src: src, Flip: flip),
+                    static (planes, s) =>
+                        VideoGeometryCore.FlipPacked32(
+                            s.Src.PlaneY.Span,
+                            planes.Width,
+                            planes.Height,
+                            s.Src.StrideY,
+                            planes.Y,
+                            planes.StrideY,
+                            s.Flip
+                        ),
+                    sampleAspectRatio: input.SampleAspectRatio,
+                    rotation: input.Rotation,
+                    colorRange: input.ColorRange,
+                    colorMatrix: input.ColorMatrix
+                );
+                return ValueTask.FromResult<IVideoFrame?>(output);
+            },
+            holding: FrameHolding.Boundary,
+            domains: FrameDomainRule.CpuOnly
+        );
+    }
+
+    /// <summary>
+    /// Builds an operator node that pads each packed 32-bit CPU frame to <paramref name="width"/>
+    /// × <paramref name="height"/> using <paramref name="fill"/> (defaults to opaque black).
+    /// </summary>
+    public static OperatorNode<IVideoFrame, IVideoFrame> Pad(
+        string id,
+        int width,
+        int height,
+        FrameColor? fill = null,
+        int? offsetX = null,
+        int? offsetY = null
+    )
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(width);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(height);
+        if (offsetX is { } ox)
+            ArgumentOutOfRangeException.ThrowIfNegative(ox, nameof(offsetX));
+        if (offsetY is { } oy)
+            ArgumentOutOfRangeException.ThrowIfNegative(oy, nameof(offsetY));
+
+        var resolvedFill = fill ?? FrameColor.Black;
+        return new OperatorNode<IVideoFrame, IVideoFrame>(
+            id,
+            (input, ct) =>
+            {
+                var src = RequirePacked32Cpu(input, id);
+                var (x, y) = VideoGeometryCore.ComputePadOffsets(
+                    input.Width,
+                    input.Height,
+                    width,
+                    height,
+                    offsetX,
+                    offsetY
+                );
+                var packed = VideoGeometryCore.PackColor(resolvedFill, input.Format);
+                var output = CpuVideoFrame.Create(
+                    input.Format,
+                    width,
+                    height,
+                    input.Pts,
+                    input.Duration,
+                    input.Timeline,
+                    (Src: src, SrcW: input.Width, SrcH: input.Height, X: x, Y: y, Color: packed),
+                    static (planes, s) =>
+                        VideoGeometryCore.PadPacked32(
+                            s.Src.PlaneY.Span,
+                            s.SrcW,
+                            s.SrcH,
+                            s.Src.StrideY,
+                            planes.Y,
+                            planes.Width,
+                            planes.Height,
+                            planes.StrideY,
+                            s.X,
+                            s.Y,
+                            s.Color
+                        ),
+                    sampleAspectRatio: input.SampleAspectRatio,
+                    rotation: input.Rotation,
+                    colorRange: input.ColorRange,
+                    colorMatrix: input.ColorMatrix
+                );
+                return ValueTask.FromResult<IVideoFrame?>(output);
+            },
+            holding: FrameHolding.Boundary,
+            domains: FrameDomainRule.CpuOnly
+        );
+    }
+
+    /// <summary>
+    /// Builds an operator node that decimates frame cadence to at most <paramref name="maxFps"/>
+    /// frames per second, forwarding kept frames in place across both CPU and GPU domains.
+    /// </summary>
+    public static OperatorNode<IVideoFrame, IVideoFrame> SampleFps(string id, double maxFps)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        var initial = FrameRateSampler.FromMaxFps(maxFps);
+        var state = initial;
+
+        return new OperatorNode<IVideoFrame, IVideoFrame>(
+            id,
+            (input, ct) =>
+            {
+                (state, var emit) = state.Step(input.Timeline, input.Pts);
+                return ValueTask.FromResult<IVideoFrame?>(emit ? input : null);
+            },
+            holding: FrameHolding.InFlight,
+            domains: FrameDomainRule.Any,
+            cleanup: () =>
+            {
+                state = initial.Reset();
+                return ValueTask.CompletedTask;
+            }
+        );
+    }
+
+    private static CpuFrameData RequirePacked32Cpu(IVideoFrame input, string id)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        if (!VideoGeometryCore.IsSupportedPacked32(input.Format))
+        {
+            throw new NotSupportedException(
+                $"VideoOperators node '{id}' supports packed 32-bit formats (Bgra32, Rgba32), got {input.Format}. "
+                    + "Insert VideoOperators.ConvertPixelFormat(id, PixelFormat.Bgra32) before this node."
+            );
+        }
+
+        return input.ToCpu();
     }
 }
