@@ -17,6 +17,9 @@ public sealed class SubstrateSessionStillTests
     private static readonly TimeSpan At3 = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan At6 = TimeSpan.FromSeconds(6);
 
+    // A warm-up of an item that has played does nothing, and is stepped behind all that was queued before it.
+    private static Task SteppedSoFarAsync(ItemRuntimeRig rig) => rig.Session.WarmUpAsync().AsTask().WaitAsync(Bound);
+
     [Fact]
     public async Task APausedSeek_LandsOnItsFrame_WithTheClockOnTheTargetAndTheAudioSilent()
     {
@@ -149,6 +152,7 @@ public sealed class SubstrateSessionStillTests
         );
         Assert.Equal(2, rig.Media.Runs);
         Assert.Equal(timeline, rig.Media.RunTimelines[^1]);
+        await SteppedSoFarAsync(rig);
         Assert.Empty(rig.EndsOfStream);
         Assert.Empty(rig.Log.Violations);
     }
@@ -172,6 +176,7 @@ public sealed class SubstrateSessionStillTests
         );
         Assert.Equal(1, rig.Media.Runs);
         Assert.Equal(timeline, rig.Media.RunTimelines[^1]);
+        await SteppedSoFarAsync(rig);
         Assert.Empty(rig.EndsOfStream);
         Assert.Empty(rig.Log.Violations);
     }
@@ -190,6 +195,7 @@ public sealed class SubstrateSessionStillTests
         Assert.Equal("BeginRun(Rebuild, floor 3, end none, hold False)", rig.Log.Of("BeginRun(")[^1]);
         Assert.Equal("SetGates(Open)", rig.Log.Of("SetGates(")[^1]);
         Assert.Equal("Audio.Resume", rig.Log.Of("Audio.")[^1]);
+        await SteppedSoFarAsync(rig);
         Assert.Empty(rig.EndsOfStream);
         Assert.Empty(rig.Log.Violations);
     }
