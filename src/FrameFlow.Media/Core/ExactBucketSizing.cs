@@ -32,10 +32,11 @@ internal static class ExactBucketSizing
         if (bytes >= ExactThresholdBytes)
             return minimumLength;
 
-        // Round smaller buffers up to a power-of-two octave step (base step >= 256 bytes, or
+        // Round smaller buffers up to a power-of-two octave step (baseStep >= 256 bytes, or
         // floorPow2(minimumLength) / 16) so every bucket is strictly idempotent across octave
-        // boundaries (a multiple of 2^(k-4) in [2^k, 2^(k+1)] is also a multiple of 2^(k-3) at 2^(k+1))
-        // with <= 6.25% waste.
+        // boundaries (a multiple of 2^(k-4) in [2^k, 2^(k+1)] is also a multiple of 2^(k-3) at 2^(k+1)).
+        // Waste is <= 6.25% in the octave-stepped range (minimumLength >= 16 * baseStep); smaller
+        // requests round up to a multiple of baseStep.
         int baseStep = (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(256 / elementSizeBytes, 1));
         int floorPow2 = 1 << BitOperations.Log2((uint)minimumLength);
         int step = Math.Max(baseStep, floorPow2 >> 4);
