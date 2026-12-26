@@ -595,21 +595,16 @@ internal sealed unsafe class D3D12YuvSharedConverter : IViewSizedRing, IDisposab
     }
 
     /// <summary>
-    /// Resizes the draw target and the ring for the size the view draws the frame at (#774). The
-    /// devices, the root signature, the pipeline state and the draw slots are kept. The ring is new,
-    /// so the caller imports it again.
-    /// </summary>
-    /// <returns>
-    /// The old draw target and ring, for the caller to dispose off the UI thread once it has detached
-    /// their compositor imports; the disposal waits for the GPU work that used them.
-    /// <see langword="null"/> when the converter is lost or disposed, or allocating the new parts
-    /// failed; the converter is then unchanged.
-    /// </returns>
-    /// <summary>
     /// Updates the converter in place for a frame of another size (#806), resizing its ring only when
     /// <paramref name="ring"/> differs from <see cref="Ring"/>. The devices, pipeline state, and
     /// shaders are kept.
     /// </summary>
+    /// <returns>
+    /// <see langword="true"/> when the converter was updated (with <paramref name="retired"/> set
+    /// to the replaced ring when <paramref name="ring"/> differed from <see cref="Ring"/>);
+    /// <see langword="false"/> when the converter is disposed, lost, or resizing the ring failed,
+    /// leaving the converter unchanged.
+    /// </returns>
     public bool TryResize(int width, int height, RingSize ring, out IDisposable? retired)
     {
         if (_disposed || _deviceLost)
@@ -635,6 +630,17 @@ internal sealed unsafe class D3D12YuvSharedConverter : IViewSizedRing, IDisposab
         return true;
     }
 
+    /// <summary>
+    /// Resizes the draw target and the ring for the size the view draws the frame at (#774). The
+    /// devices, the root signature, the pipeline state and the draw slots are kept. The ring is new,
+    /// so the caller imports it again.
+    /// </summary>
+    /// <returns>
+    /// The old draw target and ring, for the caller to dispose off the UI thread once it has detached
+    /// their compositor imports; the disposal waits for the GPU work that used them.
+    /// <see langword="null"/> when the converter is lost or disposed, or allocating the new parts
+    /// failed; the converter is then unchanged.
+    /// </returns>
     public IDisposable? TryResizeRing(RingSize ring)
     {
         if (_disposed || _deviceLost)
