@@ -31,5 +31,6 @@
   <ItemGroup>
     <!-- The one-node test models the DirectML tests encode. -->
     <Compile Include="..\FrameFlow.Inference.Dml.Tests\OnnxModel.cs" Link="Shared\OnnxModel.cs" />
+    <Compile Include="..\Shared\InferenceProviderContractTests.cs" Link="Shared\InferenceProviderContractTests.cs" />
   </ItemGroup>
 </Project>

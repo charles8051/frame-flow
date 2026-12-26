@@ -33,4 +33,7 @@
          no native onnxruntime.dll), which is what makes that safe. -->
     <ProjectReference Include="..\..\src\FrameFlow.Inference.Ort\FrameFlow.Inference.Ort.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\Shared\InferenceProviderContractTests.cs" Link="Shared\InferenceProviderContractTests.cs" />
+  </ItemGroup>
 </Project>

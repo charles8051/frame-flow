@@ -39,4 +39,7 @@
          builds on every platform; only presenting a frame needs Direct3D. -->
     <ProjectReference Include="..\..\src\FrameFlow.Avalonia.Windows\FrameFlow.Avalonia.Windows.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\Shared\VideoSinkContractTests.cs" Link="Shared\VideoSinkContractTests.cs" />
+  </ItemGroup>
 </Project>

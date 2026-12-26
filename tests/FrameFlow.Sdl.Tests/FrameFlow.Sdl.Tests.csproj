@@ -28,4 +28,7 @@
   <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\Shared\VideoSinkContractTests.cs" Link="Shared\VideoSinkContractTests.cs" />
+  </ItemGroup>
 </Project>

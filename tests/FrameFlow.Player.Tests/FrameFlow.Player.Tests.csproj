@@ -39,5 +39,6 @@
   <ItemGroup>
     <Compile Include="..\Shared\StalledHttpSource.cs" Link="Shared\StalledHttpSource.cs" />
     <Compile Include="..\Shared\FrozenTimeProvider.cs" Link="Shared\FrozenTimeProvider.cs" />
+    <Compile Include="..\Shared\AudioSinkContractTests.cs" Link="Shared\AudioSinkContractTests.cs" />
   </ItemGroup>
 </Project>
