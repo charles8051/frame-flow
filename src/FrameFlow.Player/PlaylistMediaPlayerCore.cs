@@ -28,6 +28,9 @@ internal sealed class PlaylistMediaPlayerCore : IMediaPlayer
     private readonly IPlaybackController _controller;
     private readonly PlaylistCoordinator _coordinator;
     private readonly IAudioSink? _audioSink;
+#pragma warning disable CA2213 // Disposed in TearDownAsync via FaultCollector.
+    private readonly LoopRangeController _loopRange;
+#pragma warning restore CA2213
 
     private readonly ProjectionObservable<
         StateTransition<PlaybackState>,
@@ -44,6 +47,7 @@ internal sealed class PlaylistMediaPlayerCore : IMediaPlayer
         _coordinator = coordinator;
         _audioSink = audioSink;
         _volumeControl = audioSink as IVolumeControl;
+        _loopRange = new LoopRangeController(controller, coordinator);
 
         _stateChanged = new ProjectionObservable<StateTransition<PlaybackState>, PlaybackState>(
             controller.PlaybackStateChanged,
@@ -110,6 +114,22 @@ internal sealed class PlaylistMediaPlayerCore : IMediaPlayer
     public IObservable<float> VolumeChanged => _volumeChanged;
 
     public IObservable<bool> MutedChanged => _mutedChanged;
+
+    public LoopRange? LoopRange => _loopRange.Current;
+
+    public IObservable<LoopRange?> LoopRangeChanged => _loopRange.Changed;
+
+    public Task<Result> SetLoopRangeAsync(
+        TimeSpan? start,
+        TimeSpan? end,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (RefusalWhileUnusable("set loop range") is { } refused)
+            return Task.FromResult(Result.Fail(refused));
+
+        return _loopRange.SetAsync(start, end, cancellationToken);
+    }
 
     public float Volume
     {
@@ -513,6 +533,7 @@ internal sealed class PlaylistMediaPlayerCore : IMediaPlayer
         var failures = new FaultCollector();
         await failures.RunAsync(() => _controller.DisposeAsync()).ConfigureAwait(false);
         failures.Run(_coordinator.Dispose);
+        failures.Run(_loopRange.Dispose);
         failures.Run(_volumeChanged.Dispose);
         failures.Run(_mutedChanged.Dispose);
         failures.ThrowIfAny();

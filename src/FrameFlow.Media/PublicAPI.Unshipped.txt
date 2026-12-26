@@ -400,6 +400,13 @@ FrameFlow.Media.LatestWinsFrameSlot.HasPending.get -> bool
 FrameFlow.Media.LatestWinsFrameSlot.LatestWinsFrameSlot() -> void
 FrameFlow.Media.LatestWinsFrameSlot.Take(System.Action<FrameFlow.Media.IVideoFrame!>? onTaken = null) -> FrameFlow.Media.IVideoFrame?
 FrameFlow.Media.LatestWinsFrameSlot.TrySet(FrameFlow.Media.IVideoFrame! frame) -> bool
+FrameFlow.Media.LoopRange
+FrameFlow.Media.LoopRange.Contains(System.TimeSpan position) -> bool
+FrameFlow.Media.LoopRange.Duration.get -> System.TimeSpan
+FrameFlow.Media.LoopRange.End.get -> System.TimeSpan
+FrameFlow.Media.LoopRange.LoopRange() -> void
+FrameFlow.Media.LoopRange.LoopRange(System.TimeSpan start, System.TimeSpan end) -> void
+FrameFlow.Media.LoopRange.Start.get -> System.TimeSpan
 FrameFlow.Media.LoopRestarted
 FrameFlow.Media.LoopRestarted.ItemDuration.get -> System.TimeSpan
 FrameFlow.Media.LoopRestarted.ItemDuration.init -> void

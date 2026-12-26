@@ -882,6 +882,9 @@ public sealed class ChromeReattachTests
         public bool Muted { get; set; }
         public IObservable<float> VolumeChanged => VolumeChangedSubject;
         public IObservable<bool> MutedChanged => MutedChangedSubject;
+        public LoopRange? LoopRange => null;
+        public IObservable<LoopRange?> LoopRangeChanged { get; } = new Subject<LoopRange?>();
+        public Task<Result> SetLoopRangeAsync(TimeSpan? start, TimeSpan? end, CancellationToken cancellationToken = default) => Task.FromResult(Result.Ok());
 
         public void SetVolume(float value)
         {

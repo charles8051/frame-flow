@@ -200,6 +200,9 @@ public sealed class FrameFlowSeekBarDragTests
         public bool Muted { get; set; }
         public IObservable<float> VolumeChanged => throw new NotSupportedException();
         public IObservable<bool> MutedChanged => throw new NotSupportedException();
+        public LoopRange? LoopRange => null;
+        public IObservable<LoopRange?> LoopRangeChanged => throw new NotSupportedException();
+        public Task<Result> SetLoopRangeAsync(TimeSpan? start, TimeSpan? end, CancellationToken cancellationToken = default) => Task.FromResult(Result.Ok());
         public IObservable<StateTransition<RepeatMode>> RepeatModeChanged => throw new NotSupportedException();
         public IObservable<PlaybackState> StateChanged => throw new NotSupportedException();
         public IObservable<TimeSpan> PositionTick => throw new NotSupportedException();

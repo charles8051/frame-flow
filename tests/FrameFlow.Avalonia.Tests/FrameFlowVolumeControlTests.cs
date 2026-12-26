@@ -196,6 +196,9 @@ public sealed class FrameFlowVolumeControlTests
 
         public IObservable<float> VolumeChanged => _volumeChanged;
         public IObservable<bool> MutedChanged => _mutedChanged;
+        public LoopRange? LoopRange => null;
+        public IObservable<LoopRange?> LoopRangeChanged { get; } = new Subject<LoopRange?>();
+        public Task<Result> SetLoopRangeAsync(TimeSpan? start, TimeSpan? end, CancellationToken cancellationToken = default) => Task.FromResult(Result.Ok());
 
         public PlaybackState State => PlaybackState.Idle;
         public TimeSpan Position => TimeSpan.Zero;
