@@ -21,7 +21,7 @@ namespace FrameFlow.Playback;
 /// <para>
 /// <b>Why a facade and not a parallel state machine.</b> The existing
 /// <c>PlaybackController</c> is substrate-agnostic in its core: the
-/// three Stateless state machines, the channel-serialized command
+/// the pure playback and coordination protocols, the channel-serialized command
 /// dispatch loop, the observable subjects, the position-ticker worker —
 /// none of it touches the graph substrate directly. The substrate-tied piece is
 /// the <c>IPlaybackSession</c> the controller delegates dataflow to.

@@ -19,10 +19,12 @@ internal sealed class ControllerRig : IAsyncDisposable
     /// <param name="sinkClaims">The claims the controller holds and releases as its dispose ends.</param>
     public ControllerRig(
         RepeatMode initialRepeatMode = RepeatMode.Off,
-        IDisposable? sinkClaims = null
+        IDisposable? sinkClaims = null,
+        PlaylistCoordinator? coordinator = null
     )
     {
-        Factory = new SessionFactory(Session);
+        Coordinator = coordinator ?? new PlaylistCoordinator([], initialRepeatMode);
+        Factory = new SessionFactory(Session, mode => Coordinator.RepeatMode = mode);
         Controller = new PlaybackControllerCore(
             NullLogger<PlaybackControllerCore>.Instance,
             Factory,
@@ -35,10 +37,12 @@ internal sealed class ControllerRig : IAsyncDisposable
         );
         Player = new PlaylistMediaPlayerCore(
             Controller,
-            new PlaylistCoordinator([], initialRepeatMode),
+            Coordinator,
             audioSink: null
         );
     }
+
+    public PlaylistCoordinator Coordinator { get; }
 
     public FakeSession Session { get; } = new();
 
@@ -55,7 +59,8 @@ internal sealed class ControllerRig : IAsyncDisposable
     /// <see cref="Reservable"/> the way a player built with an empty queue answers with the item
     /// added to it since.
     /// </summary>
-    internal sealed class SessionFactory(FakeSession session) : IPlaybackSessionFactory
+    internal sealed class SessionFactory(FakeSession session, Action<RepeatMode>? onRepeatModeChanged = null)
+        : IPlaybackSessionFactory
     {
         public IMediaSource? Reservable { get; set; }
 
@@ -63,6 +68,8 @@ internal sealed class ControllerRig : IAsyncDisposable
             session;
 
         public IMediaSource? ReserveStart() => Reservable;
+
+        public void RepeatModeChanged(RepeatMode mode) => onRepeatModeChanged?.Invoke(mode);
     }
 
     /// <summary>A session that opens whatever it is given, unless told to fail.</summary>

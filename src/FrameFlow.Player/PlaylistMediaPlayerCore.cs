@@ -69,7 +69,7 @@ internal sealed class PlaylistMediaPlayerCore : IMediaPlayer
     public IObservable<PlaybackError> ErrorOccurred => _controller.ErrorOccurred;
 
     // From the controller, as the stream is: the getter and the stream report one mode. The
-    // coordinator follows the controller rather than leading it (SetRepeatModeAsync below).
+    // coordinator follows the controller through the session factory on the dispatch loop.
     public RepeatMode RepeatMode => _controller.RepeatMode;
     public IObservable<StateTransition<RepeatMode>> RepeatModeChanged =>
         _controller.RepeatModeChanged;
@@ -146,24 +146,10 @@ internal sealed class PlaylistMediaPlayerCore : IMediaPlayer
         CancellationToken cancellationToken = default
     ) => _controller.StepAsync(direction, cancellationToken);
 
-    public async Task<Result> SetRepeatModeAsync(
+    public Task<Result> SetRepeatModeAsync(
         RepeatMode mode,
         CancellationToken cancellationToken = default
-    )
-    {
-        // The coordinator owns the loop behavior; the controller mirrors it so
-        // RepeatMode reporting stays consistent. The controller goes first: it
-        // is the one that can refuse, and a coordinator that adopted the mode
-        // anyway would run the playlist on a setting the caller was told
-        // failed. Under the old exception model this was the same bug, hidden
-        // by the throw unwinding past the assignment.
-        var result = await _controller
-            .SetRepeatModeAsync(mode, cancellationToken)
-            .ConfigureAwait(false);
-        if (result.IsSuccess)
-            _coordinator.RepeatMode = mode;
-        return result;
-    }
+    ) => _controller.SetRepeatModeAsync(mode, cancellationToken);
 
     // ── IMediaPlayer ────────────────────────────────────────────────
 

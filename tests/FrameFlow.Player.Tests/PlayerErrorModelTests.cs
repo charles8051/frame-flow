@@ -109,12 +109,32 @@ public sealed class PlayerErrorModelTests
     public async Task Playlist_SetRepeatMode_AppliesToTheCoordinator_OnSuccess()
     {
         var coordinator = new PlaylistCoordinator([MediaSource.FromFile("a.mp4")], RepeatMode.Off);
-        await using var player = NewPlaylistPlayer(new StubController(), coordinator);
+        await using var rig = new ControllerRig(RepeatMode.Off, coordinator: coordinator);
 
-        var result = await player.SetRepeatModeAsync(RepeatMode.All);
+        var result = await rig.Player.SetRepeatModeAsync(RepeatMode.All);
 
         Assert.True(result.IsSuccess);
+        Assert.Equal(RepeatMode.All, rig.Player.RepeatMode);
         Assert.Equal(RepeatMode.All, coordinator.RepeatMode);
+    }
+
+    [Fact]
+    public async Task Playlist_ConcurrentSetRepeatMode_NeverLeavesCoordinatorAndControllerDisagreeing()
+    {
+        // #814: previously the wrapper also wrote coordinator.RepeatMode after awaiting the
+        // controller on a pool continuation, allowing two overlapping calls to leave them split.
+        var coordinator = new PlaylistCoordinator([MediaSource.FromFile("a.mp4")], RepeatMode.Off);
+        await using var rig = new ControllerRig(RepeatMode.Off, coordinator: coordinator);
+
+        for (int i = 0; i < 100; i++)
+        {
+            var t1 = Task.Run(() => rig.Player.SetRepeatModeAsync(RepeatMode.One));
+            var t2 = Task.Run(() => rig.Player.SetRepeatModeAsync(RepeatMode.All));
+            var results = await Task.WhenAll(t1, t2);
+
+            Assert.All(results, static r => Assert.True(r.IsSuccess));
+            Assert.Equal(rig.Player.RepeatMode, coordinator.RepeatMode);
+        }
     }
 
     [Fact]

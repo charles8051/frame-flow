@@ -13,7 +13,6 @@ using FrameFlow.Playback.Core;
 using FrameFlow.Playback.Diagnostics;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
-using Stateless;
 
 namespace FrameFlow.Playback;
 
@@ -26,11 +25,9 @@ namespace FrameFlow.Playback;
 /// <remarks>
 /// <para>
 /// The primary playback machine is the pure <see cref="PlaybackProtocol"/> fold executed
-/// by the shell's action interpreter (<see cref="RunPlaybackAsync"/>): the protocol decides
-/// the next state and the ordered effect list, and the interpreter performs each effect,
-/// emits the public-state projection, and follows the loading auto-chain — the Stateless
-/// <c>OnEntry</c>/<c>OnExit</c> executor it replaced is retired (architecture review §2.1;
-/// ADR-0055's sibling pattern). The seeking and repeat regions remain Stateless machines.
+/// by the shell's action interpreter (<see cref="RunPlaybackAsync"/>); the seeking phase,
+/// repeat mode, seek supersession, pending drain commands, and pre-protocol command routes
+/// are decided by the pure <see cref="PlaybackCoordinationProtocol"/> (#752).
 /// </para>
 /// <para>
 /// The machine is driven against the internal fine-grained
@@ -53,8 +50,7 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
     // point). The seeking and repeat regions remain Stateless — they were never
     // part of the lifted transition table.
     private InternalPlaybackState _state = InternalPlaybackState.Idle;
-    private readonly StateMachine<SeekState, SeekTrigger> _seeking;
-    private readonly StateMachine<RepeatMode, RepeatTrigger> _repeat;
+    private PlaybackCoordinationState _coordination = PlaybackCoordinationState.Initial();
 
     // ── Command channel ────────────────────────────────────────────────
     private readonly Channel<IPlayerCommand> _commandChannel =
@@ -163,9 +159,8 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
     // ended, and waits for the runners before the session goes.
     private readonly WorkScope _seekRunners = new();
     private CancellationTokenSource? _activeSeekCancellation;
-    private long _activeSeekOperationId;
-    private long _nextSeekOperationId;
-    private readonly Queue<FireTriggerCommand> _pendingSeekDrainCommands = new();
+    private readonly Dictionary<long, FireTriggerCommand> _pendingDrainCommands = [];
+    private long _nextDrainCommandId;
 
     // Shared by the steps taken since the last seek, which the next seek cancels. The dispatch loop's.
     private CancellationTokenSource? _stepCancellation;
@@ -267,16 +262,12 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
             logger: _logger
         );
 
-        // Initialize state machines. The repeat region starts at the configured
+        // Initialize pure coordination state. The repeat region starts at the configured
         // initial mode (default: Off) so consumers can establish a starting repeat
         // preference via options without an imperative SetRepeatModeAsync call.
         var initialRepeatMode = playbackOptions?.Value?.InitialRepeatMode ?? RepeatMode.Off;
-        _seeking = new StateMachine<SeekState, SeekTrigger>(SeekState.NotSeeking);
-        _repeat = new StateMachine<RepeatMode, RepeatTrigger>(initialRepeatMode);
+        Volatile.Write(ref _coordination, PlaybackCoordinationState.Initial(initialRepeatMode));
         _sessionFactory.RepeatModeChanged(initialRepeatMode);
-
-        ConfigureSeekingMachine();
-        ConfigureRepeatMachine();
 
         // Start the single-threaded dispatch loop.
         _loop.TryStart(
@@ -480,14 +471,15 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
     public PlaybackState State => _state.ToPublicState();
 
     /// <inheritdoc />
-    public SeekState SeekingState => _seeking.State;
+    public SeekState SeekingState => Volatile.Read(ref _coordination).SeekState;
 
     /// <inheritdoc />
-    public RepeatMode RepeatMode => _repeat.State;
+    public RepeatMode RepeatMode => Volatile.Read(ref _coordination).RepeatMode;
 
     /// <inheritdoc />
     public bool IsActivelyPresenting =>
-        _state == InternalPlaybackState.Playing && _seeking.State == SeekState.NotSeeking;
+        _state == InternalPlaybackState.Playing
+        && Volatile.Read(ref _coordination).SeekState == SeekState.NotSeeking;
 
     /// <inheritdoc />
     public TimeSpan Position
@@ -757,16 +749,22 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
     /// <param name="session">The loaded session the seek runs against.</param>
     /// <param name="position">Target position in media time.</param>
     /// <param name="frameRequest">The number of the request for its frame, or null.</param>
-    private void StartSeekRunner(IPlaybackSession session, TimeSpan position, long? frameRequest)
+    /// <param name="operationId">The operation ID allocated by <see cref="PlaybackCoordinationProtocol"/>.</param>
+    /// <param name="cancelPreviousSeek">Whether an earlier active seek runner must be cancelled.</param>
+    private void StartSeekRunner(
+        IPlaybackSession session,
+        TimeSpan position,
+        long? frameRequest,
+        long operationId,
+        bool cancelPreviousSeek
+    )
     {
         if (frameRequest is { } number)
             GiveFrameRequest(number);
 
-        var operationId = ++_nextSeekOperationId;
         var seekCancellation = new CancellationTokenSource();
         var previousSeekCancellation = _activeSeekCancellation;
 
-        _activeSeekOperationId = operationId;
         _activeSeekCancellation = seekCancellation;
 
         var seeking = SeekSessionAsync(session, position, frameRequest, seekCancellation.Token);
@@ -776,7 +774,8 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
         );
         Debug.Assert(held, "The seek runners are stopped only once the dispatch loop, which starts them, has ended.");
 
-        CancelSeek(previousSeekCancellation);
+        if (cancelPreviousSeek)
+            CancelSeek(previousSeekCancellation);
         CancelSeek(_stepCancellation);
         _stepCancellation = null;
         LogSeekAccepted(operationId, position.TotalSeconds);
@@ -975,29 +974,6 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
         }
     }
 
-    // A pause of a player that is paused changes nothing, so the seek under way goes on and its frame
-    // still comes.
-    private bool RequiresSeekDrain(PlaybackTrigger trigger) =>
-        trigger == PlaybackTrigger.Unload
-        || (trigger == PlaybackTrigger.Pause && _state != InternalPlaybackState.Paused);
-
-    private void QueueSeekDrainCommand(FireTriggerCommand command)
-    {
-        // A pause behind another has nothing to add to it, so a seek accepted since goes on.
-        var alreadyPausing =
-            command.Trigger == PlaybackTrigger.Pause
-            && _pendingSeekDrainCommands.Any(c => c.Trigger == PlaybackTrigger.Pause);
-
-        if (_activeSeekOperationId > 0 && _pendingSeekDrainCommands.Count == 0)
-        {
-            LogSeekCancelRequested(_activeSeekOperationId, command.Trigger.ToString());
-        }
-
-        _pendingSeekDrainCommands.Enqueue(command);
-        if (!alreadyPausing)
-            CancelSeek(_activeSeekCancellation);
-    }
-
     private void HandleDisposedCommand(IPlayerCommand command)
     {
         switch (command)
@@ -1028,35 +1004,30 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
     }
 
     /// <summary>
-    /// Fails the commands queued behind the active seek as disposed, and cancels and lets go of the
-    /// seek. Changes state only the dispatch loop changes, so the dispose calls it once the loop has
-    /// ended.
+    /// Normalizes seek coordination state, fails commands queued behind the active seek as
+    /// disposed, and cancels and disposes the active seek token source. Changes state only the
+    /// dispatch loop changes, so disposal calls it once the loop has ended.
     /// </summary>
-    private void PrepareActiveSeekForDisposal()
+    private void DisposeCoordination()
     {
-        FailPendingSeekDrainCommands(DisposeFailureMessage);
+        var decision = PlaybackCoordinationProtocol.PrepareDispose(Volatile.Read(ref _coordination));
+        Volatile.Write(ref _coordination, decision.Next);
 
-        var activeOperationId = _activeSeekOperationId;
+        FailPendingSeekDrainCommands(decision.DrainedCommands, DisposeFailureMessage);
+
         var activeSeekCancellation = _activeSeekCancellation;
-
-        _activeSeekOperationId = 0;
         _activeSeekCancellation = null;
 
-        if (activeOperationId > 0)
+        if (decision.CancelledOperationId > 0)
         {
-            LogSeekCancelRequested(activeOperationId, nameof(DisposeAsync));
+            LogSeekCancelRequested(decision.CancelledOperationId, nameof(DisposeAsync));
         }
 
         CancelSeek(activeSeekCancellation);
         activeSeekCancellation?.Dispose();
-    }
 
-    private async Task NormalizeSeekStateAfterDisposalAsync()
-    {
-        if (_seeking.CanFire(SeekTrigger.SeekCompleted))
-        {
-            await _seeking.FireAsync(SeekTrigger.SeekCompleted);
-        }
+        if (decision.SeekTransition is { } transition)
+            EmitSeekTransition(transition);
     }
 
     /// <summary>
@@ -1142,7 +1113,7 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
     /// reported <see langword="true"/> here so the protocol's <c>Handled</c> verdict
     /// matches the structural permitted-trigger set exactly — the session-existence
     /// guard on the replay-from-<c>Ended</c> path is applied separately by the shell
-    /// (<see cref="TryHandleReplayFromEndedAsync"/> / the <see cref="SeekCommand"/> arm),
+    /// (<see cref="ReplayFromEndedAsync"/> / the <see cref="SeekCommand"/> arm),
     /// not by the <c>CanFire</c> gate.
     /// </summary>
     /// <remarks>
@@ -1537,64 +1508,11 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
         return true;
     }
 
-    private async Task<bool> TryRouteEndedSeekThroughPlaybackAsync(
-        IPlayerCommand command,
-        TimeSpan position
-    )
-    {
-        if (_state != InternalPlaybackState.Ended)
-        {
-            return true;
-        }
-
-        if (!CanFirePlayback(PlaybackTrigger.Seek) || _session is { CanSeekFromEnded: false })
-        {
-            var msg = $"Cannot Seek from {_state}";
-            LogInvalidOperation("Seek", _state.ToString());
-            command.Completion.TrySetResult(Result.Fail(ErrorCategory.InvalidOperation, msg));
-            return false;
-        }
-
-        // Drives the playback machine Ended → InitialBuffering → (warm) → Paused; the
-        // actual seek to `position` is launched by the caller via StartSeekRunner, so the
-        // playback-machine Seek transition consumes no payload (its action list only warms).
-        _ = position;
-        await RunPlaybackAsync(PlaybackTrigger.Seek);
-        return true;
-    }
-
     /// <summary>
-    /// Starts a player that was built with nothing loaded. <c>Play</c> at <c>Idle</c> asks the
-    /// session factory for the item its queue would start with; when there is one, the load runs
-    /// first and the play follows it.
+    /// Loads <paramref name="start"/> (already reserved from the session factory) and plays it.
     /// </summary>
-    /// <remarks>
-    /// The factory reserves the item, so the load plays the queue rather than replacing it — the
-    /// same mark a replay from <c>Ended</c> sets. A factory with no queue answers
-    /// <see langword="null"/>, and <c>Play</c> at <c>Idle</c> is refused as before.
-    /// </remarks>
-    private async Task<bool> TryHandleFirstPlayFromIdleAsync(FireTriggerCommand command)
+    private async Task StartFromQueueAsync(FireTriggerCommand command, IMediaSource start)
     {
-        if (command.Trigger != PlaybackTrigger.Play || _state != InternalPlaybackState.Idle)
-        {
-            return false;
-        }
-
-        return await TryStartFromQueueAsync(command).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// Loads the item the session factory's queue would start with, then plays it. Returns
-    /// <see langword="false"/>, having done nothing, when the factory has no item to start: a
-    /// factory with no queue, or a queue whose items have all failed to start.
-    /// </summary>
-    private async Task<bool> TryStartFromQueueAsync(FireTriggerCommand command)
-    {
-        if (_sessionFactory.ReserveStart() is not { } start)
-        {
-            return false;
-        }
-
         LogPlayStartsQueue(start.DisplayName);
 
         // The reservation was for this load. Give it back rather than leave the queue marked for
@@ -1613,52 +1531,28 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
         {
             _sessionFactory.ReleaseStart();
             command.Completion.TrySetResult(loadResult);
-            return true;
+            return;
         }
 
         await RunPlaybackAsync(PlaybackTrigger.Play);
         command.Completion.TrySetResult(Result.Ok());
-        return true;
     }
 
-    private async Task<bool> TryHandleReplayFromEndedAsync(FireTriggerCommand command)
+    private async Task ReplayFromEndedAsync(FireTriggerCommand command)
     {
-        if (command.Trigger != PlaybackTrigger.Play || _state != InternalPlaybackState.Ended)
-        {
-            return false;
-        }
-
-        // A reload that found no item it could open ended the player with no session (#857).
-        // Play starts it from the queue, as a first play from Idle does.
-        if (_session is null && await TryStartFromQueueAsync(command).ConfigureAwait(false))
-        {
-            return true;
-        }
-
-        // A session with nothing to replay, such as a playlist whose queue has run out, is
-        // refused here, before the replay unloads it. So is an end with no session whose queue
-        // has nothing left that can start.
-        if (_session is null || _loadedSource is null || !_session.TryBeginReplay())
-        {
-            var msg = $"Cannot {command.Trigger} from {_state}";
-            LogInvalidOperation(command.Trigger.ToString(), _state.ToString());
-            command.Completion.TrySetResult(Result.Fail(ErrorCategory.InvalidOperation, msg));
-            return true;
-        }
-
-        LogReplayRecoveryStarted(_loadedSource.DisplayName);
+        var source = _loadedSource!;
+        LogReplayRecoveryStarted(source.DisplayName);
         await RunPlaybackAsync(PlaybackTrigger.Unload);
 
-        var loadResult = await LoadSourceAsync(_loadedSource).ConfigureAwait(false);
+        var loadResult = await LoadSourceAsync(source).ConfigureAwait(false);
         if (!loadResult.IsSuccess)
         {
             command.Completion.TrySetResult(loadResult);
-            return true;
+            return;
         }
 
         await RunPlaybackAsync(PlaybackTrigger.Play);
         command.Completion.TrySetResult(Result.Ok());
-        return true;
     }
 
     /// <summary>
@@ -1693,11 +1587,16 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
         return true;
     }
 
-    private async Task CompletePendingSeekDrainCommandsAsync(long operationId)
+    private async Task CompletePendingSeekDrainCommandsAsync(
+        System.Collections.Immutable.ImmutableArray<PendingDrainEntry> drained,
+        long operationId
+    )
     {
-        while (_pendingSeekDrainCommands.Count > 0)
+        foreach (var entry in drained)
         {
-            var command = _pendingSeekDrainCommands.Dequeue();
+            if (!_pendingDrainCommands.Remove(entry.CommandId, out var command))
+                continue;
+
             LogPlaybackTriggerAfterSeekDrain(command.Trigger.ToString(), operationId);
 
             try
@@ -1716,134 +1615,90 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
         }
     }
 
-    private void FailPendingSeekDrainCommands(string message)
+    private void FailPendingSeekDrainCommands(
+        System.Collections.Immutable.ImmutableArray<PendingDrainEntry> drained,
+        string message
+    )
     {
-        while (_pendingSeekDrainCommands.Count > 0)
+        foreach (var entry in drained)
         {
-            var command = _pendingSeekDrainCommands.Dequeue();
-            command.Completion.TrySetResult(Result.Fail(ErrorCategory.System, message));
+            if (_pendingDrainCommands.Remove(entry.CommandId, out var command))
+                command.Completion.TrySetResult(Result.Fail(ErrorCategory.System, message));
         }
     }
 
     private async Task HandleSeekOutcomeAsync(SeekOutcomeCommand outcome)
     {
-        if (outcome.OperationId <= 0 || (outcome.WasCanceled && outcome.Error is not null))
-        {
-            LogMalformedSeekOutcome(
-                outcome.OperationId,
-                outcome.WasCanceled,
-                outcome.Error is not null
-            );
-            return;
-        }
+        var decision = PlaybackCoordinationProtocol.HandleSeekOutcome(
+            Volatile.Read(ref _coordination),
+            outcome.OperationId,
+            outcome.WasCanceled,
+            outcome.Error is not null
+        );
 
-        if (outcome.OperationId != _activeSeekOperationId)
+        switch (decision.Kind)
         {
-            LogStaleSeekOutcome(outcome.OperationId, _activeSeekOperationId);
-            return;
+            case SeekOutcomeKind.IgnoreMalformed:
+                LogMalformedSeekOutcome(
+                    outcome.OperationId,
+                    outcome.WasCanceled,
+                    outcome.Error is not null
+                );
+                return;
+
+            case SeekOutcomeKind.IgnoreStale:
+                LogStaleSeekOutcome(outcome.OperationId, decision.StaleActiveOperationId);
+                return;
         }
 
         var activeSeekCancellation = _activeSeekCancellation;
-
-        _activeSeekOperationId = 0;
         _activeSeekCancellation = null;
+        Volatile.Write(ref _coordination, decision.Next);
         activeSeekCancellation?.Dispose();
 
-        if (_seeking.CanFire(SeekTrigger.SeekCompleted))
+        if (decision.SeekTransition is { } transition)
+            EmitSeekTransition(transition);
+
+        switch (decision.Kind)
         {
-            await _seeking.FireAsync(SeekTrigger.SeekCompleted);
+            case SeekOutcomeKind.Canceled:
+                LogSeekCancelled(outcome.OperationId);
+                await CompletePendingSeekDrainCommandsAsync(decision.DrainedCommands, outcome.OperationId);
+                break;
+
+            case SeekOutcomeKind.Faulted:
+                var seekError = outcome.Error!;
+                LogSeekFaulted(outcome.OperationId, seekError.Message);
+                if (CanFirePlayback(PlaybackTrigger.FatalError))
+                {
+                    var error = new PlaybackError(
+                        MediaErrorClassification.Categorize(seekError, ErrorCategory.System),
+                        seekError.Message,
+                        seekError
+                    );
+                    await RunPlaybackAsync(PlaybackTrigger.FatalError, error: error);
+                }
+
+                FailPendingSeekDrainCommands(decision.DrainedCommands, seekError.Message);
+                break;
+
+            case SeekOutcomeKind.Completed:
+                LogSeekCompleted(outcome.OperationId);
+                await CompletePendingSeekDrainCommandsAsync(decision.DrainedCommands, outcome.OperationId);
+                break;
         }
-
-        if (outcome.WasCanceled)
-        {
-            LogSeekCancelled(outcome.OperationId);
-            await CompletePendingSeekDrainCommandsAsync(outcome.OperationId);
-            return;
-        }
-
-        if (outcome.Error is not null)
-        {
-            LogSeekFaulted(outcome.OperationId, outcome.Error.Message);
-            if (CanFirePlayback(PlaybackTrigger.FatalError))
-            {
-                var error = new PlaybackError(
-                    MediaErrorClassification.Categorize(outcome.Error, ErrorCategory.System),
-                    outcome.Error.Message,
-                    outcome.Error
-                );
-                await RunPlaybackAsync(PlaybackTrigger.FatalError, error: error);
-            }
-
-            FailPendingSeekDrainCommands(outcome.Error.Message);
-            return;
-        }
-
-        LogSeekCompleted(outcome.OperationId);
-        await CompletePendingSeekDrainCommandsAsync(outcome.OperationId);
     }
 
-    // ── Orthogonal-region state machines (seeking, repeat) ──────────────
-    //
-    // The primary playback machine is no longer configured here — it is the pure
-    // PlaybackProtocol fold executed by RunPlaybackAsync above. Only the seeking and
-    // repeat regions remain Stateless machines (ADR-0023's orthogonal regions); they
-    // were never part of the lifted transition table.
-
-    private void ConfigureSeekingMachine()
+    private void EmitSeekTransition(SeekTransitionRecord transition)
     {
-        _seeking.OnTransitionedAsync(t =>
-        {
-            LogSeekStateTransition(
-                t.Source.ToString(),
-                t.Destination.ToString(),
-                t.Trigger.ToString()
-            );
-            _seekStateSubject.OnNext(new StateTransition<SeekState>(t.Source, t.Destination));
-            return Task.CompletedTask;
-        });
-
-        _seeking
-            .Configure(SeekState.NotSeeking)
-            .Permit(SeekTrigger.SeekRequested, SeekState.SeekPending);
-
-        _seeking
-            .Configure(SeekState.SeekPending)
-            .Permit(SeekTrigger.FlushStarted, SeekState.SeekInProgress);
-
-        _seeking
-            .Configure(SeekState.SeekInProgress)
-            .Permit(SeekTrigger.SeekCompleted, SeekState.NotSeeking)
-            .Permit(SeekTrigger.SeekRequested, SeekState.SeekPending);
-    }
-
-    private void ConfigureRepeatMachine()
-    {
-        _repeat.OnTransitionedAsync(t =>
-        {
-            LogRepeatModeTransition(
-                t.Source.ToString(),
-                t.Destination.ToString(),
-                t.Trigger.ToString()
-            );
-            _sessionFactory.RepeatModeChanged(t.Destination);
-            _repeatModeSubject.OnNext(new StateTransition<RepeatMode>(t.Source, t.Destination));
-            return Task.CompletedTask;
-        });
-
-        _repeat
-            .Configure(RepeatMode.Off)
-            .Permit(RepeatTrigger.SelectOne, RepeatMode.One)
-            .Permit(RepeatTrigger.SelectAll, RepeatMode.All);
-
-        _repeat
-            .Configure(RepeatMode.One)
-            .Permit(RepeatTrigger.SelectOff, RepeatMode.Off)
-            .Permit(RepeatTrigger.SelectAll, RepeatMode.All);
-
-        _repeat
-            .Configure(RepeatMode.All)
-            .Permit(RepeatTrigger.SelectOff, RepeatMode.Off)
-            .Permit(RepeatTrigger.SelectOne, RepeatMode.One);
+        LogSeekStateTransition(
+            transition.Source.ToString(),
+            transition.Destination.ToString(),
+            transition.Trigger.ToString()
+        );
+        _seekStateSubject.OnNext(
+            new StateTransition<SeekState>(transition.Source, transition.Destination)
+        );
     }
 
     // ── Dispatch Loop ──────────────────────────────────────────────────
@@ -2009,28 +1864,73 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
                         break;
 
                     case FireTriggerCommand ftc:
-                        if (await TryHandleReplayFromEndedAsync(ftc))
-                        {
-                            continue;
-                        }
-
-                        if (await TryHandleFirstPlayFromIdleAsync(ftc))
-                        {
-                            continue;
-                        }
-
+                        IMediaSource? reservedStart = null;
                         if (
-                            RequiresSeekDrain(ftc.Trigger)
-                            && _seeking.State == SeekState.SeekInProgress
+                            ftc.Trigger == PlaybackTrigger.Play
+                            && (
+                                _state == InternalPlaybackState.Idle
+                                || (_state == InternalPlaybackState.Ended && _session is null)
+                            )
                         )
                         {
-                            QueueSeekDrainCommand(ftc);
-                            continue;
+                            reservedStart = _sessionFactory.ReserveStart();
                         }
 
-                        if (!await TryFirePlaybackTriggerAsync(ftc, ftc.Trigger))
+                        var canBeginReplay =
+                            ftc.Trigger == PlaybackTrigger.Play
+                            && _state == InternalPlaybackState.Ended
+                            && _session is not null
+                            && _loadedSource is not null
+                            && _session.TryBeginReplay();
+
+                        var commandId = ++_nextDrainCommandId;
+                        var triggerDecision = PlaybackCoordinationProtocol.RouteUserTrigger(
+                            Volatile.Read(ref _coordination),
+                            _state,
+                            ftc.Trigger,
+                            commandId,
+                            hasSession: _session is not null,
+                            hasLoadedSource: _loadedSource is not null,
+                            hasQueueStart: reservedStart is not null,
+                            canBeginReplay: canBeginReplay
+                        );
+
+                        switch (triggerDecision.Route)
                         {
-                            continue;
+                            case UserTriggerRoute.ReplayFromEnded:
+                                await ReplayFromEndedAsync(ftc).ConfigureAwait(false);
+                                continue;
+
+                            case UserTriggerRoute.StartFromQueue:
+                                await StartFromQueueAsync(ftc, reservedStart!).ConfigureAwait(false);
+                                continue;
+
+                            case UserTriggerRoute.RejectInvalidOperation:
+                                var invalidMsg = $"Cannot {ftc.Trigger} from {_state}";
+                                LogInvalidOperation(ftc.Trigger.ToString(), _state.ToString());
+                                ftc.Completion.TrySetResult(
+                                    Result.Fail(ErrorCategory.InvalidOperation, invalidMsg)
+                                );
+                                continue;
+
+                            case UserTriggerRoute.QueueBehindSeek:
+                                _pendingDrainCommands[commandId] = ftc;
+                                Volatile.Write(ref _coordination, triggerDecision.Next);
+                                if (triggerDecision.ShouldLogCancel)
+                                {
+                                    LogSeekCancelRequested(
+                                        triggerDecision.CancelledOperationId,
+                                        ftc.Trigger.ToString()
+                                    );
+                                }
+                                if (triggerDecision.ShouldCancelActiveSeek)
+                                    CancelSeek(_activeSeekCancellation);
+                                continue;
+
+                            case UserTriggerRoute.FirePlaybackTrigger:
+                                if (!await TryFirePlaybackTriggerAsync(ftc, ftc.Trigger))
+                                    continue;
+                                break;
                         }
                         break;
 
@@ -2054,26 +1954,63 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
                         break;
 
                     case SeekCommand sc:
-                        if (_session is not null)
-                        {
-                            if (!await TryRouteEndedSeekThroughPlaybackAsync(cmd, sc.Position))
-                            {
-                                continue;
-                            }
+                        var seekDecision = PlaybackCoordinationProtocol.EvaluateSeekRequest(
+                            Volatile.Read(ref _coordination),
+                            _state,
+                            hasSession: _session is not null,
+                            canFireSeekFromEnded: CanFirePlayback(PlaybackTrigger.Seek),
+                            canSeekFromEnded: _session is not { CanSeekFromEnded: false }
+                        );
 
-                            await _seeking.FireAsync(SeekTrigger.SeekRequested);
-                            await _seeking.FireAsync(SeekTrigger.FlushStarted);
-                            StartSeekRunner(_session, sc.Position, sc.FrameRequest);
-                        }
-                        else
+                        switch (seekDecision.Outcome)
                         {
-                            var msg = $"Cannot Seek — no active session";
-                            LogInvalidOperation("Seek", _state.ToString());
-                            cmd.Completion.TrySetResult(
-                                Result.Fail(ErrorCategory.InvalidOperation, msg)
-                            );
-                            continue;
+                            case SeekRequestOutcome.RejectNoSession:
+                                var noSessionMsg = "Cannot Seek — no active session";
+                                LogInvalidOperation("Seek", _state.ToString());
+                                cmd.Completion.TrySetResult(
+                                    Result.Fail(ErrorCategory.InvalidOperation, noSessionMsg)
+                                );
+                                continue;
+
+                            case SeekRequestOutcome.RejectInvalidFromEnded:
+                                var endedMsg = $"Cannot Seek from {_state}";
+                                LogInvalidOperation("Seek", _state.ToString());
+                                cmd.Completion.TrySetResult(
+                                    Result.Fail(ErrorCategory.InvalidOperation, endedMsg)
+                                );
+                                continue;
+
+                            case SeekRequestOutcome.RouteEndedThenSeek:
+                                // Drives Ended -> InitialBuffering -> (warm) -> Paused before starting the seek runner.
+                                await RunPlaybackAsync(PlaybackTrigger.Seek);
+                                seekDecision = PlaybackCoordinationProtocol.BeginSeek(
+                                    Volatile.Read(ref _coordination),
+                                    hasSession: _session is not null
+                                );
+                                if (seekDecision.Outcome != SeekRequestOutcome.StartSeek)
+                                {
+                                    var lostSessionMsg = "Cannot Seek — no active session";
+                                    LogInvalidOperation("Seek", _state.ToString());
+                                    cmd.Completion.TrySetResult(
+                                        Result.Fail(ErrorCategory.InvalidOperation, lostSessionMsg)
+                                    );
+                                    continue;
+                                }
+                                break;
                         }
+
+                        Volatile.Write(ref _coordination, seekDecision.Next);
+                        if (seekDecision.FirstTransition is { } firstSeekTransition)
+                            EmitSeekTransition(firstSeekTransition);
+                        if (seekDecision.SecondTransition is { } secondSeekTransition)
+                            EmitSeekTransition(secondSeekTransition);
+                        StartSeekRunner(
+                            _session!,
+                            sc.Position,
+                            sc.FrameRequest,
+                            seekDecision.OperationId,
+                            seekDecision.CancelPreviousSeek
+                        );
                         break;
 
                     case StepCommand step:
@@ -2084,26 +2021,27 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
                         break;
 
                     case SetRepeatCommand src:
-                        var trigger = src.Mode switch
-                        {
-                            RepeatMode.Off => RepeatTrigger.SelectOff,
-                            RepeatMode.One => RepeatTrigger.SelectOne,
-                            RepeatMode.All => RepeatTrigger.SelectAll,
-                            _ => throw new ArgumentOutOfRangeException(
-                                nameof(src.Mode),
-                                src.Mode,
-                                null
-                            ),
-                        };
-
-                        if (!_repeat.CanFire(trigger))
+                        var repeatDecision = PlaybackCoordinationProtocol.SelectRepeatMode(
+                            Volatile.Read(ref _coordination),
+                            src.Mode
+                        );
+                        if (!repeatDecision.Changed)
                         {
                             // Already in this mode — treat as success.
                             cmd.Completion.TrySetResult(Result.Ok());
                             continue;
                         }
 
-                        await _repeat.FireAsync(trigger);
+                        Volatile.Write(ref _coordination, repeatDecision.Next);
+                        LogRepeatModeTransition(
+                            repeatDecision.Source.ToString(),
+                            repeatDecision.Destination.ToString(),
+                            repeatDecision.Trigger.ToString()
+                        );
+                        _sessionFactory.RepeatModeChanged(repeatDecision.Destination);
+                        _repeatModeSubject.OnNext(
+                            new StateTransition<RepeatMode>(repeatDecision.Source, repeatDecision.Destination)
+                        );
                         break;
                 }
 
@@ -2316,8 +2254,7 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
                     );
                 }
 
-                PrepareActiveSeekForDisposal();
-                await NormalizeSeekStateAfterDisposalAsync();
+                DisposeCoordination();
             }
             finally
             {

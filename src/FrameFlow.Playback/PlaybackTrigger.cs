@@ -5,7 +5,7 @@ namespace FrameFlow.Playback;
 
 /// <summary>
 /// Triggers for the primary playback state machine region.
-/// Each trigger drives exactly one transition in the Stateless configuration.
+/// Each trigger drives a transition in <see cref="PlaybackProtocol"/>.
 /// </summary>
 internal enum PlaybackTrigger
 {
