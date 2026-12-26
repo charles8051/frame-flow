@@ -2255,7 +2255,7 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
         // Cancels the session operation the loop is waiting on. The loop is waited for below, once
         // the channel is completed (#719).
         var loopStopped = _loop.StopAsync(CancellationToken.None);
-        List<Exception> failures = [];
+        var failures = new FaultCollector();
         try
         {
             try
@@ -2274,27 +2274,29 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
                         // draining that queue now. They are let go below, once it has ended. What
                         // a callback on the seek's token throws is kept for the end, so a throw
                         // here cannot leave those commands waiting for good.
-                        try
-                        {
-                            CancelSeek(_activeSeekCancellation);
-                        }
-                        catch (Exception ex)
-                        {
-                            failures.Add(ex);
-                        }
-                        await StopTickerAsync(failures).ConfigureAwait(false);
+                        failures.Run(() => CancelSeek(_activeSeekCancellation));
+                        await failures.RunAsync(() => _tickerBinding.StopAsync()).ConfigureAwait(false);
                     }
                     finally
                     {
                         // Whatever the steps above threw, the loop is let end, and waited for,
                         // before the session goes.
                         _commandChannel.Writer.TryComplete();
-                        await AwaitStopAsync(loopStopped, LogDisposeWaitingForLoop, failures).ConfigureAwait(false);
+                        failures.AddRange(
+                            await WorkScope
+                                .AwaitStopAsync(
+                                    loopStopped,
+                                    SlowWorkWarning.DefaultInterval,
+                                    _timeProvider,
+                                    LogDisposeWaitingForLoop
+                                )
+                                .ConfigureAwait(false)
+                        );
                     }
 
                     // The loop may have started the ticker again as it finished the command it was
                     // running, after the stop above. It has ended, so nothing starts it after this.
-                    await StopTickerAsync(failures).ConfigureAwait(false);
+                    await failures.RunAsync(() => _tickerBinding.StopAsync()).ConfigureAwait(false);
                 }
                 finally
                 {
@@ -2302,7 +2304,16 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
                     // cancelled, and waited for before the session goes.
                     var seeksStopped = _seekRunners.StopAsync(CancellationToken.None);
                     OnAwaitingSeekRunners?.Invoke();
-                    await AwaitStopAsync(seeksStopped, LogDisposeWaitingForSeek, failures).ConfigureAwait(false);
+                    failures.AddRange(
+                        await WorkScope
+                            .AwaitStopAsync(
+                                seeksStopped,
+                                SlowWorkWarning.DefaultInterval,
+                                _timeProvider,
+                                LogDisposeWaitingForSeek
+                            )
+                            .ConfigureAwait(false)
+                    );
                 }
 
                 PrepareActiveSeekForDisposal();
@@ -2338,41 +2349,7 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
 
         // What the seek's cancellation and the ticker's stops threw and what the loop and the seek
         // runners ended with, once everything is torn down (ADR-0086, decision 3.4).
-        WorkScope.ThrowIfAny(failures);
-    }
-
-    /// <summary>
-    /// Stops the position ticker, and adds what its stop throws to <paramref name="failures"/>, so
-    /// the teardown goes on to the session, the subjects and the factory whatever it threw.
-    /// </summary>
-    private async Task StopTickerAsync(List<Exception> failures)
-    {
-        try
-        {
-            await _tickerBinding.StopAsync().ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            failures.Add(ex);
-        }
-    }
-
-    /// <summary>
-    /// Waits for <paramref name="stopping"/>, a scope's stop, and adds the faults it returns to
-    /// <paramref name="failures"/>. Says once, through <paramref name="warn"/>, when the wait has
-    /// gone on past <see cref="SlowWorkWarning.DefaultInterval"/>. Never throws.
-    /// </summary>
-    private async Task AwaitStopAsync(
-        Task<IReadOnlyList<WorkFault>> stopping,
-        Action warn,
-        List<Exception> failures
-    )
-    {
-        await SlowWorkWarning
-            .AwaitAsync(stopping, SlowWorkWarning.DefaultInterval, _timeProvider, warn)
-            .ConfigureAwait(false);
-        foreach (var fault in await stopping.ConfigureAwait(false))
-            failures.Add(fault.Error);
+        failures.ThrowIfAny();
     }
 
     /// <summary>

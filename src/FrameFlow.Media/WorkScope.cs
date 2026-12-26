@@ -165,6 +165,35 @@ internal sealed class WorkScope
     }
 
     /// <summary>
+    /// Cancels the work, waits for every piece of it to end, logs once through
+    /// <paramref name="warn"/> if the wait exceeds <paramref name="warnAfter"/>, and returns the
+    /// faults it ended with (#822).
+    /// </summary>
+    public Task<IReadOnlyList<WorkFault>> StopAsync(
+        TimeSpan warnAfter,
+        TimeProvider timeProvider,
+        Action warn,
+        CancellationToken cancellationToken = default
+    ) => AwaitStopAsync(StopAsync(cancellationToken), warnAfter, timeProvider, warn);
+
+    /// <summary>
+    /// Waits for an already-started stop task, calling <paramref name="warn"/> once if it exceeds
+    /// <paramref name="warnAfter"/>, and returns the faults the stop collected (#822).
+    /// </summary>
+    public static async Task<IReadOnlyList<WorkFault>> AwaitStopAsync(
+        Task<IReadOnlyList<WorkFault>> stopping,
+        TimeSpan warnAfter,
+        TimeProvider timeProvider,
+        Action warn
+    )
+    {
+        await SlowWorkWarning
+            .AwaitAsync(stopping, warnAfter, timeProvider, warn)
+            .ConfigureAwait(false);
+        return await stopping.ConfigureAwait(false);
+    }
+
+    /// <summary>
     /// Rethrows a single fault preserving its stack trace, or wraps multiple faults in an
     /// <see cref="AggregateException"/> (#822).
     /// </summary>

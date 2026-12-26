@@ -370,25 +370,9 @@ internal sealed class PlaylistMediaPlayerCore : IMediaPlayer
     /// <summary>The teardown the first <see cref="DisposeAsync"/> runs.</summary>
     private async ValueTask TearDownAsync()
     {
-        List<Exception>? failures = null;
-        try
-        {
-            await _controller.DisposeAsync().ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            (failures ??= []).Add(ex);
-        }
-
-        try
-        {
-            _coordinator.Dispose();
-        }
-        catch (Exception ex)
-        {
-            (failures ??= []).Add(ex);
-        }
-
-        WorkScope.ThrowIfAny(failures);
+        var failures = new FaultCollector();
+        await failures.RunAsync(() => _controller.DisposeAsync()).ConfigureAwait(false);
+        failures.Run(_coordinator.Dispose);
+        failures.ThrowIfAny();
     }
 }

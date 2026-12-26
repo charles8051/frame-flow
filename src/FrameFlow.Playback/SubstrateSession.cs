@@ -1250,34 +1250,17 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
         }
         catch (Exception failure)
         {
-            var failures = new List<Exception> { failure };
+            var failures = new FaultCollector();
+            failures.Add(failure);
             if (failover is not null)
-            {
-                try
-                {
-                    await failover.DisposeAsync().ConfigureAwait(false);
-                }
-                catch (Exception ex)
-                {
-                    failures.Add(ex);
-                }
-            }
+                await failures.RunAsync(() => failover.DisposeAsync()).ConfigureAwait(false);
             foreach (var resource in MediaResources)
             {
                 if ((media.Resources & resource) == 0)
                     continue;
-                try
-                {
-                    await media.FreeAsync(resource).ConfigureAwait(false);
-                }
-                catch (Exception ex)
-                {
-                    failures.Add(ex);
-                }
+                await failures.RunAsync(() => media.FreeAsync(resource)).ConfigureAwait(false);
             }
-            if (failures.Count > 1)
-                throw new AggregateException("Opening the item failed, and so did freeing what it had opened.", failures);
-            throw;
+            failures.ThrowIfAny("Opening the item failed, and so did freeing what it had opened.");
         }
 
         // Nothing below fails: the media is the runtime's.
@@ -1505,15 +1488,7 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
 
         // The cancellation's callbacks, the work's own unwinding among them, run on the thread
         // pool rather than on the reader.
-        scope.Stopping = WarnIfSlowAsync(scope.Scope.StopAsync(), scope);
-    }
-
-    private async Task<IReadOnlyList<WorkFault>> WarnIfSlowAsync(Task<IReadOnlyList<WorkFault>> stopping, RunScope scope)
-    {
-        await SlowWorkWarning
-            .AwaitAsync(stopping, StopWarningInterval, TimeProvider, () => WarnRunNotEnded(scope))
-            .ConfigureAwait(false);
-        return await stopping.ConfigureAwait(false);
+        scope.Stopping = scope.Scope.StopAsync(StopWarningInterval, TimeProvider, () => WarnRunNotEnded(scope));
     }
 
     private void WarnRunNotEnded(RunScope scope) =>
@@ -1720,16 +1695,13 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
         foreach (var run in runs)
             await ForgetAsync(run).ConfigureAwait(false);
 
-        var failures = new List<Exception>(_teardownFailures);
+        var failures = new FaultCollector();
+        failures.AddRange(_teardownFailures);
         lock (_runsGate)
             failures.AddRange(_stopFailures);
-        foreach (var fault in await _actions.StopAsync().ConfigureAwait(false))
-            failures.Add(fault.Error);
+        failures.AddRange(await _actions.StopAsync().ConfigureAwait(false));
 
-        if (failures.Count == 1)
-            ExceptionDispatchInfo.Capture(failures[0]).Throw();
-        if (failures.Count > 1)
-            throw new AggregateException("SubstrateSession teardown encountered multiple failures.", failures);
+        failures.ThrowIfAny("SubstrateSession teardown encountered multiple failures.");
     }
 
     private void WarnActionHoldsDispose() =>

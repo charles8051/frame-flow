@@ -149,7 +149,7 @@ internal sealed partial class WorkerBinding<TWorker>
     /// <summary>The stop the first <see cref="StopAsync"/> of a cycle runs.</summary>
     private async ValueTask StopCycleAsync(Cycle cycle)
     {
-        List<Exception> failures = [];
+        var failures = new FaultCollector();
         try
         {
             await SlowWorkWarning
@@ -162,14 +162,7 @@ internal sealed partial class WorkerBinding<TWorker>
                 .ConfigureAwait(false);
 
             // Disposed only once its loop has ended.
-            try
-            {
-                await cycle.Worker.DisposeAsync().ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                failures.Add(ex);
-            }
+            await failures.RunAsync(() => cycle.Worker.DisposeAsync()).ConfigureAwait(false);
         }
         finally
         {
@@ -181,29 +174,20 @@ internal sealed partial class WorkerBinding<TWorker>
         }
 
         LogWorkerStopped(_logger);
-        FrameFlow.Media.WorkScope.ThrowIfAny(failures);
+        failures.ThrowIfAny();
     }
 
     /// <summary>
     /// Cancels the worker's loop, asks the worker to stop, and waits for the loop to end. Adds to
     /// <paramref name="failures"/> what the worker's stop threw, and what <c>onError</c> threw.
     /// </summary>
-    private static async Task EndLoopAsync(Cycle cycle, List<Exception> failures)
+    private static async Task EndLoopAsync(Cycle cycle, FaultCollector failures)
     {
         // The scope's stop cancels the loop at once; it is awaited once the worker has been asked.
         var ended = cycle.Scope.StopAsync(CancellationToken.None);
 
-        try
-        {
-            await cycle.Worker.StopAsync(CancellationToken.None).ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            failures.Add(ex);
-        }
-
-        foreach (var fault in await ended.ConfigureAwait(false))
-            failures.Add(fault.Error);
+        await failures.RunAsync(() => cycle.Worker.StopAsync(CancellationToken.None)).ConfigureAwait(false);
+        failures.AddRange(await ended.ConfigureAwait(false));
     }
 
     /// <summary>

@@ -226,30 +226,27 @@ internal static class PresenterTeardownReaper
     /// </summary>
     internal static async Task<Exception?> DisposeEachAsync(IReadOnlyList<IDisposable?> producers)
     {
-        List<Exception>? faults = null;
+        var faults = new FaultCollector();
         foreach (var producer in producers)
         {
             if (producer is null)
                 continue;
-            try
-            {
-                if (producer is IAsyncDisposable asyncDisposable)
-                    await asyncDisposable.DisposeAsync().ConfigureAwait(false);
-                else
-                    producer.Dispose();
-            }
-            catch (Exception ex)
-            {
-                (faults ??= []).Add(ex);
-            }
+            await faults
+                .RunAsync(() =>
+                    producer is IAsyncDisposable asyncDisposable
+                        ? asyncDisposable.DisposeAsync()
+                        : DisposeSync(producer)
+                )
+                .ConfigureAwait(false);
         }
 
-        return faults switch
+        return faults.ToException();
+
+        static ValueTask DisposeSync(IDisposable disposable)
         {
-            null => null,
-            [var one] => one,
-            _ => new AggregateException(faults),
-        };
+            disposable.Dispose();
+            return ValueTask.CompletedTask;
+        }
     }
 
     /// <summary>
@@ -259,24 +256,13 @@ internal static class PresenterTeardownReaper
     /// </summary>
     internal static Exception? DisposeEach(IReadOnlyList<IDisposable?> producers)
     {
-        List<Exception>? faults = null;
+        var faults = new FaultCollector();
         foreach (var producer in producers)
         {
-            try
-            {
-                producer?.Dispose();
-            }
-            catch (Exception ex)
-            {
-                (faults ??= []).Add(ex);
-            }
+            if (producer is not null)
+                faults.Run(producer.Dispose);
         }
 
-        return faults switch
-        {
-            null => null,
-            [var one] => one,
-            _ => new AggregateException(faults),
-        };
+        return faults.ToException();
     }
 }

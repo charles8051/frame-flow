@@ -1866,16 +1866,13 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
         // The loop reports a fault in its delivery through onFaulted and ends without one, and a
         // cancellation the stop asked for is not one, so what the stop returns is what its
         // teardown threw. The stop's own wait never throws.
-        var stopping = _delivery.StopAsync(CancellationToken.None);
-        await SlowWorkWarning
-            .AwaitAsync(
-                stopping,
+        var faults = await _delivery
+            .StopAsync(
                 DisposeWarningInterval,
                 _timeProvider,
                 () => LogDisposeWaiting(_logger, DisposeWarningInterval.TotalSeconds, _inner.GetType().Name)
             )
             .ConfigureAwait(false);
-        var faults = await stopping.ConfigureAwait(false);
 
         Task? flushWait = null;
         lock (_gate)

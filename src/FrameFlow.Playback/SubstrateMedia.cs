@@ -480,30 +480,19 @@ internal sealed class SubstrateMedia : IItemMedia
         {
             // What was allocated is freed in reverse order, and nothing of it is kept (#725). A
             // free that fails is kept with the open's own failure rather than dropped.
-            var failures = new List<Exception> { failure };
+            var failures = new FaultCollector();
+            failures.Add(failure);
             await FreeQuietlyAsync(pipeline, failures).ConfigureAwait(false);
             await FreeQuietlyAsync(audioDecoder, failures).ConfigureAwait(false);
             await FreeQuietlyAsync(videoDecoder, failures).ConfigureAwait(false);
             await FreeQuietlyAsync(demux, failures).ConfigureAwait(false);
-            if (failures.Count > 1)
-                throw new AggregateException("Opening the item failed, and so did freeing what it had opened.", failures);
+            failures.ThrowIfAny("Opening the item failed, and so did freeing what it had opened.");
             throw;
         }
     }
 
-    private static async ValueTask FreeQuietlyAsync(IAsyncDisposable? resource, List<Exception> failures)
-    {
-        if (resource is null)
-            return;
-        try
-        {
-            await resource.DisposeAsync().ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            failures.Add(ex);
-        }
-    }
+    private static ValueTask FreeQuietlyAsync(IAsyncDisposable? resource, FaultCollector failures) =>
+        resource is null ? ValueTask.CompletedTask : failures.RunAsync(() => resource.DisposeAsync());
 
     /// <inheritdoc/>
     public void OpenPacer(IClockSource master)
