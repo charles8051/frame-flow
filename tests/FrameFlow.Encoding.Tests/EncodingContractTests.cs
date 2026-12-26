@@ -23,6 +23,8 @@ public sealed class EncodingContractTests
         // stopped being a hard default because macOS uses a Homebrew FFmpeg that has none.
         Assert.Null(options.EncoderName);
         Assert.Equal("libopenh264", H264EncoderOptions.DefaultEncoderPreference[0]);
+        Assert.Equal(ColorMatrix.Bt709, options.ColorMatrix);
+        Assert.Equal(ColorRange.Limited, options.ColorRange);
     }
 
     [Fact]

@@ -225,7 +225,8 @@ public sealed unsafe class D3D12ImageToTensor : IDisposable, IDeviceImageToTenso
         };
 
         var plan = ImageToTensorPlan.Create(crop, Options.Width, Options.Height, Options.Fit);
-        var constants = KernelConstants.Create(plan, Options, samples, frame.Width, frame.Height);
+        var constants = KernelConstants.Create(
+            plan, Options, samples, frame.Width, frame.Height, frame.ColorMatrix, frame.ColorRange);
 
         int index = _next;
         _next = (_next + 1) % InFlight;

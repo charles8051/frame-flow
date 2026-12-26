@@ -41,6 +41,10 @@ FrameFlow.Encoding.EncoderInfo.Width.init -> void
 FrameFlow.Encoding.H264EncoderOptions
 FrameFlow.Encoding.H264EncoderOptions.BitRate.get -> long
 FrameFlow.Encoding.H264EncoderOptions.BitRate.init -> void
+FrameFlow.Encoding.H264EncoderOptions.ColorMatrix.get -> FrameFlow.Media.ColorMatrix
+FrameFlow.Encoding.H264EncoderOptions.ColorMatrix.init -> void
+FrameFlow.Encoding.H264EncoderOptions.ColorRange.get -> FrameFlow.Media.ColorRange
+FrameFlow.Encoding.H264EncoderOptions.ColorRange.init -> void
 FrameFlow.Encoding.H264EncoderOptions.EncoderName.get -> string?
 FrameFlow.Encoding.H264EncoderOptions.EncoderName.init -> void
 FrameFlow.Encoding.H264EncoderOptions.FrameRateDenominator.get -> int

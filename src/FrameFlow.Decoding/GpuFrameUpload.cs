@@ -3,7 +3,9 @@
 
 using System.Runtime.CompilerServices;
 using FFmpeg.AutoGen.Abstractions;
+using FrameFlow.Decoding.Core;
 using FrameFlow.Media;
+using FrameFlow.Media.Core;
 using FrameFlow.Media.Diagnostics;
 using FrameFlow.Native.Interop;
 
@@ -26,11 +28,10 @@ namespace FrameFlow.Decoding;
 /// disposes none of its operators. An uploaded frame holds its own reference to the pool.
 /// </para>
 /// <para>
-/// The conversion is BT.601 studio range, swscale's default for an RGB source, and the uploaded
-/// frame is tagged so. <see cref="GpuVideoFrame.ReadbackToCpuBgra32"/> reads the tag and converts
-/// back with BT.601 (#796), and <c>ImageToTensorOptions</c> defaults to BT.601 limited range. The
-/// presenters assume BT.709. <c>IVideoFrame</c> carries no colour metadata to choose between them
-/// (#388).
+/// RGB uploads convert with BT.601 studio range (swscale's default) and are tagged SMPTE 170M
+/// limited; YUV uploads carry the source frame's resolved matrix and range tags (#388).
+/// <see cref="GpuVideoFrame.ReadbackToCpuBgra32"/>, the D3D11/D3D12 presenters, and the D3D12
+/// tensor stage all read the tagged metadata so the paths agree.
 /// </para>
 /// <para>Not thread-safe: one upload at a time, as an operator node calls it.</para>
 /// </remarks>
@@ -41,7 +42,7 @@ internal sealed unsafe class GpuFrameUpload
     private int _poolWidth;
     private int _poolHeight;
     private SwsContextHandle? _sws;
-    private (int Width, int Height, int Format) _swsKey;
+    private (int Width, int Height, int Format, int SwsMatrix, int FullRange) _swsKey;
     private FrameHandle? _stagingFrame;
     private int _stagingWidth;
     private int _stagingHeight;
@@ -71,10 +72,12 @@ internal sealed unsafe class GpuFrameUpload
             ?? throw new ArgumentException($"A {frame.MemoryDomain} frame is not in CPU memory.", nameof(frame));
 
         int width = frame.Width, height = frame.Height;
+        var (colorSpace, colorRange) = BgraConversionInput.UploadTagsFor(
+            frame.Format, frame.ColorMatrix, frame.ColorRange, height);
         EnsurePool(width, height);
 
         nint software = EnsureStagingFrame(_poolWidth, _poolHeight);
-        ConvertToNv12(cpu, frame.Format, width, height, software);
+        ConvertToNv12(cpu, frame.Format, frame.ColorMatrix, colorRange, width, height, software);
 
         nint hardware = FFAvUtil.av_frame_alloc();
         if (hardware == nint.Zero)
@@ -85,11 +88,10 @@ internal sealed unsafe class GpuFrameUpload
             CheckDevice(FFAvUtil.av_hwframe_transfer_data(hardware, software, 0), "av_hwframe_transfer_data");
             FrameCopyMetrics.Record(FrameCopySite.Upload);
 
-            // Tag the surface with what ConvertToNv12 wrote. An untagged frame converts by its size
-            // (#841), BT.709 from 720 rows, so an untagged upload would not read back as the frame it was.
+            // Tag the surface with what ConvertToNv12 wrote (#388, #841).
             ref AVFrame uploadedFrame = ref Unsafe.AsRef<AVFrame>((void*)hardware);
-            uploadedFrame.colorspace = AVColorSpace.AVCOL_SPC_SMPTE170M;
-            uploadedFrame.color_range = AVColorRange.AVCOL_RANGE_MPEG;
+            uploadedFrame.colorspace = colorSpace;
+            uploadedFrame.color_range = colorRange;
             var uploaded = GpuVideoFrame.FromOwnedAvFrame(
                 hardware, width, height, PixelFormat.Nv12, frame.Pts, frame.Duration, _device.Backend,
                 frame.SampleAspectRatio, frame.Rotation, frame.Timeline);
@@ -191,19 +193,41 @@ internal sealed unsafe class GpuFrameUpload
     }
 
     /// <summary>Converts <paramref name="cpu"/> into the NV12 <paramref name="software"/> frame with <c>sws_scale</c>.</summary>
-    private void ConvertToNv12(CpuFrameData cpu, PixelFormat format, int width, int height, nint software)
+    private void ConvertToNv12(
+        CpuFrameData cpu, PixelFormat format, ColorMatrix frameMatrix, AVColorRange targetRange,
+        int width, int height, nint software)
     {
         int source = SourceFormat(format);
-        if (_sws is null || _swsKey != (width, height, source))
+        bool isYuv = format is PixelFormat.Yuv420P or PixelFormat.Nv12 or PixelFormat.Yuyv422 or PixelFormat.Uyvy422;
+        int swsMatrix = isYuv
+            ? BgraConversionInput.SwsMatrix(YcbcrMatrices.Resolve(frameMatrix, height))
+            : FFSwScale.SwsCsDefault;
+        int fullRange = isYuv && targetRange == AVColorRange.AVCOL_RANGE_JPEG ? 1 : 0;
+        var key = (width, height, source, swsMatrix, fullRange);
+
+        if (_sws is null || _swsKey != key)
         {
             nint context = FFSwScale.sws_getContext(
                 width, height, source, width, height, FFSwScale.AvPixFmtNv12, FFSwScale.SwsBilinear,
                 srcFilter: nint.Zero, dstFilter: nint.Zero, param: nint.Zero);
             if (context == nint.Zero)
                 throw new InvalidOperationException($"sws_getContext returned null for {width}x{height} {format} to NV12.");
+            if (isYuv)
+            {
+                nint coefficients = FFSwScale.sws_getCoefficients(swsMatrix);
+                int csRc = FFSwScale.sws_setColorspaceDetails(
+                    context, coefficients, fullRange, coefficients, fullRange, 0, 1 << 16, 1 << 16);
+                if (csRc < 0)
+                {
+                    FFSwScale.sws_freeContext(context);
+                    throw new InvalidOperationException(
+                        $"sws_setColorspaceDetails failed ({csRc}) for {width}x{height} {format} to NV12.");
+                }
+            }
+
             _sws?.Dispose();
             _sws = new SwsContextHandle(context);
-            _swsKey = (width, height, source);
+            _swsKey = key;
         }
 
         using var pinY = cpu.PlaneY.Pin();

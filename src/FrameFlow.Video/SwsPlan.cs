@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 using FrameFlow.Media;
+using FrameFlow.Media.Core;
 
 namespace FrameFlow.Video;
 
@@ -27,13 +28,17 @@ namespace FrameFlow.Video;
 /// <param name="DstWidth">Destination frame width in pixels.</param>
 /// <param name="DstHeight">Destination frame height in pixels.</param>
 /// <param name="DstFormat">Destination pixel format.</param>
+/// <param name="SrcMatrix">Resolved source YCbCr matrix (canonicalized for non-YUV sources).</param>
+/// <param name="SrcRange">Resolved source sample range (canonicalized for non-YUV sources).</param>
 internal readonly record struct SwsConfigKey(
     int SrcWidth,
     int SrcHeight,
     PixelFormat SrcFormat,
     int DstWidth,
     int DstHeight,
-    PixelFormat DstFormat
+    PixelFormat DstFormat,
+    YcbcrMatrix SrcMatrix = YcbcrMatrix.Bt601,
+    ColorRange SrcRange = ColorRange.Limited
 );
 
 /// <summary>What the shell should do with its cached <c>SwsContext</c> for a requested conversion.</summary>
@@ -69,6 +74,38 @@ internal enum SwsPlanDecision
 /// </remarks>
 internal static class SwsPlan
 {
+    /// <summary>True for YUV pixel formats whose conversion depends on matrix and range metadata.</summary>
+    public static bool IsYuvFormat(PixelFormat format) =>
+        format is PixelFormat.Yuv420P or PixelFormat.Nv12 or PixelFormat.Yuyv422 or PixelFormat.Uyvy422;
+
+    /// <summary>
+    /// Builds the canonical cache key for a requested conversion (#388). Non-YUV sources share a
+    /// canonical matrix and range so irrelevant tags never force a context rebuild.
+    /// </summary>
+    public static SwsConfigKey KeyFor(
+        int srcWidth,
+        int srcHeight,
+        PixelFormat srcFormat,
+        ColorMatrix srcMatrix,
+        ColorRange srcRange,
+        int dstWidth,
+        int dstHeight,
+        PixelFormat dstFormat)
+    {
+        if (!IsYuvFormat(srcFormat))
+            return new SwsConfigKey(srcWidth, srcHeight, srcFormat, dstWidth, dstHeight, dstFormat);
+
+        return new SwsConfigKey(
+            srcWidth,
+            srcHeight,
+            srcFormat,
+            dstWidth,
+            dstHeight,
+            dstFormat,
+            YcbcrMatrices.Resolve(srcMatrix, srcHeight),
+            ColorRanges.Resolve(srcRange));
+    }
+
     /// <summary>
     /// Decide whether a context configured for <paramref name="current"/> can be reused for
     /// <paramref name="requested"/>, or must be rebuilt.

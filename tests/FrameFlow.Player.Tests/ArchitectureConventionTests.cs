@@ -129,7 +129,7 @@ public sealed class ArchitectureConventionTests
     {
         ["src/FrameFlow.Audio.OpenAL/OpenAlAudioSink.cs"] = 1492,
         ["src/FrameFlow.Avalonia.Windows/CompositionInteropVideoView.cs"] = 2574,
-        ["src/FrameFlow.Avalonia.Windows/D3D11Nv12SharedConverter.cs"] = 1550,
+        ["src/FrameFlow.Avalonia.Windows/D3D11Nv12SharedConverter.cs"] = 1540,
         ["src/FrameFlow.Avalonia.Windows/D3D12YuvSharedConverter.cs"] = 1108,
         ["src/FrameFlow.Avalonia/FrameFlowVideoView.cs"] = 1165,
         ["src/FrameFlow.Decoding/AudioDecoder.cs"] = 1032,

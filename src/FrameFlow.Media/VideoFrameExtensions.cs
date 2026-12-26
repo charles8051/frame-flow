@@ -65,7 +65,9 @@ public static class VideoFrameExtensions
                 CopyPlane(source.PlaneV.Span, source.StrideV, planes.V, planes.StrideV, "V");
             },
             sampleAspectRatio: frame.SampleAspectRatio,
-            rotation: frame.Rotation
+            rotation: frame.Rotation,
+            colorRange: frame.ColorRange,
+            colorMatrix: frame.ColorMatrix
         );
     }
 

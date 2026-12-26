@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using FrameFlow.Inference.Core;
 using FrameFlow.Inference.D3D12.Core;
+using FrameFlow.Media;
 
 namespace FrameFlow.Inference.D3D12.Tests;
 
@@ -31,6 +32,26 @@ public sealed class KernelConstantsTests
         // BT.709's red-from-Cr, and full range's untouched luma. BT.601 limited would give 1.402 and 16/255.
         Assert.Equal(1.5748f, k.RedFromCr, 1e-5f);
         Assert.Equal(0f, k.YOffset);
+    }
+
+    [Fact]
+    public void TheColourBlock_FollowsFrameMetadataAndHeightRule_WhenOptionsAreUnset()
+    {
+        var options = new ImageToTensorOptions(8, 8);
+        var sdPlan = ImageToTensorPlan.Create(RotatedRect.FromBounds(0, 0, 640, 480), 8, 8, options.Fit);
+        var hdPlan = ImageToTensorPlan.Create(RotatedRect.FromBounds(0, 0, 1280, 720), 8, 8, options.Fit);
+
+        var sd = KernelConstants.Create(sdPlan, options, YuvSamples.Nv12, 640, 480);
+        var hd = KernelConstants.Create(hdPlan, options, YuvSamples.Nv12, 1280, 720);
+        var tagged = KernelConstants.Create(
+            sdPlan, options, YuvSamples.Nv12, 640, 480, ColorMatrix.Bt2020, ColorRange.Full);
+
+        Assert.Equal(1.402f, sd.RedFromCr, 1e-4f);
+        Assert.Equal(16f / 255f, sd.YOffset, 1e-5f);
+        Assert.Equal(1.5748f, hd.RedFromCr, 1e-4f);
+        Assert.Equal(16f / 255f, hd.YOffset, 1e-5f);
+        Assert.Equal(1.4746f, tagged.RedFromCr, 1e-4f);
+        Assert.Equal(0f, tagged.YOffset);
     }
 
     [Fact]

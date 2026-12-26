@@ -51,16 +51,28 @@ public sealed class CameraVideoFrame : IVideoFrame
 
     /// <summary>Constructs an adapter that adopts one ref on <paramref name="inner"/>.</summary>
     public CameraVideoFrame(ICameraFrame inner)
-        : this(inner, onReleased: null) { }
+        : this(inner, ColorRange.Unspecified, ColorMatrix.Auto, onReleased: null) { }
+
+    /// <summary>
+    /// Constructs an adapter that adopts one ref on <paramref name="inner"/> with explicit colour
+    /// metadata (#388).
+    /// </summary>
+    public CameraVideoFrame(ICameraFrame inner, ColorRange colorRange, ColorMatrix colorMatrix)
+        : this(inner, colorRange, colorMatrix, onReleased: null) { }
 
     /// <summary>
     /// Constructs an adapter that adopts one ref on <paramref name="inner"/>, and runs
     /// <paramref name="onReleased"/> once its final release has returned the lease.
     /// </summary>
     internal CameraVideoFrame(ICameraFrame inner, Action? onReleased)
+        : this(inner, ColorRange.Unspecified, ColorMatrix.Auto, onReleased) { }
+
+    private CameraVideoFrame(ICameraFrame inner, ColorRange colorRange, ColorMatrix colorMatrix, Action? onReleased)
     {
         ArgumentNullException.ThrowIfNull(inner);
         _inner = inner;
+        ColorRange = colorRange;
+        ColorMatrix = colorMatrix;
         _onReleased = onReleased;
     }
 
@@ -84,6 +96,12 @@ public sealed class CameraVideoFrame : IVideoFrame
 
     /// <inheritdoc />
     public FrameMemoryDomain MemoryDomain => FrameMemoryDomain.Cpu;
+
+    /// <inheritdoc />
+    public ColorRange ColorRange { get; }
+
+    /// <inheritdoc />
+    public ColorMatrix ColorMatrix { get; }
 
     /// <inheritdoc />
     public IVideoFrame AddRef()

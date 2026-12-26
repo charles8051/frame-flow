@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 using System.Runtime.InteropServices;
+using FrameFlow.Media;
 using FrameFlow.Media.Core;
 
 namespace FrameFlow.Avalonia.Windows.Core;
@@ -44,14 +45,15 @@ internal readonly record struct D3D12PresentConstants(
     /// </summary>
     public static D3D12PresentConstants Create(
         YuvSampleFormat samples, int textureWidth, int textureHeight, int frameWidth, int frameHeight,
-        SourceRect source, RingSize ring, YcbcrMatrix matrix = YcbcrMatrix.Bt709)
+        SourceRect source, RingSize ring, YcbcrMatrix matrix = YcbcrMatrix.Bt709,
+        ColorRange range = ColorRange.Limited)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(frameWidth);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(frameHeight);
         ArgumentOutOfRangeException.ThrowIfLessThan(textureWidth, frameWidth);
         ArgumentOutOfRangeException.ThrowIfLessThan(textureHeight, frameHeight);
 
-        var levels = YuvLevels.For(samples);
+        var levels = YuvLevels.For(samples, range);
 
         // The chroma plane is half the texture in each direction; the frame's last chroma sample
         // is the centre of chroma texel ceil(frame / 2) - 1.

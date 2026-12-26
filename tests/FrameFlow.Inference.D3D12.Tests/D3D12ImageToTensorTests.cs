@@ -90,9 +90,8 @@ public sealed class D3D12ImageToTensorTests
         var cpuFrames = await Decode.FramesAsync(Clip, HardwareDecodeBackendKind.D3D12Va, yieldHardware: false, count: 5);
         try
         {
-            // The clip is untagged 320x240 SD, which YcbcrMatrices.Unsignalled(240) resolves to BT.601
-            // (height >= 720 resolves to BT.709).
-            var options = new ImageToTensorOptions(64, 48) { Sampling = ImageSampling.Nearest, YuvMatrix = YuvMatrix.Bt601 };
+            // The clip is untagged 320x240 SD, which resolves automatically to BT.601 (#388).
+            var options = new ImageToTensorOptions(64, 48) { Sampling = ImageSampling.Nearest };
             var crop = RotatedRect.FromBounds(0, 0, 320, 240);
             using var gpu = new DeviceAndQueue((GpuVideoFrame)gpuFrames[0]);
             using var stage = gpu.Stage(options);
@@ -192,7 +191,7 @@ public sealed class D3D12ImageToTensorTests
         ImageToTensorOptions options, RotatedRect crop, IVideoFrame frame) =>
         KernelConstants.Create(
             ImageToTensorPlan.Create(crop, options.Width, options.Height, options.Fit),
-            options, YuvSamples.Nv12, frame.Width, frame.Height);
+            options, YuvSamples.Nv12, frame.Width, frame.Height, frame.ColorMatrix, frame.ColorRange);
 
     /// <summary>
     /// The shader's arithmetic on the CPU, from the frame's NV12 samples and the same constants.

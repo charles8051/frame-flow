@@ -1378,7 +1378,7 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
                 EnsureConverterOutput(frame, texture, device, preStep.DropForSuperResolutionToggle);
                 FitRingToView(_gpuConverter!, frame);
                 var converter = _gpuConverter!;
-                converter.SetMatrix(gpu.Matrix);
+                converter.SetColorSpace(gpu.Matrix, gpu.ColorRange);
                 PresentRing(
                     ref job,
                     frame,

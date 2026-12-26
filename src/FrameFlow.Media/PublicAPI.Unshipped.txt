@@ -70,6 +70,8 @@ FrameFlow.Media.CpuFrameData.Width.init -> void
 FrameFlow.Media.CpuVideoFrame
 FrameFlow.Media.CpuVideoFrame.AddRef() -> FrameFlow.Media.IVideoFrame!
 FrameFlow.Media.CpuVideoFrame.AsCpu() -> FrameFlow.Media.CpuFrameData?
+FrameFlow.Media.CpuVideoFrame.ColorMatrix.get -> FrameFlow.Media.ColorMatrix
+FrameFlow.Media.CpuVideoFrame.ColorRange.get -> FrameFlow.Media.ColorRange
 FrameFlow.Media.CpuVideoFrame.Dispose() -> void
 FrameFlow.Media.CpuVideoFrame.Duration.get -> System.TimeSpan
 FrameFlow.Media.CpuVideoFrame.Format.get -> FrameFlow.Media.PixelFormat
@@ -373,6 +375,8 @@ FrameFlow.Media.IMediaSource.Uri.get -> System.Uri?
 FrameFlow.Media.IVideoFrame
 FrameFlow.Media.IVideoFrame.AddRef() -> FrameFlow.Media.IVideoFrame!
 FrameFlow.Media.IVideoFrame.AsCpu() -> FrameFlow.Media.CpuFrameData?
+FrameFlow.Media.IVideoFrame.ColorMatrix.get -> FrameFlow.Media.ColorMatrix
+FrameFlow.Media.IVideoFrame.ColorRange.get -> FrameFlow.Media.ColorRange
 FrameFlow.Media.IVideoFrame.Duration.get -> System.TimeSpan
 FrameFlow.Media.IVideoFrame.Format.get -> FrameFlow.Media.PixelFormat
 FrameFlow.Media.IVideoFrame.MemoryDomain.get -> FrameFlow.Graph.FrameMemoryDomain
@@ -584,7 +588,7 @@ static FrameFlow.Media.AudioClockInterpolation.Read(FrameFlow.Media.AudioClockAn
 static FrameFlow.Media.AudioClockRateAnchor.None.get -> FrameFlow.Media.AudioClockRateAnchor
 static FrameFlow.Media.AudioClockRateLimit.Apply(FrameFlow.Media.AudioClockRateAnchor anchor, System.TimeSpan raw, System.TimeSpan sessionElapsed, System.TimeSpan slack) -> (FrameFlow.Media.AudioClockRateAnchor Anchor, System.TimeSpan Position)
 static FrameFlow.Media.AudioClockState.Initial.get -> FrameFlow.Media.AudioClockState
-static FrameFlow.Media.CpuVideoFrame.Create<TState>(FrameFlow.Media.PixelFormat format, int width, int height, System.TimeSpan presentationTime, System.TimeSpan duration, TState state, FrameFlow.Media.CpuVideoFrameFill<TState>! fill, System.Buffers.ArrayPool<byte>? pool = null, FrameFlow.Media.SampleAspectRatio sampleAspectRatio = default(FrameFlow.Media.SampleAspectRatio), FrameFlow.Media.VideoRotation rotation = FrameFlow.Media.VideoRotation.None) -> FrameFlow.Media.CpuVideoFrame!
+static FrameFlow.Media.CpuVideoFrame.Create<TState>(FrameFlow.Media.PixelFormat format, int width, int height, System.TimeSpan presentationTime, System.TimeSpan duration, TState state, FrameFlow.Media.CpuVideoFrameFill<TState>! fill, System.Buffers.ArrayPool<byte>? pool = null, FrameFlow.Media.SampleAspectRatio sampleAspectRatio = default(FrameFlow.Media.SampleAspectRatio), FrameFlow.Media.VideoRotation rotation = FrameFlow.Media.VideoRotation.None, FrameFlow.Media.ColorRange colorRange = FrameFlow.Media.ColorRange.Unspecified, FrameFlow.Media.ColorMatrix colorMatrix = FrameFlow.Media.ColorMatrix.Auto) -> FrameFlow.Media.CpuVideoFrame!
 static FrameFlow.Media.Diagnostics.AudioSinkDiagnosticsSnapshot.Empty.get -> FrameFlow.Media.Diagnostics.AudioSinkDiagnosticsSnapshot!
 static FrameFlow.Media.Diagnostics.CpuFrameMetrics.HighWaterBytes.get -> long
 static FrameFlow.Media.Diagnostics.CpuFrameMetrics.OutstandingBytes.get -> long
@@ -645,7 +649,7 @@ FrameFlow.Media.CpuVideoFrame.Timeline.get -> FrameFlow.Graph.TimelineId
 FrameFlow.Media.FramePresentedInfo.Timeline.get -> FrameFlow.Graph.TimelineId
 FrameFlow.Media.FramePresentedInfo.Timeline.init -> void
 FrameFlow.Media.PcmAudioBuffer.Timeline.get -> FrameFlow.Graph.TimelineId
-static FrameFlow.Media.CpuVideoFrame.Create<TState>(FrameFlow.Media.PixelFormat format, int width, int height, System.TimeSpan presentationTime, System.TimeSpan duration, FrameFlow.Graph.TimelineId timeline, TState state, FrameFlow.Media.CpuVideoFrameFill<TState>! fill, System.Buffers.ArrayPool<byte>? pool = null, FrameFlow.Media.SampleAspectRatio sampleAspectRatio = default(FrameFlow.Media.SampleAspectRatio), FrameFlow.Media.VideoRotation rotation = FrameFlow.Media.VideoRotation.None) -> FrameFlow.Media.CpuVideoFrame!
+static FrameFlow.Media.CpuVideoFrame.Create<TState>(FrameFlow.Media.PixelFormat format, int width, int height, System.TimeSpan presentationTime, System.TimeSpan duration, FrameFlow.Graph.TimelineId timeline, TState state, FrameFlow.Media.CpuVideoFrameFill<TState>! fill, System.Buffers.ArrayPool<byte>? pool = null, FrameFlow.Media.SampleAspectRatio sampleAspectRatio = default(FrameFlow.Media.SampleAspectRatio), FrameFlow.Media.VideoRotation rotation = FrameFlow.Media.VideoRotation.None, FrameFlow.Media.ColorRange colorRange = FrameFlow.Media.ColorRange.Unspecified, FrameFlow.Media.ColorMatrix colorMatrix = FrameFlow.Media.ColorMatrix.Auto) -> FrameFlow.Media.CpuVideoFrame!
 static FrameFlow.Media.PcmAudioBuffer.Create<TState>(int capacity, int sampleRate, int channels, System.TimeSpan presentationTime, FrameFlow.Graph.TimelineId timeline, TState state, FrameFlow.Media.PcmAudioFill<TState>! fill, System.Buffers.ArrayPool<short>? pool = null) -> FrameFlow.Media.PcmAudioBuffer!
 FrameFlow.Media.FrameSlotInstall
 FrameFlow.Media.FrameSlotInstall.Installed = 0 -> FrameFlow.Media.FrameSlotInstall
@@ -720,3 +724,9 @@ FrameFlow.Media.ColorMatrix.Auto = 0 -> FrameFlow.Media.ColorMatrix
 FrameFlow.Media.ColorMatrix.Bt601 = 1 -> FrameFlow.Media.ColorMatrix
 FrameFlow.Media.ColorMatrix.Bt709 = 2 -> FrameFlow.Media.ColorMatrix
 FrameFlow.Media.ColorMatrix.Bt2020 = 3 -> FrameFlow.Media.ColorMatrix
+FrameFlow.Media.ColorMatrix.Fcc = 4 -> FrameFlow.Media.ColorMatrix
+FrameFlow.Media.ColorMatrix.Smpte240M = 5 -> FrameFlow.Media.ColorMatrix
+FrameFlow.Media.ColorRange
+FrameFlow.Media.ColorRange.Full = 2 -> FrameFlow.Media.ColorRange
+FrameFlow.Media.ColorRange.Limited = 1 -> FrameFlow.Media.ColorRange
+FrameFlow.Media.ColorRange.Unspecified = 0 -> FrameFlow.Media.ColorRange

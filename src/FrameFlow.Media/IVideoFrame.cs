@@ -61,6 +61,19 @@ public interface IVideoFrame : IFrame, IRefCounted
     VideoRotation Rotation => VideoRotation.None;
 
     /// <summary>
+    /// The YUV sample range the frame carries (#388). Unspecified unless the producer signalled
+    /// one; YUV consumers treat <see cref="ColorRange.Unspecified"/> as
+    /// <see cref="ColorRange.Limited"/>.
+    /// </summary>
+    ColorRange ColorRange => ColorRange.Unspecified;
+
+    /// <summary>
+    /// The YCbCr matrix the frame carries (#388). <see cref="ColorMatrix.Auto"/> when unsignalled,
+    /// in which case YUV consumers pick BT.709 at 720 rows or more and BT.601 below.
+    /// </summary>
+    ColorMatrix ColorMatrix => ColorMatrix.Auto;
+
+    /// <summary>
     /// The substrate-level timestamp, aliased to <see cref="Pts"/>
     /// via a default interface implementation. Implementations that have
     /// a more precise distinction between presentation timestamp and

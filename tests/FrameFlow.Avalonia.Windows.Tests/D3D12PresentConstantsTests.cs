@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using FrameFlow.Avalonia.Windows.Core;
+using FrameFlow.Media;
 using FrameFlow.Media.Core;
 
 namespace FrameFlow.Avalonia.Windows.Tests;
@@ -108,6 +109,29 @@ public sealed class D3D12PresentConstantsTests
         var c = D3D12PresentConstants.Create(samples, 64, 64, 64, 64);
 
         Assert.Equal(YuvLevels.For(samples), new YuvLevels(c.YOffset, c.YScale, c.COffset, c.CScale));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FullRangeLevels_UseFullCodeSpan_AndUnspecifiedMatchesLimited(bool p010)
+    {
+        var samples = p010 ? YuvSampleFormat.P010 : YuvSampleFormat.Nv12;
+        double codesPerUnit = p010 ? 65535.0 / 64 : 255.0;
+        int maxCode = p010 ? 1023 : 255;
+        int neutral = p010 ? 512 : 128;
+
+        var full = D3D12PresentConstants.Create(
+            samples, 64, 64, 64, 64,
+            SourceRect.Whole(64, 64), new RingSize(64, 64), YcbcrMatrix.Bt709, ColorRange.Full);
+        Assert.Equal(YuvLevels.For(samples, ColorRange.Full), new YuvLevels(full.YOffset, full.YScale, full.COffset, full.CScale));
+        Assert.Equal(0f, (0 - full.YOffset) * full.YScale, 1e-6f);
+        Assert.Equal(1f, ((float)(maxCode / codesPerUnit) - full.YOffset) * full.YScale, 1e-6f);
+        Assert.Equal(0f, ((float)(neutral / codesPerUnit) - full.COffset) * full.CScale, 1e-6f);
+
+        Assert.Equal(
+            YuvLevels.For(samples, ColorRange.Limited),
+            YuvLevels.For(samples, ColorRange.Unspecified));
     }
 
     [Fact]

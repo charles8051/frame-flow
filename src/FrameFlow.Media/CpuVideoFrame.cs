@@ -81,6 +81,12 @@ public sealed class CpuVideoFrame : IVideoFrame
     public VideoRotation Rotation { get; }
 
     /// <inheritdoc />
+    public ColorRange ColorRange { get; }
+
+    /// <inheritdoc />
+    public ColorMatrix ColorMatrix { get; }
+
+    /// <inheritdoc />
     public TimelineId Timeline { get; }
 
     private CpuVideoFrame(
@@ -94,11 +100,15 @@ public sealed class CpuVideoFrame : IVideoFrame
         TimeSpan duration,
         TimelineId timeline,
         SampleAspectRatio sampleAspectRatio,
-        VideoRotation rotation
+        VideoRotation rotation,
+        ColorRange colorRange,
+        ColorMatrix colorMatrix
     )
     {
         SampleAspectRatio = sampleAspectRatio.IsKnown ? sampleAspectRatio : SampleAspectRatio.Square;
         Rotation = rotation;
+        ColorRange = colorRange;
+        ColorMatrix = colorMatrix;
         Timeline = timeline;
         _storage = storage;
         _pool = pool;
@@ -121,6 +131,8 @@ public sealed class CpuVideoFrame : IVideoFrame
         _layout = owner._layout;
         SampleAspectRatio = owner.SampleAspectRatio;
         Rotation = owner.Rotation;
+        ColorRange = owner.ColorRange;
+        ColorMatrix = owner.ColorMatrix;
         Timeline = timeline;
         Format = owner.Format;
         Width = owner.Width;
@@ -145,6 +157,8 @@ public sealed class CpuVideoFrame : IVideoFrame
     /// <param name="pool">Where the storage comes from. Defaults to <see cref="ArrayPool{T}.Shared"/>.</param>
     /// <param name="sampleAspectRatio">The shape of the pixels. Unknown, the default, is square.</param>
     /// <param name="rotation">How far the frame turns clockwise to display upright.</param>
+    /// <param name="colorRange">The YUV sample range (#388). Defaults to <see cref="ColorRange.Unspecified"/>.</param>
+    /// <param name="colorMatrix">The YCbCr matrix (#388). Defaults to <see cref="ColorMatrix.Auto"/>.</param>
     /// <returns>The frame, holding one reference.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="fill"/> is null.</exception>
     /// <exception cref="ArgumentOutOfRangeException">A dimension is negative, or the frame does not fit in one array.</exception>
@@ -171,7 +185,9 @@ public sealed class CpuVideoFrame : IVideoFrame
         CpuVideoFrameFill<TState> fill,
         ArrayPool<byte>? pool = null,
         SampleAspectRatio sampleAspectRatio = default,
-        VideoRotation rotation = VideoRotation.None
+        VideoRotation rotation = VideoRotation.None,
+        ColorRange colorRange = ColorRange.Unspecified,
+        ColorMatrix colorMatrix = ColorMatrix.Auto
     ) =>
         Create(
             format,
@@ -184,7 +200,9 @@ public sealed class CpuVideoFrame : IVideoFrame
             fill,
             pool,
             sampleAspectRatio,
-            rotation
+            rotation,
+            colorRange,
+            colorMatrix
         );
 
     /// <summary>
@@ -207,6 +225,8 @@ public sealed class CpuVideoFrame : IVideoFrame
     /// <param name="pool">Where the storage comes from. Defaults to <see cref="ArrayPool{T}.Shared"/>.</param>
     /// <param name="sampleAspectRatio">The shape of the pixels. Unknown, the default, is square.</param>
     /// <param name="rotation">How far the frame turns clockwise to display upright.</param>
+    /// <param name="colorRange">The YUV sample range (#388). Defaults to <see cref="ColorRange.Unspecified"/>.</param>
+    /// <param name="colorMatrix">The YCbCr matrix (#388). Defaults to <see cref="ColorMatrix.Auto"/>.</param>
     /// <returns>The frame, holding one reference.</returns>
     /// <remarks>
     /// If <paramref name="fill"/> throws, the storage goes back to <paramref name="pool"/> and
@@ -227,7 +247,9 @@ public sealed class CpuVideoFrame : IVideoFrame
         CpuVideoFrameFill<TState> fill,
         ArrayPool<byte>? pool = null,
         SampleAspectRatio sampleAspectRatio = default,
-        VideoRotation rotation = VideoRotation.None
+        VideoRotation rotation = VideoRotation.None,
+        ColorRange colorRange = ColorRange.Unspecified,
+        ColorMatrix colorMatrix = ColorMatrix.Auto
     ) =>
         CreateDecoded(
             format,
@@ -240,11 +262,13 @@ public sealed class CpuVideoFrame : IVideoFrame
             fill,
             pool,
             sampleAspectRatio,
-            rotation
+            rotation,
+            colorRange,
+            colorMatrix
         );
 
     /// <summary>
-    /// As <see cref="Create{TState}(PixelFormat, int, int, TimeSpan, TimeSpan, TimelineId, TState, CpuVideoFrameFill{TState}, ArrayPool{byte}?, SampleAspectRatio, VideoRotation)"/>,
+    /// As <see cref="Create{TState}(PixelFormat, int, int, TimeSpan, TimeSpan, TimelineId, TState, CpuVideoFrameFill{TState}, ArrayPool{byte}?, SampleAspectRatio, VideoRotation, ColorRange, ColorMatrix)"/>,
     /// for a decoder, whose stream may not say when a frame is shown: a null
     /// <paramref name="presentationTime"/> makes a frame with <see cref="HasPts"/> false.
     /// </summary>
@@ -259,7 +283,9 @@ public sealed class CpuVideoFrame : IVideoFrame
         CpuVideoFrameFill<TState> fill,
         ArrayPool<byte>? pool,
         SampleAspectRatio sampleAspectRatio,
-        VideoRotation rotation
+        VideoRotation rotation,
+        ColorRange colorRange = ColorRange.Unspecified,
+        ColorMatrix colorMatrix = ColorMatrix.Auto
     )
     {
         ArgumentNullException.ThrowIfNull(fill);
@@ -289,7 +315,9 @@ public sealed class CpuVideoFrame : IVideoFrame
             duration,
             timeline,
             sampleAspectRatio,
-            rotation
+            rotation,
+            colorRange,
+            colorMatrix
         );
     }
 
