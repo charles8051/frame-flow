@@ -482,7 +482,10 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
     // the very frame the loop is currently waiting on. Cancel-and-replaced under
     // _gate; the loop links it into WaitUntilAsync and treats its cancellation as
     // "re-evaluate", not an error.
+    // Disposed by FinishLoopStop inside TearDownAsync (run once via _dispose).
+#pragma warning disable CA2213
     private CancellationTokenSource _recheck = new();
+#pragma warning restore CA2213
     private TaskCompletionSource? _flushesDrained;
 
     // Pure coordination state for flush, recheck, run boundaries, settle holds, still/first-frame
@@ -1417,16 +1420,22 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
                 }
 
                 // Wait until the earliest buffered frame is due on the master
-                // clock, bounded by the cap.
+                // clock, bounded by the cap. Capture paused and recheck token together
+                // under _gate so a concurrent Pause/Resume cannot pair a stale pause flag
+                // with an uncancelled token.
                 bool capFired = false;
                 bool rechecked = false;
                 CancellationToken recheckToken;
+                bool paused;
                 lock (_gate)
-                    recheckToken = _recheck.Token;
-                waitSw.Restart();
-                if (turn.Paused || turn.EarliestPts > _clock.Latest)
                 {
-                    using var cap = CreateCapSource(turn.Paused);
+                    recheckToken = _recheck.Token;
+                    paused = _state.Paused;
+                }
+                waitSw.Restart();
+                if (paused || turn.EarliestPts > _clock.Latest)
+                {
+                    using var cap = CreateCapSource(paused);
                     using var capCts = LinkedCancellation.Create(
                         ct,
                         recheckToken,

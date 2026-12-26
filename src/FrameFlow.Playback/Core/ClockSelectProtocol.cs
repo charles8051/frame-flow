@@ -150,7 +150,6 @@ internal readonly record struct DeliveryTurnDecision(
     DeliveryTurnKind Kind,
     long HeldRunId,
     TimeSpan EarliestPts,
-    bool Paused,
     bool SignalDrained,
     bool RaiseFed
 );
@@ -543,7 +542,6 @@ internal static class ClockSelectProtocol
                 kind,
                 next.RunId,
                 earliestPts ?? TimeSpan.Zero,
-                next.Paused,
                 signalDrained,
                 raiseFed
             )
