@@ -52,4 +52,66 @@ public static class FrameFlowPass
         ArgumentNullException.ThrowIfNull(source);
         return new PassBuilder(source);
     }
+
+    /// <summary>
+    /// Extracts the first frame at or after <paramref name="timestamp"/> from the media at
+    /// <paramref name="path"/>, or <see langword="null"/> if none exists.
+    /// </summary>
+    public static Task<CpuVideoFrame?> ExtractFrameAsync(
+        string path,
+        TimeSpan timestamp,
+        FrameExtractionOptions? options = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        return FrameExtractor.ExtractFrameAsync(
+            MediaSource.FromFile(path),
+            timestamp,
+            options,
+            cancellationToken
+        );
+    }
+
+    /// <summary>
+    /// Extracts the first frame at or after <paramref name="timestamp"/> from
+    /// <paramref name="source"/>, or <see langword="null"/> if none exists.
+    /// </summary>
+    public static Task<CpuVideoFrame?> ExtractFrameAsync(
+        IMediaSource source,
+        TimeSpan timestamp,
+        FrameExtractionOptions? options = null,
+        CancellationToken cancellationToken = default
+    ) => FrameExtractor.ExtractFrameAsync(source, timestamp, options, cancellationToken);
+
+    /// <summary>
+    /// Extracts one frame at or after each requested timestamp from the media at
+    /// <paramref name="path"/>, preserving caller order.
+    /// </summary>
+    public static Task<ExtractedFrames> ExtractThumbnailsAsync(
+        string path,
+        IReadOnlyList<TimeSpan> timestamps,
+        FrameExtractionOptions? options = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        return FrameExtractor.ExtractThumbnailsAsync(
+            MediaSource.FromFile(path),
+            timestamps,
+            options,
+            cancellationToken
+        );
+    }
+
+    /// <summary>
+    /// Extracts one frame at or after each requested timestamp from <paramref name="source"/>,
+    /// preserving caller order.
+    /// </summary>
+    public static Task<ExtractedFrames> ExtractThumbnailsAsync(
+        IMediaSource source,
+        IReadOnlyList<TimeSpan> timestamps,
+        FrameExtractionOptions? options = null,
+        CancellationToken cancellationToken = default
+    ) => FrameExtractor.ExtractThumbnailsAsync(source, timestamps, options, cancellationToken);
 }

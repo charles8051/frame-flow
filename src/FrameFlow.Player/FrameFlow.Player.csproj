@@ -12,6 +12,7 @@
     <ProjectReference Include="..\FrameFlow.Native\FrameFlow.Native.csproj" />
     <ProjectReference Include="..\FrameFlow.Decoding\FrameFlow.Decoding.csproj" />
     <ProjectReference Include="..\FrameFlow.Playback\FrameFlow.Playback.csproj" />
+    <ProjectReference Include="..\FrameFlow.Video\FrameFlow.Video.csproj" />
   </ItemGroup>
 
   <ItemGroup>

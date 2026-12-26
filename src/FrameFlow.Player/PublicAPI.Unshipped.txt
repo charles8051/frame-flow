@@ -1,4 +1,28 @@
 #nullable enable
+FrameFlow.Player.ExtractedFrames
+FrameFlow.Player.ExtractedFrames.Count.get -> int
+FrameFlow.Player.ExtractedFrames.Dispose() -> void
+FrameFlow.Player.ExtractedFrames.Frames.get -> System.Collections.Generic.IReadOnlyList<FrameFlow.Media.CpuVideoFrame?>!
+FrameFlow.Player.ExtractedFrames.RequestedTimestamps.get -> System.Collections.Generic.IReadOnlyList<System.TimeSpan>!
+FrameFlow.Player.ExtractedFrames.this[int index].get -> FrameFlow.Media.CpuVideoFrame?
+FrameFlow.Player.FrameExtractionOptions
+FrameFlow.Player.FrameExtractionOptions.ColorMatrix.get -> FrameFlow.Media.ColorMatrix
+FrameFlow.Player.FrameExtractionOptions.ColorMatrix.init -> void
+FrameFlow.Player.FrameExtractionOptions.DecoderThreads.get -> int
+FrameFlow.Player.FrameExtractionOptions.DecoderThreads.init -> void
+FrameFlow.Player.FrameExtractionOptions.Format.get -> FrameFlow.Media.PixelFormat?
+FrameFlow.Player.FrameExtractionOptions.Format.init -> void
+FrameFlow.Player.FrameExtractionOptions.HardwareDecode.get -> FrameFlow.Media.HardwareDecodeMode
+FrameFlow.Player.FrameExtractionOptions.HardwareDecode.init -> void
+FrameFlow.Player.FrameExtractionOptions.Height.get -> int?
+FrameFlow.Player.FrameExtractionOptions.Height.init -> void
+FrameFlow.Player.FrameExtractionOptions.KeyframesOnly.get -> bool
+FrameFlow.Player.FrameExtractionOptions.KeyframesOnly.init -> void
+FrameFlow.Player.FrameExtractionOptions.LoggerFactory.get -> Microsoft.Extensions.Logging.ILoggerFactory?
+FrameFlow.Player.FrameExtractionOptions.LoggerFactory.init -> void
+FrameFlow.Player.FrameExtractionOptions.Validate() -> void
+FrameFlow.Player.FrameExtractionOptions.Width.get -> int?
+FrameFlow.Player.FrameExtractionOptions.Width.init -> void
 FrameFlow.Player.FrameFlowPass
 FrameFlow.Player.FrameFlowPlayer
 FrameFlow.Player.IMediaTransport
@@ -97,6 +121,10 @@ FrameFlow.Player.MediaPass.Info.get -> FrameFlow.Media.MediaInfo!
 FrameFlow.Player.MediaPass.RunToCompletionAsync(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 static FrameFlow.Player.FrameFlowPass.Create(FrameFlow.Media.IMediaSource! source) -> FrameFlow.Player.IPassBuilder!
 static FrameFlow.Player.FrameFlowPass.Create(string! path) -> FrameFlow.Player.IPassBuilder!
+static FrameFlow.Player.FrameFlowPass.ExtractFrameAsync(FrameFlow.Media.IMediaSource! source, System.TimeSpan timestamp, FrameFlow.Player.FrameExtractionOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<FrameFlow.Media.CpuVideoFrame?>!
+static FrameFlow.Player.FrameFlowPass.ExtractFrameAsync(string! path, System.TimeSpan timestamp, FrameFlow.Player.FrameExtractionOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<FrameFlow.Media.CpuVideoFrame?>!
+static FrameFlow.Player.FrameFlowPass.ExtractThumbnailsAsync(FrameFlow.Media.IMediaSource! source, System.Collections.Generic.IReadOnlyList<System.TimeSpan>! timestamps, FrameFlow.Player.FrameExtractionOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<FrameFlow.Player.ExtractedFrames!>!
+static FrameFlow.Player.FrameFlowPass.ExtractThumbnailsAsync(string! path, System.Collections.Generic.IReadOnlyList<System.TimeSpan>! timestamps, FrameFlow.Player.FrameExtractionOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<FrameFlow.Player.ExtractedFrames!>!
 static FrameFlow.Player.FrameFlowPlayer.Create() -> FrameFlow.Player.IPlayerBuilder!
 FrameFlow.Player.IPassBuilder.WithHardwareFrames(bool yieldHardwareFrames = true) -> FrameFlow.Player.IPassBuilder!
 FrameFlow.Player.MediaTransportExtensions
