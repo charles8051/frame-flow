@@ -3,6 +3,7 @@
 
 using System.Collections.Immutable;
 using FrameFlow.Media;
+using FrameFlow.Playback.Core;
 
 namespace FrameFlow.Playback;
 
@@ -170,17 +171,11 @@ internal abstract record PlaylistSessionAction
     // ── Awaited: the shell feeds back an Outcome ────────────────────────────
 
     /// <summary>
-    /// Create a runtime tagged with <paramref name="Generation"/>, and open the source positioned
-    /// at <paramref name="Start"/>, the item's start in the source's time, to stop at
-    /// <paramref name="End"/> when it has one.
+    /// Create a runtime tagged with <paramref name="Generation"/> and open <paramref name="Clip"/>
+    /// positioned at its start (stopping at its end when specified).
     /// </summary>
-    public sealed record OpenItem(
-        int Generation,
-        IMediaSource Source,
-        int? Command,
-        TimeSpan Start = default,
-        TimeSpan? End = null
-    ) : PlaylistSessionAction;
+    public sealed record OpenItem(int Generation, MediaClip Clip, int? Command)
+        : PlaylistSessionAction;
 
     /// <summary>Warm the runtime up.</summary>
     public sealed record WarmUpItem(int? Command) : PlaylistSessionAction;
@@ -198,10 +193,10 @@ internal abstract record PlaylistSessionAction
     public sealed record StepItem(StepDirection Direction, int Command) : PlaylistSessionAction;
 
     /// <summary>
-    /// Rewind the runtime in place to <paramref name="Position"/>, the start of the item it now
-    /// plays, to stop at <paramref name="End"/>, that item's end, when it has one.
+    /// Rewind the runtime in place to <paramref name="Span"/>'s start, stopping at its end when
+    /// it has one.
     /// </summary>
-    public sealed record RewindItem(int? Command, TimeSpan Position = default, TimeSpan? End = null)
+    public sealed record RewindItem(int? Command, ClipSpan Span)
         : PlaylistSessionAction;
 
     /// <summary>Dispose the runtime. It never fails: the shell logs a throw and carries on.</summary>

@@ -29,8 +29,29 @@ namespace FrameFlow.Playback;
 /// <see cref="Empty"/>.
 /// </para>
 /// </remarks>
-internal sealed record SessionPresentation(bool ExpectsRepeat, PlaylistItem? CurrentItem)
+internal sealed record SessionPresentation(
+    bool ExpectsRepeat,
+    PlaylistItem? CurrentItem,
+    TimeSpan EffectiveEnd = default,
+    TimeSpan ItemDuration = default
+)
 {
     /// <summary>Nothing is presenting, and no repeat is expected.</summary>
     public static SessionPresentation Empty { get; } = new(false, null);
+
+    /// <summary>Creates a presentation snapshot with clip bounds derived once from <paramref name="slot"/>.</summary>
+    public static SessionPresentation Create(bool expectsRepeat, PlaylistItem? reported, PlaylistItemSlot? slot)
+    {
+        if (reported is null || slot is null || !ReferenceEquals(slot.Item, reported))
+            return new(expectsRepeat, reported);
+        return new(expectsRepeat, reported, reported.Span.EffectiveEnd(slot.Duration), reported.Span.EffectiveDuration(slot.Duration));
+    }
+
+    /// <summary>Returns <see cref="EffectiveEnd"/> when known, otherwise <paramref name="fallbackDuration"/>.</summary>
+    public TimeSpan ResolveEffectiveEnd(TimeSpan fallbackDuration) =>
+        EffectiveEnd > TimeSpan.Zero ? EffectiveEnd : fallbackDuration;
+
+    /// <summary>Returns <paramref name="item"/>'s clipped duration against <paramref name="sourceDuration"/> when positive, otherwise <paramref name="sourceDuration"/>.</summary>
+    public static TimeSpan ResolveItemDuration(PlaylistItem? item, TimeSpan sourceDuration) =>
+        item is not null && item.Span.EffectiveDuration(sourceDuration) is var d && d > TimeSpan.Zero ? d : sourceDuration;
 }

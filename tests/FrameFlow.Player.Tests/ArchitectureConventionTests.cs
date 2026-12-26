@@ -69,6 +69,7 @@ public sealed class ArchitectureConventionTests
         Assert.Contains(typeof(PlaylistSessionProtocol), coreTypes);
         Assert.Contains(typeof(PlaybackProtocol), coreTypes);
         Assert.Contains(typeof(PlaylistFailureGuard), coreTypes);
+        Assert.Contains(typeof(ClipSpan), coreTypes);
         Assert.Contains(coreTypes, t => t.FullName == "FrameFlow.Decoding.Core.PoolGuardState");
 
         var violations = coreTypes.SelectMany(FindCoreViolations).ToArray();
@@ -140,9 +141,9 @@ public sealed class ArchitectureConventionTests
         ["src/FrameFlow.Inference.Ort/OrtInferenceSessionBase.cs"] = 922,
         ["src/FrameFlow.Playback/ClockSelectVideoSink.cs"] = 1959,
         ["src/FrameFlow.Playback/PlaybackControllerCore.cs"] = 2346,
-        ["src/FrameFlow.Playback/PlaylistSession.cs"] = 1527,
+        ["src/FrameFlow.Playback/PlaylistSession.cs"] = 1521,
         ["src/FrameFlow.Playback/SubstrateMedia.cs"] = 1377,
-        ["src/FrameFlow.Playback/SubstrateSession.cs"] = 1781,
+        ["src/FrameFlow.Playback/SubstrateSession.cs"] = 1770,
     };
 
     [Fact]

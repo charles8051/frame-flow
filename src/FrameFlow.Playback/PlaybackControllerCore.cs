@@ -302,10 +302,11 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
         var presentation = Volatile.Read(ref _sessionBinding).Session?.Presentation
             ?? SessionPresentation.Empty;
 
+        var effectiveEnd = presentation.ResolveEffectiveEnd(_loadedDuration);
         var sample = new LoopStallSample(
             NowTicks: _timeProvider.GetTimestamp(),
             PositionTicks: position.Ticks,
-            DurationTicks: _loadedDuration.Ticks,
+            DurationTicks: effectiveEnd.Ticks,
             ExpectsRepeat: presentation.ExpectsRepeat,
             Playing: IsActivelyPresenting,
             LoopCount: Volatile.Read(ref _loopCount)
@@ -329,13 +330,13 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
             LogLoopStalled(
                 sample.LoopCount,
                 position.TotalSeconds,
-                _loadedDuration.TotalSeconds,
+                effectiveEnd.TotalSeconds,
                 overrun.TotalSeconds
             );
             // Constructed once and fanned out, item event first, as a failure and a loop are.
             // This one is raised on the position ticker's loop rather than the dispatch loop, so
             // the order is kept here rather than by a command carrying both.
-            var stalled = new LoopStalled(sample.LoopCount, position, _loadedDuration, overrun);
+            var stalled = new LoopStalled(sample.LoopCount, position, effectiveEnd, overrun);
             if (presentation.CurrentItem is { } stalledItem)
                 _itemStalledSubject.OnNext(new PlaylistItemStalled(stalledItem, stalled));
             _loopStalledSubject.OnNext(stalled);
@@ -1857,10 +1858,7 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
                             Interlocked.Increment(ref _loopCount);
                             LogLoopRestarted(loop.LoopCount, "session");
                             // Constructed once and fanned out, the same way a failure is.
-                            var restarted = new LoopRestarted(loop.LoopCount, Duration)
-                            {
-                                Timeline = loop.Timeline,
-                            };
+                            var restarted = new LoopRestarted(loop.LoopCount, SessionPresentation.ResolveItemDuration(loop.Item, Duration)) { Timeline = loop.Timeline };
                             if (loop.Item is { } loopedItem)
                                 _itemLoopedSubject.OnNext(
                                     new PlaylistItemLooped(loopedItem, restarted)

@@ -453,23 +453,21 @@ internal sealed class PlaylistSessionRig : IAsyncDisposable
         public ValueTask InitializeAsync(
             IMediaSource source,
             CancellationToken cancellationToken = default
-        ) => InitializeAsync(source, TimeSpan.Zero, end: null, cancellationToken);
+        ) => InitializeAsync(new MediaClip(source), cancellationToken);
 
         // Logged as "Open" for an item that starts at zero and has no end, so the logs of every
         // test written before clips read as they did.
         public async ValueTask InitializeAsync(
-            IMediaSource source,
-            TimeSpan start,
-            TimeSpan? end,
+            MediaClip clip,
             CancellationToken cancellationToken
         )
         {
-            Source = source.DisplayName;
+            Source = clip.Source.DisplayName;
             Name = rig.Opened(this, Source);
             await rig.PerformAsync(
                 this,
                 ItemOp.Open,
-                Describe("Open", start, end),
+                Describe("Open", clip.Start, clip.End),
                 cancellationToken
             );
             MediaInfo = new MediaInfo(Source, TimeSpan.FromSeconds(3), [], []);
@@ -511,18 +509,17 @@ internal sealed class PlaylistSessionRig : IAsyncDisposable
             callbacks.OnStillFrameLanded(request, landing, Timeline);
 
         public ValueTask RewindToStartAsync(CancellationToken cancellationToken = default) =>
-            RewindToAsync(TimeSpan.Zero, end: null, cancellationToken);
+            RewindToAsync(ClipSpan.Full, cancellationToken);
 
         public async ValueTask RewindToAsync(
-            TimeSpan position,
-            TimeSpan? end,
+            ClipSpan span,
             CancellationToken cancellationToken
         )
         {
             await rig.RepositionAsync(
                 this,
                 ItemOp.Rewind,
-                Describe("Rewind", position, end),
+                Describe("Rewind", span.Start, span.End),
                 cancellationToken
             );
         }

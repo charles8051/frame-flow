@@ -960,7 +960,7 @@ internal sealed class PlaylistSessionExplorer
         {
             PlaylistSessionInput.Fault f => $"Fault(generation {f.Generation})",
             PlaylistSessionInput.Outcome o => $"Outcome({o.Kind}, run {o.Run})",
-            PlaylistSessionAction.OpenItem o => $"OpenItem(generation {o.Generation}, {o.Source.DisplayName}, command {o.Command})",
+            PlaylistSessionAction.OpenItem o => $"OpenItem(generation {o.Generation}, {o.Clip.Source.DisplayName}, command {o.Command})",
             _ => value.ToString()!.Replace("PlaylistSessionInput+", "").Replace("PlaylistSessionAction+", ""),
         };
 

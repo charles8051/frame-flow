@@ -3,6 +3,7 @@
 
 using FrameFlow.Graph;
 using FrameFlow.Media;
+using FrameFlow.Playback.Core;
 
 namespace FrameFlow.Playback;
 
@@ -19,31 +20,17 @@ internal interface IPlaylistItemRuntime : IPlaybackSession
     TimelineId Timeline { get; }
 
     /// <summary>
-    /// Opens <paramref name="source"/> positioned at <paramref name="start"/>, in the source's
-    /// time, so that the warm-up that follows decodes from there and nothing before it is
-    /// presented. When <paramref name="end"/> is given, a run that starts before it ends there.
+    /// Opens <paramref name="clip"/> positioned at its start so that warm-up decodes from there and
+    /// nothing before it is presented. When <see cref="MediaClip.End"/> is set, a run that starts
+    /// before it ends there.
     /// </summary>
-    /// <remarks>
-    /// Fails, as an open does, when the source cannot be positioned there: it reports a duration
-    /// and <paramref name="start"/> is at or past it, or the demuxer cannot seek it.
-    /// </remarks>
-    ValueTask InitializeAsync(
-        IMediaSource source,
-        TimeSpan start,
-        TimeSpan? end,
-        CancellationToken cancellationToken
-    );
+    ValueTask InitializeAsync(MediaClip clip, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Rewinds the runtime in place to <paramref name="position"/>, the start of the item it now
-    /// plays, as <see cref="IPlaybackSession.RewindToStartAsync"/> rewinds it to zero. The runs
-    /// that follow stop at <paramref name="end"/>, that item's end, when it is given.
+    /// Rewinds the runtime in place to <paramref name="span"/>'s start; runs that follow stop at
+    /// its end when given.
     /// </summary>
-    /// <remarks>
-    /// Fails, as an open would, when the source reports a duration and
-    /// <paramref name="position"/> is at or past it.
-    /// </remarks>
-    ValueTask RewindToAsync(TimeSpan position, TimeSpan? end, CancellationToken cancellationToken);
+    ValueTask RewindToAsync(ClipSpan span, CancellationToken cancellationToken);
 
     /// <summary>
     /// Attaches a runtime that was created detached, when it becomes the current item: from here
