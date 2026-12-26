@@ -180,17 +180,14 @@ internal sealed class PassBuilder : IPassBuilder
         int decoderThreads,
         ColorMatrix colorMatrix = ColorMatrix.Auto
     ) =>
-        new()
-        {
-            PacketQueueCapacity = options?.PacketQueueCapacity,
-            HeldHardwareFrames = options is { HeldHardwareFrames: > 0 }
+        (options ?? new VideoDecoderOptions()).With(
+            device: device,
+            heldHardwareFrames: options is { HeldHardwareFrames: > 0 }
                 ? options.HeldHardwareFrames
                 : budget?.Frames ?? 0,
-            Device = device ?? options?.Device,
-            DeviceCache = options?.DeviceCache,
-            DecoderThreads = decoderThreads != 0 ? decoderThreads : options?.DecoderThreads ?? 0,
-            ColorMatrix = colorMatrix != ColorMatrix.Auto ? colorMatrix : options?.ColorMatrix ?? ColorMatrix.Auto,
-        };
+            decoderThreads: decoderThreads != 0 ? decoderThreads : null,
+            colorMatrix: colorMatrix != ColorMatrix.Auto ? colorMatrix : null
+        );
 
     /// <summary>
     /// Decoder options for <see cref="BuildAsync"/>. Internal: tests shrink the packet queues so a

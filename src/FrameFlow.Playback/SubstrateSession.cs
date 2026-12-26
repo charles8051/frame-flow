@@ -72,33 +72,13 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
     /// </remarks>
     private static readonly TimeSpan SeekSettleCap = TimeSpan.FromSeconds(5);
 
-    // The teardown's frees after the media's, in the order the core asks for them.
-    private static readonly ItemResources[] MediaResources =
-    [
-        ItemResources.Pacer,
-        ItemResources.Pipeline,
-        ItemResources.AudioDecoder,
-        ItemResources.VideoDecoder,
-        ItemResources.Demux,
-    ];
-
     private readonly IVideoSink? _videoSink;
     private readonly IAudioSink? _audioSink;
     private readonly IPlaybackClock _clock;
     private readonly SessionCallbacks _callbacks;
-    private readonly HardwareDecodeMode _hwMode;
-    private readonly Func<GraphChain<IVideoFrame>, GraphChain<IVideoFrame>>? _videoConfigurator;
-    private readonly Func<GraphChain<PcmAudioBuffer>, GraphChain<PcmAudioBuffer>>? _audioConfigurator;
     private readonly ILoggerFactory _loggerFactory;
     private readonly ILogger _logger;
-    private readonly FrameFlow.Media.HardwareDecodeCapabilities? _hwCapabilities;
-    private readonly bool? _yieldHardwareFrames;
-    private readonly HardwareDevice? _hardwareDevice;
-    private readonly IReadOnlyList<HardwareDecodeBackendKind> _preferredBackends;
-    private readonly IReadOnlyList<string> _excludedCodecs;
-    private int _decoderThreads;
-    private ColorMatrix _colorMatrix;
-    private long _pausedFrameCacheBytes;
+    private readonly ItemOpenSettings? _fallbackOpenSettings;
 
     // The master pacing clock (IClockSource consumed by the pacer). Selected per item at the open,
     // once the stream probe reveals whether THIS item actually has a decodable audio stream the
@@ -187,31 +167,19 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
     public LatenessRecoveryOptions? LatenessRecovery { get; init; }
 
     /// <summary>
-    /// Shared across every item played through the same sink, so an unchanged video format is
-    /// announced once for the queue rather than once per item (#287). Null gives this session
-    /// its own, which announces correctly and cannot deduplicate across a boundary it does not
-    /// span.
-    /// </summary>
-    internal VideoFormatAnnouncer? FormatAnnouncer { get; init; }
-
-    /// <summary>
-    /// Shared across every item played through the same sink, so a run of failed calls to it goes
-    /// on from one item to the next, and an item shorter than the run that escalates still counts
-    /// toward it (#703). Null gives this session's pacer a run of its own.
-    /// </summary>
-    internal VideoSinkFailures? SinkFailures { get; init; }
-
-    /// <summary>
     /// The hardware devices the items of one player share, which this session's decoder borrows
     /// from when no device is lent. Null when there is none.
     /// </summary>
     internal HardwareDeviceCache? DeviceCache { get; init; }
 
     /// <summary>
-    /// Opens the item's media. Internal: a seam for tests, which drive the session over media of
-    /// their own (ADR-0086, decision 6). Null opens <see cref="SubstrateMedia"/>.
+    /// Opens the item's media. Internal: a seam for tests and factories (ADR-0086, decision 6).
+    /// Null opens <see cref="SubstrateMedia"/> using the legacy constructor settings.
     /// </summary>
     internal IItemMediaOpener? MediaOpener { get; init; }
+
+    /// <summary>Shared sink-failure tracker owned by the opener's settings (#703).</summary>
+    internal VideoSinkFailures? SinkFailures => (MediaOpener as SubstrateMediaOpener)?.Settings.SinkFailures;
 
     /// <summary>
     /// Whose timers measure how long a stop has waited for work that has not ended, before the
@@ -231,25 +199,32 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
         init => _detached = value;
     }
 
-    /// <summary>How many threads the item's video decoder uses in software (#788). 0 chooses.</summary>
-    internal int DecoderThreads
+    internal SubstrateSession(
+        IVideoSink? videoSink,
+        IAudioSink? audioSink,
+        IPlaybackClock clock,
+        SessionCallbacks callbacks,
+        IItemMediaOpener mediaOpener,
+        ILoggerFactory? loggerFactory = null,
+        TimeProvider? wallclockTime = null
+    )
     {
-        init => _decoderThreads = value;
-    }
+        ArgumentNullException.ThrowIfNull(clock);
+        ArgumentNullException.ThrowIfNull(mediaOpener);
 
-    /// <summary>The matrix the item's video frames convert with (#841).</summary>
-    internal ColorMatrix ColorMatrix
-    {
-        init => _colorMatrix = value;
-    }
+        _videoSink = videoSink;
+        _audioSink = audioSink;
+        _clock = clock;
+        _callbacks = callbacks;
+        MediaOpener = mediaOpener;
+        _loggerFactory = loggerFactory ?? NullLoggerFactory.Instance;
+        _logger = _loggerFactory.CreateLogger<SubstrateSession>();
 
-    /// <summary>
-    /// The most pixel data the item keeps in decoded frames while it is paused, in bytes. Zero keeps none.
-    /// </summary>
-    // [[frame-cache-adr/D7]]
-    internal long PausedFrameCacheBytes
-    {
-        init => _pausedFrameCacheBytes = value;
+        _wallclockTime = wallclockTime;
+        _ownedClock = new WallClockSource(wallclockTime);
+        _clockSource = _ownedClock;
+
+        _reader = ReadAsync();
     }
 
     public SubstrateSession(
@@ -274,17 +249,25 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
         _videoSink = videoSink;
         _audioSink = audioSink;
         _clock = clock;
-        _hwMode = hwMode;
-        _hwCapabilities = hardwareDecodeCapabilities;
-        _yieldHardwareFrames = yieldHardwareFrames;
-        _hardwareDevice = hardwareDevice;
-        _preferredBackends = preferredBackends ?? [];
-        _excludedCodecs = excludedCodecs ?? [];
         _callbacks = callbacks;
-        _videoConfigurator = videoConfigurator;
-        _audioConfigurator = audioConfigurator;
         _loggerFactory = loggerFactory ?? NullLoggerFactory.Instance;
         _logger = _loggerFactory.CreateLogger<SubstrateSession>();
+        _fallbackOpenSettings = new ItemOpenSettings
+        {
+            Decode = DecodeSettings.Normalize(
+                hwMode: hwMode,
+                hardwareCapabilities: hardwareDecodeCapabilities,
+                yieldHardwareFrames: yieldHardwareFrames,
+                hardwareDevice: hardwareDevice,
+                preferredBackends: preferredBackends,
+                excludedCodecs: excludedCodecs
+            ),
+            VideoSink = videoSink,
+            AudioSink = audioSink,
+            VideoConfigurator = videoConfigurator,
+            AudioConfigurator = audioConfigurator,
+            LoggerFactory = _loggerFactory,
+        };
 
         // Provisional master clock: a wallclock the session owns. The open upgrades this to the
         // audio sink's IClockSource iff this item actually has a decodable audio stream the sink
@@ -1207,35 +1190,45 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
     private static readonly Input Ok = new Input.Performed(ItemActionOutcome.Ok);
 
     /// <summary>
-    /// Opens the item's media, then builds the pacer against the item's master clock, then, once
-    /// nothing after it can fail, frees the provisional wallclock if the audio sink masters.
+    /// Opens the item's media and pacer in one phase (#825), selecting the master clock once
+    /// stream probing reveals whether the item has audio, then frees the provisional wallclock if
+    /// the audio sink masters.
     /// </summary>
     /// <remarks>
-    /// An open that fails frees everything it allocated, in reverse order, and leaves the session
-    /// holding only the wallclock it was constructed with (#725).
+    /// An open that fails frees all media resources inside the opener, and this method disposes
+    /// any failover clock it created, leaving the session holding only the provisional wallclock (#725).
     /// </remarks>
     private async Task<Input> OpenAsync(IMediaSource source, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         _source = source;
-        var media = await Opener().OpenAsync(source, cancellationToken).ConfigureAwait(false);
 
-        // Per-item master-clock selection (ADR-0003). The audio sink masters the clock only when
-        // THIS item has a decodable audio stream the sink will play AND the sink can publish a
-        // sample-counter clock. Otherwise the provisional wallclock remains the master. This is
-        // what lets one warm audio sink span a playlist of mixed audio and silent items, and it
-        // removes the stall a video-only item would hit when paced against an attached but
-        // unactivated audio sink's frozen counter.
-        var hasAudio = (media.Resources & ItemResources.AudioDecoder) != 0;
-#pragma warning disable CA2000 // Disposed in the catch below if OpenPacer throws, or owned by _failoverClock and freed by Free(Clock).
-        AudioFailoverClockSource? failover = hasAudio && _audioSink is IClockSource audioClock
-            ? new AudioFailoverClockSource(audioClock, _wallclockTime)
-            : null;
-#pragma warning restore CA2000
-        IClockSource master = failover ?? (IClockSource)_ownedClock!;
+        AudioFailoverClockSource? failover = null;
+        // Per-item master-clock selection (ADR-0003): the audio sink masters only when THIS item
+        // has a decodable audio stream the sink will play AND the sink exposes IClockSource.
+        IClockSource SelectMasterClock(bool hasAudio)
+        {
+            if (hasAudio && _audioSink is IClockSource audioClock)
+            {
+                failover = new AudioFailoverClockSource(audioClock, _wallclockTime);
+                return failover;
+            }
+            return (IClockSource)_ownedClock!;
+        }
+
+        var openContext = new ItemOpenContext(
+            Callbacks: _callbacks,
+            SelectMasterClock: SelectMasterClock,
+            // The pacer's own delivery fault is the item's, not a run's (#711).
+            OnPacerFaulted: ex => Post(new Input.Faulted(ex)),
+            OnFlushingDecoders: token => OnFlushingDecoders?.Invoke(token),
+            OnAudioDrainedForGeneration: gen => _failoverClock?.NotifyAudioDrained(gen)
+        );
+
+        IItemMedia media;
         try
         {
-            media.OpenPacer(master);
+            media = await Opener().OpenAsync(source, openContext, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception failure)
         {
@@ -1243,13 +1236,8 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
             failures.Add(failure);
             if (failover is not null)
                 await failures.RunAsync(() => failover.DisposeAsync()).ConfigureAwait(false);
-            foreach (var resource in MediaResources)
-            {
-                if ((media.Resources & resource) == 0)
-                    continue;
-                await failures.RunAsync(() => media.FreeAsync(resource)).ConfigureAwait(false);
-            }
             failures.ThrowIfAny("Opening the item failed, and so did freeing what it had opened.");
+            throw;
         }
 
         // Nothing below fails: the media is the runtime's.
@@ -1289,34 +1277,9 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
 
     private IItemMediaOpener Opener() =>
         MediaOpener
-        ?? new SubstrateMediaOpener
-        {
-            VideoSink = _videoSink,
-            AudioSink = _audioSink,
-            HardwareMode = _hwMode,
-            HardwareCapabilities = _hwCapabilities,
-            YieldHardwareFrames = _yieldHardwareFrames,
-            HardwareDevice = _hardwareDevice,
-            PreferredBackends = _preferredBackends,
-            ExcludedCodecs = _excludedCodecs,
-            DecoderThreads = _decoderThreads,
-            ColorMatrix = _colorMatrix,
-            PausedFrameCacheBytes = _pausedFrameCacheBytes,
-            DeviceCache = DeviceCache,
-            VideoConfigurator = _videoConfigurator,
-            AudioConfigurator = _audioConfigurator,
-            LatenessRecovery = LatenessRecovery,
-            FormatAnnouncer = FormatAnnouncer,
-            SinkFailures = SinkFailures,
-            Callbacks = _callbacks,
-            // The pacer's own delivery fault is the item's, not a run's (#711). It is queued for
-            // the core, which stops the run and reports it in order with what the work raises
-            // (#824). The post never blocks the pacer's thread.
-            OnPacerFaulted = ex => Post(new Input.Faulted(ex)),
-            OnFlushingDecoders = token => OnFlushingDecoders?.Invoke(token),
-            OnAudioDrainedForGeneration = gen => _failoverClock?.NotifyAudioDrained(gen),
-            LoggerFactory = _loggerFactory,
-        };
+        ?? new SubstrateMediaOpener(
+            _fallbackOpenSettings! with { LatenessRecovery = LatenessRecovery, DeviceCache = DeviceCache }
+        );
 
     /// <summary>
     /// Starts a run: readies the media for it, then starts each piece of its work under a scope of

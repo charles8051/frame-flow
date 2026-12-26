@@ -32,7 +32,7 @@ internal interface IItemMedia
 {
     /// <summary>
     /// What it holds: the demux session and the pipeline, the decoder of each stream a sink plays,
-    /// and the pacer once <see cref="OpenPacer"/> has built it. A free takes its resource off.
+    /// and the pacer built during <see cref="IItemMediaOpener.OpenAsync"/>. A free takes its resource off.
     /// </summary>
     ItemResources Resources { get; }
 
@@ -77,13 +77,6 @@ internal interface IItemMedia
     /// own, decodes in software or has none.
     /// </summary>
     HardwareDevice? BoundDevice { get; }
-
-    /// <summary>
-    /// Builds the pacer in front of the video sink, if there is one, paced against
-    /// <paramref name="master"/>. It is born with the gates shut. Throws, building nothing, when it
-    /// cannot be built.
-    /// </summary>
-    void OpenPacer(IClockSource master);
 
     /// <summary>
     /// Sets the pause gates, and with them the pacer's wait cap and the decode pool's watchdog, to
@@ -206,12 +199,29 @@ internal interface IItemMedia
     TimeSpan? VideoPresentationLag { get; }
 }
 
-/// <summary>Opens the <see cref="IItemMedia"/> of an item.</summary>
+/// <summary>
+/// Per-session callbacks and master-clock selection supplied to <see cref="IItemMediaOpener.OpenAsync"/> (#825).
+/// </summary>
+internal sealed record ItemOpenContext(
+    SessionCallbacks Callbacks,
+    Func<bool, IClockSource> SelectMasterClock,
+    Action<Exception> OnPacerFaulted,
+    Action<CancellationToken>? OnFlushingDecoders,
+    Action<long>? OnAudioDrainedForGeneration
+);
+
+/// <summary>Opens the <see cref="IItemMedia"/> of an item in one phase (#825).</summary>
 internal interface IItemMediaOpener
 {
     /// <summary>
     /// Opens <paramref name="source"/>: the demux session, a decoder for each stream a sink plays,
-    /// and the pipeline. One that fails frees what it allocated, in reverse order, and throws.
+    /// the pipeline, and (when there is a video sink) the pacer against the clock returned by
+    /// <see cref="ItemOpenContext.SelectMasterClock"/>. One that fails frees what it allocated,
+    /// in reverse order, and throws.
     /// </summary>
-    ValueTask<IItemMedia> OpenAsync(IMediaSource source, CancellationToken cancellationToken);
+    ValueTask<IItemMedia> OpenAsync(
+        IMediaSource source,
+        ItemOpenContext context,
+        CancellationToken cancellationToken
+    );
 }
