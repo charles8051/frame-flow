@@ -27,7 +27,6 @@ public sealed class DeviceLossTests
     public void EachRemovedReason_IsDeviceLoss(int hresult)
     {
         Assert.True(DeviceLoss.IsDeviceLostCode(hresult));
-        Assert.True(DeviceLostException.IsDeviceLostCode(hresult));
         Assert.Contains(hresult, DeviceLoss.Codes);
     }
 

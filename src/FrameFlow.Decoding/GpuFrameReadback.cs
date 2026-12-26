@@ -76,7 +76,7 @@ internal static unsafe class GpuFrameReadback
             if (backend is { } b)
             {
                 int reason = DeviceRemovedReason.QueryForFrame(sourceAvFrame, b);
-                if (DeviceLostException.IsDeviceLostCode(reason))
+                if (DeviceLoss.IsDeviceLostCode(reason))
                 {
                     throw new DeviceLostException(
                         $"Hardware device ({b}) was lost during frame readback (0x{reason:X8}).",

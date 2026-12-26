@@ -45,10 +45,4 @@ public sealed class DeviceLostException : InvalidOperationException
     /// <c>DXGI_ERROR_DRIVER_INTERNAL_ERROR</c> (<c>0x887A0020</c>).
     /// </summary>
     public int RemovedReason { get; }
-
-    /// <summary>
-    /// Whether <paramref name="hresult"/> is one of the codes FrameFlow treats as device loss: the
-    /// four above and <c>D3DDDIERR_DEVICEREMOVED</c> (<c>0x88760870</c>).
-    /// </summary>
-    public static bool IsDeviceLostCode(int hresult) => DeviceLoss.IsDeviceLostCode(hresult);
 }

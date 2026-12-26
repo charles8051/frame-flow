@@ -37,7 +37,7 @@ using System.Runtime.CompilerServices;
 [assembly: InternalsVisibleTo("FrameFlow.Decoding.Tests")]
 [assembly: InternalsVisibleTo("FrameFlow.Avalonia.Windows.Tests")]
 
-// Inference, encoding, and video conversion share YcbcrMatrices and YuvConversion (#388).
+// Inference, encoding, and video conversion share YcbcrMatrices, YuvConversion (#388), and DeviceLoss (#840).
 [assembly: InternalsVisibleTo("FrameFlow.Inference.Abstractions")]
 [assembly: InternalsVisibleTo("FrameFlow.Inference.D3D12")]
 [assembly: InternalsVisibleTo("FrameFlow.Inference.Abstractions.Tests")]

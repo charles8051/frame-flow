@@ -4,6 +4,7 @@
 using System.Runtime.CompilerServices;
 using FrameFlow.Decoding.Core;
 using FrameFlow.Media;
+using FrameFlow.Media.Core;
 using FrameFlow.Native.Interop;
 
 namespace FrameFlow.Decoding.Internal;
@@ -111,7 +112,7 @@ internal static class DecodeDriver
     /// reason is a device loss, and the fault itself otherwise (#759). Pure.
     /// </summary>
     internal static Exception FaultOnDevice(MediaException fault, int removedReason) =>
-        DeviceLostException.IsDeviceLostCode(removedReason)
+        DeviceLoss.IsDeviceLostCode(removedReason)
             ? new DeviceLostException(
                 $"The GPU device was lost (0x{removedReason:X8}). {fault.Message}",
                 removedReason,

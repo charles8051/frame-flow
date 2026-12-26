@@ -721,7 +721,6 @@ FrameFlow.Media.ErrorCategory.Sink = 7 -> FrameFlow.Media.ErrorCategory
 FrameFlow.Media.DeviceLostException
 FrameFlow.Media.DeviceLostException.DeviceLostException(string! message, int removedReason, System.Exception? innerException = null) -> void
 FrameFlow.Media.DeviceLostException.RemovedReason.get -> int
-static FrameFlow.Media.DeviceLostException.IsDeviceLostCode(int hresult) -> bool
 FrameFlow.Media.PlaybackError.DeviceLoss.get -> FrameFlow.Media.DeviceLostException?
 FrameFlow.Media.VideoPlacementMode
 FrameFlow.Media.VideoPlacementMode.Fill = 1 -> FrameFlow.Media.VideoPlacementMode
