@@ -45,7 +45,7 @@ public sealed class LoopRangeTests
         public TimeSpan Duration { get; set; } = TimeSpan.FromSeconds(10);
         public List<TimeSpan> Seeks { get; } = [];
         public Result SeekResult { get; set; } = Result.Ok();
-        public Func<TimeSpan, Task<Result>>? OnSeekAsync { get; set; }
+        public Func<TimeSpan, CancellationToken, Task<Result>>? OnSeekAsync { get; set; }
         public Subject<TimeSpan> Ticks { get; } = new();
 
         public Task<Result> LoadAsync(IMediaSource source, CancellationToken ct = default) => Task.FromResult(Result.Ok());
@@ -56,7 +56,7 @@ public sealed class LoopRangeTests
         {
             Seeks.Add(position);
             if (OnSeekAsync is not null)
-                return OnSeekAsync(position);
+                return OnSeekAsync(position, ct);
             if (SeekResult.IsSuccess)
                 Position = position;
             return Task.FromResult(SeekResult);
@@ -170,10 +170,10 @@ public sealed class LoopRangeTests
         var seekEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var seekRelease = new TaskCompletionSource<Result>(TaskCreationOptions.RunContinuationsAsynchronously);
         controller.Position = TimeSpan.Zero;
-        controller.OnSeekAsync = async _ =>
+        controller.OnSeekAsync = async (_, ct) =>
         {
             seekEntered.SetResult();
-            return await seekRelease.Task;
+            return await seekRelease.Task.WaitAsync(ct);
         };
 
         var setTask = player.SetLoopRangeAsync(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5));
@@ -182,11 +182,37 @@ public sealed class LoopRangeTests
         var next = coordinator.Add(new MediaSource { DisplayName = "b" });
         coordinator.ReportCurrent(next, new MediaInfo("mp4", TimeSpan.FromSeconds(20), [], []), wrapped: false);
 
-        seekRelease.SetResult(Result.Ok());
         var setResult = await setTask;
 
         Assert.False(setResult.IsSuccess);
         Assert.Equal(ErrorCategory.InvalidOperation, setResult.Error!.Category);
+        Assert.Null(player.LoopRange);
+    }
+
+    [Fact]
+    public async Task LoopBackSeek_IsCancelledWhenSourceTransitionsInFlight()
+    {
+        await using var player = NewPlayer(out var controller, out var coordinator);
+        controller.Position = TimeSpan.FromSeconds(3);
+        Assert.True((await player.SetLoopRangeAsync(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5))).IsSuccess);
+
+        var loopSeekStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var loopSeekCancelled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var neverDone = new TaskCompletionSource<Result>(TaskCreationOptions.RunContinuationsAsynchronously);
+        controller.OnSeekAsync = (_, ct) =>
+        {
+            ct.Register(() => loopSeekCancelled.TrySetResult(true));
+            loopSeekStarted.SetResult();
+            return neverDone.Task.WaitAsync(ct);
+        };
+
+        controller.Ticks.OnNext(TimeSpan.FromSeconds(5.5));
+        await loopSeekStarted.Task;
+
+        var next = coordinator.Add(new MediaSource { DisplayName = "b" });
+        coordinator.ReportCurrent(next, new MediaInfo("mp4", TimeSpan.FromSeconds(20), [], []), wrapped: false);
+
+        Assert.True(await loopSeekCancelled.Task);
         Assert.Null(player.LoopRange);
     }
 

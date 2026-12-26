@@ -23,6 +23,9 @@ internal sealed class LoopRangeController : IDisposable
 
     private LoopRange? _current;
     private long _itemGeneration;
+#pragma warning disable CA2213 // Swapped out and disposed in OnSourceTransitioned and Dispose.
+    private CancellationTokenSource _itemCts = new();
+#pragma warning restore CA2213
     private bool _draining;
     private bool _disposed;
     private int _loopSeekInFlight;
@@ -53,13 +56,21 @@ internal sealed class LoopRangeController : IDisposable
     )
     {
         long expectedGeneration;
+        CancellationTokenSource? linkedCts = null;
         lock (_gate)
         {
             if (_disposed)
                 return Result.Fail(ErrorCategory.InvalidOperation, "Player is disposed.");
             expectedGeneration = _itemGeneration;
+#pragma warning disable CA2000 // Disposed via 'using var _ = linkedCts' immediately after lock exit.
+            linkedCts = CancellationTokenSource.CreateLinkedTokenSource(
+                cancellationToken,
+                _itemCts.Token
+            );
+#pragma warning restore CA2000
         }
 
+        using var _ = linkedCts;
         var resolution = LoopRangePolicy.Resolve(start, end, _coordinator.CurrentDuration);
         if (!resolution.IsSuccess)
             return Result.Fail(ErrorCategory.InvalidOperation, resolution.ErrorMessage!);
@@ -73,9 +84,20 @@ internal sealed class LoopRangeController : IDisposable
             )
         )
         {
-            var seek = await _controller
-                .SeekAsync(resolved!.Value.Start, cancellationToken)
-                .ConfigureAwait(false);
+            Result seek;
+            try
+            {
+                seek = await _controller
+                    .SeekAsync(resolved!.Value.Start, linkedCts.Token)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                return Result.Fail(
+                    ErrorCategory.InvalidOperation,
+                    "The active item changed while setting the loop range."
+                );
+            }
             if (!seek.IsSuccess)
                 return seek;
         }
@@ -92,8 +114,8 @@ internal sealed class LoopRangeController : IDisposable
 
     private void OnSourceTransitioned(PlaylistTransition _)
     {
-        // Advance the item generation and clear any A/B loop anchored to the previous item so
-        // neither it nor an in-flight SetAsync/loop-back seek can leak onto the next item.
+        // Advance the item generation, rotate the per-item CTS, and clear any A/B loop anchored
+        // to the previous item so neither it nor an in-flight SetAsync/loop-back seek can leak.
         Commit(null, expectedGeneration: null, advanceGeneration: true);
     }
 
@@ -101,26 +123,36 @@ internal sealed class LoopRangeController : IDisposable
     {
         LoopRange? active;
         long generation;
+        CancellationTokenSource loopCts;
         lock (_gate)
         {
             if (_disposed)
                 return;
             active = _current;
             generation = _itemGeneration;
+
+            var inFlight = Volatile.Read(ref _loopSeekInFlight) != 0;
+            if (!LoopRangePolicy.ShouldLoopOnTick(active, _controller.State, position, inFlight))
+                return;
+
+            if (Interlocked.CompareExchange(ref _loopSeekInFlight, 1, 0) != 0)
+                return;
+
+#pragma warning disable CA2000 // Ownership transfers to LoopBackAsync, which disposes loopCts via using.
+            loopCts = CancellationTokenSource.CreateLinkedTokenSource(_itemCts.Token);
+#pragma warning restore CA2000
         }
 
-        var inFlight = Volatile.Read(ref _loopSeekInFlight) != 0;
-        if (!LoopRangePolicy.ShouldLoopOnTick(active, _controller.State, position, inFlight))
-            return;
-
-        if (Interlocked.CompareExchange(ref _loopSeekInFlight, 1, 0) != 0)
-            return;
-
-        _ = LoopBackAsync(active!.Value.Start, generation);
+        _ = LoopBackAsync(active!.Value.Start, generation, loopCts);
     }
 
-    private async Task LoopBackAsync(TimeSpan start, long expectedGeneration)
+    private async Task LoopBackAsync(
+        TimeSpan start,
+        long expectedGeneration,
+        CancellationTokenSource loopCts
+    )
     {
+        using var _ = loopCts;
         try
         {
             lock (_gate)
@@ -128,7 +160,11 @@ internal sealed class LoopRangeController : IDisposable
                 if (_disposed || _itemGeneration != expectedGeneration)
                     return;
             }
-            await _controller.SeekAsync(start, CancellationToken.None).ConfigureAwait(false);
+            await _controller.SeekAsync(start, loopCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // Cancelled by a source transition or disposal.
         }
         catch
         {
@@ -143,26 +179,37 @@ internal sealed class LoopRangeController : IDisposable
     private bool Commit(LoopRange? next, long? expectedGeneration, bool advanceGeneration = false)
     {
         var drain = false;
+        CancellationTokenSource? previousCts = null;
         lock (_gate)
         {
             if (_disposed)
                 return false;
 
             if (advanceGeneration)
+            {
                 _itemGeneration++;
+                previousCts = _itemCts;
+                _itemCts = new CancellationTokenSource();
+            }
             else if (expectedGeneration is { } expected && _itemGeneration != expected)
                 return false;
 
-            if (_current == next)
-                return true;
-
-            _current = next;
-            _pending.Enqueue(next);
-            if (!_draining)
+            if (_current != next)
             {
-                _draining = true;
-                drain = true;
+                _current = next;
+                _pending.Enqueue(next);
+                if (!_draining)
+                {
+                    _draining = true;
+                    drain = true;
+                }
             }
+        }
+
+        if (previousCts is not null)
+        {
+            previousCts.Cancel();
+            previousCts.Dispose();
         }
 
         if (drain)
@@ -191,16 +238,24 @@ internal sealed class LoopRangeController : IDisposable
 
     public void Dispose()
     {
+        CancellationTokenSource? ctsToDispose;
         lock (_gate)
         {
             if (_disposed)
                 return;
             _disposed = true;
             _pending.Clear();
+            ctsToDispose = _itemCts;
+            _itemCts = null!;
         }
 
         _tickSubscription.Dispose();
         _transitionSubscription.Dispose();
+        if (ctsToDispose is not null)
+        {
+            ctsToDispose.Cancel();
+            ctsToDispose.Dispose();
+        }
         _changed.Dispose();
     }
 }
