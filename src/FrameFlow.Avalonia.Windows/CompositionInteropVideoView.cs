@@ -2645,17 +2645,26 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
         try
         {
             // Await any in-flight conversion without the 250 ms compositor bound (#804), logging
-            // once if it exceeds SlowWorkWarning.DefaultInterval.
-            await SlowWorkWarning.AwaitAsync(
-                convertingRun,
-                SlowWorkWarning.DefaultInterval,
-                timeProvider,
-                () =>
-                {
-                    PresenterTeardownMetrics.RecordSlowConversion();
-                    logger.LogWarning("Presenter teardown is still waiting for an in-flight conversion (#804).");
-                }
-            ).ConfigureAwait(false);
+            // once if it exceeds SlowWorkWarning.DefaultInterval. Capture any fault so producer
+            // disposal, retirements, and producersDisposed always run before surfacing it.
+            Exception? conversionFault = null;
+            try
+            {
+                await SlowWorkWarning.AwaitAsync(
+                    convertingRun,
+                    SlowWorkWarning.DefaultInterval,
+                    timeProvider,
+                    () =>
+                    {
+                        PresenterTeardownMetrics.RecordSlowConversion();
+                        logger.LogWarning("Presenter teardown is still waiting for an in-flight conversion (#804).");
+                    }
+                ).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                conversionFault = ex;
+            }
 
             // One bound for the compositor drain before deferring to the background reaper, driven
             // by the injected TimeProvider so tests advance deterministically without sleeping.
@@ -2698,11 +2707,16 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
 
             // Full teardown waits for every producer dropped earlier by this attachment (#804).
             await retirements.ConfigureAwait(false);
+            if (conversionFault is not null && fault is not null)
+                throw new AggregateException(conversionFault, fault);
             if (fault is not null)
                 ExceptionDispatchInfo.Throw(fault);
+            if (conversionFault is not null)
+                ExceptionDispatchInfo.Throw(conversionFault);
         }
         finally
         {
+            producersDisposed.TrySetResult();
             await watchdogStopped.ConfigureAwait(false);
         }
     }

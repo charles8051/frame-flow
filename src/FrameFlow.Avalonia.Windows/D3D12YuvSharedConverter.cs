@@ -323,9 +323,12 @@ internal sealed class D3D12YuvSharedConverter : IViewSizedRing, IDisposable, IAs
 
             try
             {
-                if (copied > 0)
-                    await WaitForGpuFinishedAsync(device, fence, copied, logger, timeProvider: null, "A D3D12 presenter ring")
-                        .ConfigureAwait(false);
+                if (copied > 0
+                    && !await WaitForGpuFinishedAsync(device, fence, copied, logger, timeProvider: null, "A D3D12 presenter ring")
+                        .ConfigureAwait(false))
+                {
+                    return;
+                }
                 sized.Dispose();
             }
             finally
@@ -756,16 +759,17 @@ internal sealed class D3D12YuvSharedConverter : IViewSizedRing, IDisposable, IAs
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
 
-        if (_frames > 0)
-        {
-            await WaitForGpuFinishedAsync(
+        if (_frames > 0
+            && !await WaitForGpuFinishedAsync(
                 _device12,
                 _fence,
                 BridgeFenceValues.For(_frames).Copied,
                 _logger,
                 timeProvider: null,
                 "D3D12 presenter converter"
-            ).ConfigureAwait(false);
+            ).ConfigureAwait(false))
+        {
+            return;
         }
 
         foreach (var slot in _slots)
@@ -780,11 +784,13 @@ internal sealed class D3D12YuvSharedConverter : IViewSizedRing, IDisposable, IAs
 
     /// <summary>
     /// Asynchronously waits for <paramref name="fence"/> to reach <paramref name="value"/> using
-    /// <c>SetEventOnCompletion</c> and <see cref="ThreadPool.RegisterWaitForSingleObject"/> without
+    /// <c>SetEventOnCompletion</c> and <see cref="ThreadPool.RegisterWaitForSingleObject(WaitHandle, WaitOrTimerCallback, object?, int, bool)"/> without
     /// blocking a thread-pool thread (#804). Warns once after <see cref="SlowWorkWarning.DefaultInterval"/>
-    /// and completes only once the fence signals or the device reports removal.
+    /// and returns <see langword="true"/> once the fence signals or the device reports removal;
+    /// returns <see langword="false"/> (logging a warning) if the wait fails without device removal
+    /// so callers keep resources pinned rather than freeing them under active GPU work.
     /// </summary>
-    internal static async Task WaitForGpuFinishedAsync(
+    internal static async Task<bool> WaitForGpuFinishedAsync(
         ID3D12Device device,
         ID3D12Fence fence,
         ulong value,
@@ -796,35 +802,50 @@ internal sealed class D3D12YuvSharedConverter : IViewSizedRing, IDisposable, IAs
         try
         {
             if (fence.CompletedValue >= value)
-                return;
+                return true;
         }
         catch (Exception ex)
         {
             logger.LogDebug(ex, "Reading the D3D12 fence failed while waiting for {Label}; checking device removal.", label);
             if (IsDeviceRemoved(device, fence, logger))
-                return;
+                return true;
         }
 
         using var reached = new ManualResetEvent(false);
         var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var waitTask = RegisterFenceSignalAsync(device, fence, value, reached, tcs, logger);
-        await SlowWorkWarning.AwaitAsync(
-            waitTask,
-            SlowWorkWarning.DefaultInterval,
-            timeProvider ?? TimeProvider.System,
-            () =>
-            {
-                if (IsDeviceRemoved(device, fence, logger))
+        try
+        {
+            await SlowWorkWarning.AwaitAsync(
+                waitTask,
+                SlowWorkWarning.DefaultInterval,
+                timeProvider ?? TimeProvider.System,
+                () =>
                 {
-                    tcs.TrySetResult();
-                    return;
+                    if (IsDeviceRemoved(device, fence, logger))
+                    {
+                        tcs.TrySetResult();
+                        return;
+                    }
+                    logger.LogWarning(
+                        "{Label} is still waiting for GPU fence {Value} before releasing resources; holding them until the GPU completes or the device is removed (#804).",
+                        label, value
+                    );
                 }
-                logger.LogWarning(
-                    "{Label} is still waiting for GPU fence {Value} before releasing resources; holding them until the GPU completes or the device is removed (#804).",
-                    label, value
-                );
-            }
-        ).ConfigureAwait(false);
+            ).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            if (IsDeviceRemoved(device, fence, logger))
+                return true;
+            logger.LogWarning(
+                ex,
+                "{Label} async fence wait failed while the device reports no removal; leaving GPU resources unreleased rather than freeing them under active work (#804).",
+                label
+            );
+            return false;
+        }
     }
 
     private static async Task RegisterFenceSignalAsync(
