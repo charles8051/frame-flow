@@ -1,6 +1,9 @@
 // Copyright 2026 Charles Lee
 // SPDX-License-Identifier: AGPL-3.0-only
 
+using FrameFlow.Decoding;
+using FrameFlow.Media;
+
 namespace FrameFlow.Encoding;
 
 /// <summary>
@@ -11,7 +14,7 @@ namespace FrameFlow.Encoding;
 /// <remarks>
 /// <para>
 /// <b>Lifecycle.</b> Add streams, then <see cref="StartAsync"/> (writes the
-/// container header), then <see cref="WriteAsync"/> per packet, then
+/// container header), then <see cref="WriteAsync(EncodedPacket, CancellationToken)"/> per packet, then
 /// <see cref="CompleteAsync"/> (writes the trailer and closes the file). The
 /// file is not a valid, seekable container until <see cref="CompleteAsync"/>
 /// returns — for MP4 the trailer carries the <c>moov</c> index.
@@ -43,8 +46,18 @@ public interface IMuxer : IAsyncDisposable
     int AddVideoStream(IVideoEncoder encoder);
 
     /// <summary>
+    /// Registers a video or audio stream from an open <see cref="IDemuxSession"/> for lossless
+    /// stream-copy remuxing without opening an encoder, and returns the output stream index.
+    /// Call before <see cref="StartAsync"/>.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The muxer has already started.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="sourceStreamIndex"/> is invalid.</exception>
+    /// <exception cref="NotSupportedException">The session does not expose native stream parameters.</exception>
+    int AddStreamCopy(IDemuxSession source, int sourceStreamIndex);
+
+    /// <summary>
     /// Writes the container header. Call once after all streams are added and
-    /// before the first <see cref="WriteAsync"/>.
+    /// before the first <see cref="WriteAsync(EncodedPacket, CancellationToken)"/>.
     /// </summary>
     ValueTask StartAsync(CancellationToken ct = default);
 
@@ -55,6 +68,23 @@ public interface IMuxer : IAsyncDisposable
     /// <see cref="EncodedPacket"/> instance and should dispose it.
     /// </summary>
     ValueTask WriteAsync(EncodedPacket packet, CancellationToken ct = default);
+
+    /// <summary>
+    /// Writes a demuxed packet verbatim to <paramref name="outputStreamIndex"/> (registered via
+    /// <see cref="AddStreamCopy"/>), rebasing timestamps relative to
+    /// <paramref name="timestampOffset"/> and rescaling into the output stream time base.
+    /// </summary>
+    /// <remarks>
+    /// Copies compressed payload, timestamps, duration, and the keyframe flag. Packet side data
+    /// (such as <c>AV_PKT_DATA_SKIP_SAMPLES</c> for encoder-delay trimming) is not yet carried by
+    /// <see cref="DemuxPacket"/> and is therefore not preserved.
+    /// </remarks>
+    ValueTask WriteAsync(
+        DemuxPacket packet,
+        int outputStreamIndex,
+        TimeSpan? timestampOffset = null,
+        CancellationToken ct = default
+    );
 
     /// <summary>
     /// Writes the container trailer and closes the output file. Idempotent —

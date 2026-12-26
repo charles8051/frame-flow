@@ -62,10 +62,12 @@ FrameFlow.Encoding.IEncoder<TFrame, TPacket>.Encode(TFrame frame) -> System.Coll
 FrameFlow.Encoding.IEncoder<TFrame, TPacket>.Flush() -> System.Collections.Generic.IReadOnlyList<TPacket!>!
 FrameFlow.Encoding.IEncoder<TFrame, TPacket>.Info.get -> FrameFlow.Encoding.EncoderInfo
 FrameFlow.Encoding.IMuxer
+FrameFlow.Encoding.IMuxer.AddStreamCopy(FrameFlow.Decoding.IDemuxSession! source, int sourceStreamIndex) -> int
 FrameFlow.Encoding.IMuxer.AddVideoStream(FrameFlow.Encoding.IVideoEncoder! encoder) -> int
 FrameFlow.Encoding.IMuxer.CompleteAsync(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
 FrameFlow.Encoding.IMuxer.StartAsync(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
 FrameFlow.Encoding.IMuxer.WriteAsync(FrameFlow.Encoding.EncodedPacket! packet, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+FrameFlow.Encoding.IMuxer.WriteAsync(FrameFlow.Media.DemuxPacket! packet, int outputStreamIndex, System.TimeSpan? timestampOffset = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
 FrameFlow.Encoding.IVideoEncoder
 FrameFlow.Encoding.IVideoEncoder.IsOpen.get -> bool
 FrameFlow.Encoding.Mp4VideoWriter
@@ -80,3 +82,5 @@ static FrameFlow.Encoding.H264EncoderOptions.DefaultEncoderPreference.get -> Sys
 static FrameFlow.Encoding.Mp4VideoWriter.Create(string! path, FrameFlow.Encoding.H264EncoderOptions? options = null, Microsoft.Extensions.Logging.ILoggerFactory? loggerFactory = null) -> FrameFlow.Encoding.Mp4VideoWriter!
 static FrameFlow.Encoding.Mp4VideoWriter.RecordAsync(string! path, System.Collections.Generic.IAsyncEnumerable<FrameFlow.Media.IVideoFrame!>! frames, FrameFlow.Encoding.H264EncoderOptions? options = null, Microsoft.Extensions.Logging.ILoggerFactory? loggerFactory = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<string!>!
 static FrameFlow.Encoding.Muxer.Mp4(string! path, Microsoft.Extensions.Logging.ILoggerFactory? loggerFactory = null) -> FrameFlow.Encoding.IMuxer!
+static FrameFlow.Encoding.Muxer.RemuxAsync(FrameFlow.Media.IMediaSource! source, string! destinationPath, System.TimeSpan? start = null, System.TimeSpan? end = null, Microsoft.Extensions.Logging.ILoggerFactory? loggerFactory = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<string!>!
+static FrameFlow.Encoding.Muxer.RemuxAsync(string! sourcePath, string! destinationPath, System.TimeSpan? start = null, System.TimeSpan? end = null, Microsoft.Extensions.Logging.ILoggerFactory? loggerFactory = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<string!>!
