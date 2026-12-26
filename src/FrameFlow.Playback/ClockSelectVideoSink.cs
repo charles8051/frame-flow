@@ -144,6 +144,9 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
     private readonly object _parkGate = new();
     private long _parkGeneration;
     private bool _isParked;
+    private Func<bool>? _parkWaitCompleted;
+    private int _activeCallers;
+    private TaskCompletionSource? _callersDrained;
     private readonly List<(long AfterGeneration, TaskCompletionSource Signal)> _parkWaiters = [];
 
     /// <summary>
@@ -206,7 +209,7 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
         TaskCompletionSource signal;
         lock (_parkGate)
         {
-            if (_isParked && _parkGeneration > generation)
+            if (_isParked && _parkGeneration > generation && !(_parkWaitCompleted?.Invoke() ?? false))
                 return Task.CompletedTask;
             signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             _parkWaiters.Add((generation, signal));
@@ -284,7 +287,7 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
         lock (_parkGate)
         {
             parked = !wait.IsCompleted;
-            ready = parked ? PublishPark() : null;
+            ready = parked ? PublishPark(() => wait.IsCompleted) : null;
         }
         if (!parked)
         {
@@ -316,7 +319,7 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
         lock (_parkGate)
         {
             parked = !wait.IsCompleted;
-            ready = parked ? PublishPark() : null;
+            ready = parked ? PublishPark(() => wait.IsCompleted) : null;
         }
         if (!parked)
         {
@@ -336,11 +339,12 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
     }
 
     // Caller holds _parkGate. Returns the waiters this park satisfies, to complete outside it.
-    private List<TaskCompletionSource>? PublishPark()
+    private List<TaskCompletionSource>? PublishPark(Func<bool> isWaitCompleted)
     {
         List<TaskCompletionSource>? ready = null;
         _parkGeneration++;
         _isParked = true;
+        _parkWaitCompleted = isWaitCompleted;
         for (int i = _parkWaiters.Count - 1; i >= 0; i--)
         {
             if (_parkGeneration > _parkWaiters[i].AfterGeneration)
@@ -363,7 +367,10 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
     private void ExitPark()
     {
         lock (_parkGate)
+        {
             _isParked = false;
+            _parkWaitCompleted = null;
+        }
     }
 
     // Teardown with waiters still registered means a test awaited a park that this loop was
@@ -457,7 +464,11 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
     // permit before adding; the delivery loop releases one per frame it removes
     // (presented, dropped-late, flushed, or drained on teardown). Bounds the ring
     // to _capacity and holds the decoder to ~real-time.
+    // Intentionally not disposed during teardown so concurrent PresentAsync/Flush callers cannot
+    // hit ObjectDisposedException while draining (#820).
+#pragma warning disable CA2213
     private readonly SemaphoreSlim _space;
+#pragma warning restore CA2213
 
     // Wakes the delivery loop when a frame arrives into a previously-empty ring,
     // or when input is signalled complete, so it re-evaluates promptly.
@@ -472,7 +483,11 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
 
     // Cancelled first thing in the dispose: it wakes a producer waiting for room in the ring, and
     // is the token the delivery loop was started with, so the loop's cancellation is as prompt.
+    // Intentionally not disposed during teardown so concurrent callers reading the token cannot
+    // hit ObjectDisposedException (#820).
+#pragma warning disable CA2213
     private readonly CancellationTokenSource _shutdownCts = new();
+#pragma warning restore CA2213
 
     // Holds the delivery loop until it ends (ADR-0086, decision 1). The dispose stops it and waits
     // for it before it frees what the loop uses.
@@ -829,91 +844,87 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
             return;
         }
 
-        // Acquire a ring slot (backpressure). Linked to shutdown so a blocked
-        // enqueue releases promptly on teardown.
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _shutdownCts.Token);
+        Interlocked.Increment(ref _activeCallers);
         try
         {
-            await _space.WaitAsync(linked.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            frame.Dispose();
-            throw new OperationCanceledException(ct.IsCancellationRequested ? ct : linked.Token);
-        }
-
-        // Re-check disposal now the permit is held. The check before the wait is not
-        // enough: DisposeAsync marks the dispose begun, cancels, and lets the delivery loop
-        // drain the buffer under _gate, so a caller that acquired its permit before all that
-        // and reaches the lock afterwards would hand a frame to a buffer nothing will drain
-        // again — and then release a permit into an already-disposed semaphore. The dispose
-        // is marked begun before the loop's teardown runs, so reading it under _gate here
-        // orders this against that drain either way round.
-        bool admitted;
-        bool floorSpent;
-        bool disposed;
-        int droppedThisSeek;
-        TaskCompletionSource<TimeSpan?>? reachedAt = null;
-        lock (_gate)
-        {
-            disposed = _dispose.HasBegun;
-            reachedAt = _seekTargetReached;
-            var hadFloor = !disposed && _buffer.HasFloor;
-            admitted = !disposed && _buffer.Admit(frame);
-            floorSpent = hadFloor && admitted;
-            // Closed here, under the same lock that made the frame visible to delivery.
-            // Doing it after the lock leaves a window in which the loop can take _gate,
-            // find the destination frame and select it against the clock the reseat is
-            // about to correct.
-            if (floorSpent && _holdForSettle)
+            if (_dispose.HasBegun)
             {
-                _settleHeld = true;
-                _settled.Reset();
+                frame.Dispose();
+                return;
             }
-            if (!disposed && !admitted)
-                _droppedThisSeek++;
-            droppedThisSeek = _droppedThisSeek;
+
+            // Fast path: grab a ring slot synchronously without allocating a linked token.
+            if (!_space.Wait(0, CancellationToken.None))
+            {
+                using var linked = LinkedCancellation.Create(ct, _shutdownCts.Token);
+                try
+                {
+                    await _space.WaitAsync(linked.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    frame.Dispose();
+                    throw new OperationCanceledException(ct.IsCancellationRequested ? ct : linked.Token);
+                }
+            }
+
+            bool admitted;
+            bool floorSpent;
+            bool disposed;
+            int droppedThisSeek;
+            TaskCompletionSource<TimeSpan?>? reachedAt = null;
+            lock (_gate)
+            {
+                disposed = _dispose.HasBegun;
+                reachedAt = _seekTargetReached;
+                var hadFloor = !disposed && _buffer.HasFloor;
+                admitted = !disposed && _buffer.Admit(frame);
+                floorSpent = hadFloor && admitted;
+                if (floorSpent && _holdForSettle)
+                {
+                    _settleHeld = true;
+                    _settled.Reset();
+                }
+                if (!disposed && !admitted)
+                    _droppedThisSeek++;
+                droppedThisSeek = _droppedThisSeek;
+                if (floorSpent)
+                    _droppedThisSeek = 0;
+            }
+
+            if (disposed)
+            {
+                frame.Dispose();
+                return;
+            }
+
+            if (!admitted)
+            {
+                frame.Dispose();
+                _space.Release();
+                Interlocked.Increment(ref _droppedBeforeTarget);
+                return;
+            }
+
             if (floorSpent)
-                _droppedThisSeek = 0;
-        }
+            {
+                if (droppedThisSeek > 0)
+                    LogDroppedBeforeTarget(_logger, droppedThisSeek, frame.Pts.TotalSeconds);
+                reachedAt?.TrySetResult(frame.Pts);
+            }
 
-        if (disposed)
+            _arrival.Set();
+        }
+        finally
         {
-            // Deliberately no _space.Release(): DisposeAsync disposes the semaphore once
-            // the loop has stopped, and releasing into it throws. Permits do not matter to
-            // an object being torn down; the frame does.
-            frame.Dispose();
-            return;
+            ExitCaller();
         }
+    }
 
-        if (!admitted)
-        {
-            // A pre-target reference frame: decoded because the frames after it need it,
-            // never displayed because the clock is already past it. Releasing the slot here
-            // is what keeps the decoder moving on toward the target — the fast-forward was
-            // these frames being shown, not these frames existing.
-            frame.Dispose();
-            _space.Release();
-            Interlocked.Increment(ref _droppedBeforeTarget);
-            return;
-        }
-
-        if (floorSpent)
-        {
-            if (droppedThisSeek > 0)
-                LogDroppedBeforeTarget(_logger, droppedThisSeek, frame.Pts.TotalSeconds);
-
-            // The destination frame exists. Hold delivery before publishing it: the session
-            // reseats the clocks onto this frame, and until it has, the delivery loop would
-            // be selecting against the very clock the reseat exists to correct — it would
-            // present this frame and the ones behind it at decode rate, which is the run-up
-            // being removed (#161). The gate was closed under the lock above, before the
-            // frame became visible; this only publishes.
-            reachedAt?.TrySetResult(frame.Pts);
-        }
-
-        // Wake the delivery loop: a frame is available (the ring may have been empty).
-        _arrival.Set();
+    private void ExitCaller()
+    {
+        if (Interlocked.Decrement(ref _activeCallers) == 0 && _dispose.HasBegun)
+            Volatile.Read(ref _callersDrained)?.TrySetResult();
     }
 
     /// <summary>
@@ -929,22 +940,36 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
     /// </remarks>
     public void Flush()
     {
-        List<IVideoFrame> toDispose = new();
-        lock (_gate)
-        {
-            _buffer.DrainInto(toDispose);
-            // After a flush there is nothing pending; the loop should park until
-            // the next post-seek frame arrives.
-            _arrival.Reset();
-            // Break any in-flight clock wait — the loop may be waiting on a frame
-            // we just drained; force it to re-pick "earliest" (now empty).
-            TriggerRecheckLocked();
-        }
+        if (_dispose.HasBegun)
+            return;
 
-        foreach (var f in toDispose)
-            f.Dispose();
-        if (toDispose.Count > 0)
-            _space.Release(toDispose.Count);
+        Interlocked.Increment(ref _activeCallers);
+        try
+        {
+            List<IVideoFrame>? toDispose = null;
+            lock (_gate)
+            {
+                if (_buffer.Count > 0)
+                {
+                    toDispose = new List<IVideoFrame>(_buffer.Count);
+                    _buffer.DrainInto(toDispose);
+                }
+                _arrival.Reset();
+                TriggerRecheckLocked();
+            }
+
+            if (toDispose is not null)
+            {
+                foreach (var f in toDispose)
+                    f.Dispose();
+                if (!_dispose.HasBegun)
+                    _space.Release(toDispose.Count);
+            }
+        }
+        finally
+        {
+            ExitCaller();
+        }
     }
 
     // Cancel-and-replace the recheck CTS so a loop blocked in WaitUntilAsync wakes
@@ -1593,15 +1618,14 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
                 // The loop's waits link their tokens through LinkedCancellation rather than a
                 // linked source, so leaving a cancelled wait never waits for the thread that
                 // cancelled it to finish its callbacks (#785).
-                using (var cap = CreateCapSource(paused))
-                using (
-                    var capCts = LinkedCancellation.Create(
+                if (paused || earliest.Value > _clock.Latest)
+                {
+                    using var cap = CreateCapSource(paused);
+                    using var capCts = LinkedCancellation.Create(
                         ct,
                         recheckToken,
                         cap.Token
-                    )
-                )
-                {
+                    );
                     try
                     {
                         await ParkedAwaitAsync(
@@ -2007,15 +2031,16 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
     /// <summary>The teardown the first <see cref="DisposeAsync"/> runs.</summary>
     private async ValueTask TearDownAsync()
     {
+        var drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Volatile.Write(ref _callersDrained, drained);
         _shutdownCts.Cancel();
         FailPendingParkWaiters();
         lock (_gate)
         {
             _settleHeld = false;
             _settled.Set();
-        }
-        lock (_gate)
             _seekTargetReached.TrySetResult(null);
+        }
         // Wake a parked loop so it observes cancellation and runs its finally.
         _arrival.Set();
 
@@ -2033,21 +2058,13 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
             .ConfigureAwait(false);
         var faults = await stopping.ConfigureAwait(false);
 
-        _shutdownCts.Dispose();
-        _space.Dispose();
+        if (Volatile.Read(ref _activeCallers) > 0)
+            await drained.Task.ConfigureAwait(false);
+
         lock (_gate)
             _recheck.Dispose();
 
-        switch (faults)
-        {
-            case []:
-                break;
-            case [var one]:
-                ExceptionDispatchInfo.Throw(one.Error);
-                break;
-            default:
-                throw new AggregateException(faults.Select(f => f.Error));
-        }
+        WorkScope.ThrowIfAny(faults);
     }
 
     /// <summary>How long a dispose waits for the delivery loop before it says what it waits for.</summary>

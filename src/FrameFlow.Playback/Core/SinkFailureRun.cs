@@ -110,4 +110,7 @@ internal readonly record struct SinkFailureRun(int InARow, TimeSpan? ReportedAt,
     /// <summary>The sink took a frame without throwing: the run of failures, if any, is over.</summary>
     /// <remarks>The report interval runs on, so a sink that fails every other frame is reported on it.</remarks>
     public SinkFailureRun Presented() => this with { InARow = 0 };
+
+    /// <summary>Resets the consecutive-failure count on item reload or recovery while keeping report throttling.</summary>
+    public SinkFailureRun Reset() => this with { InARow = 0 };
 }

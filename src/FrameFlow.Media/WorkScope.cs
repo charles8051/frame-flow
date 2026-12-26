@@ -164,6 +164,42 @@ internal sealed class WorkScope
         }
     }
 
+    /// <summary>
+    /// Rethrows a single fault preserving its stack trace, or wraps multiple faults in an
+    /// <see cref="AggregateException"/> (#822).
+    /// </summary>
+    public static void ThrowIfAny(IReadOnlyList<WorkFault> faults)
+    {
+        switch (faults)
+        {
+            case []:
+                break;
+            case [var one]:
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(one.Error);
+                break;
+            default:
+                throw new AggregateException(faults.Select(static f => f.Error));
+        }
+    }
+
+    /// <summary>
+    /// Rethrows a single exception preserving its stack trace, or wraps multiple exceptions in an
+    /// <see cref="AggregateException"/> (#822).
+    /// </summary>
+    public static void ThrowIfAny(IReadOnlyList<Exception>? exceptions)
+    {
+        switch (exceptions)
+        {
+            case null or []:
+                break;
+            case [var one]:
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(one);
+                break;
+            default:
+                throw new AggregateException(exceptions);
+        }
+    }
+
     /// <summary>Runs one piece of work to its end, then lets it go.</summary>
     private async Task HoldAsync(
         long number,
