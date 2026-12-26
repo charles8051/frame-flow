@@ -1,3 +1,6 @@
+// Exempt from the wall-clock ratchet (ADR-0072, rule 6). Samples controller.Position across a real delay after Ended to verify the real playback clock stopped.
+#pragma warning disable RS0030
+
 using FrameFlow.Integration.Tests.Harness;
 using FrameFlow.Media;
 using FrameFlow.Playback;

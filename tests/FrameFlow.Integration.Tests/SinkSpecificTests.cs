@@ -1,3 +1,6 @@
+// Exempt from the wall-clock ratchet (ADR-0072, rule 6). Waits for real playback progress and drives real-time sink render loops.
+#pragma warning disable RS0030
+
 using FrameFlow.Avalonia;
 using FrameFlow.Integration.Tests.Harness;
 using FrameFlow.Media;

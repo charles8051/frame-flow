@@ -38,5 +38,6 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="..\Shared\StalledHttpSource.cs" Link="Shared\StalledHttpSource.cs" />
+    <Compile Include="..\Shared\FrozenTimeProvider.cs" Link="Shared\FrozenTimeProvider.cs" />
   </ItemGroup>
 </Project>

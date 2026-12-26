@@ -1,3 +1,6 @@
+// Exempt from the wall-clock ratchet (ADR-0072, rule 6). Drives a real-time render/drain loop with frame pacing timestamps.
+#pragma warning disable RS0030
+
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using FrameFlow.Media;

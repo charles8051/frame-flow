@@ -1,3 +1,6 @@
+// Exempt from the wall-clock ratchet (ADR-0072, rule 6). Pumps a live SDL window loop behind the FRAMEFLOW_VISUAL_TESTS opt-in.
+#pragma warning disable RS0030
+
 using FrameFlow.Integration.Tests.Harness;
 using FrameFlow.Media;
 using FrameFlow.Playback;
@@ -63,15 +66,14 @@ public sealed class VisualSdlTests : IClassFixture<FfmpegBootstrapFixture>
 
         sdlThread.Start();
 
-        var completed = await Task.WhenAny(
-            sdlThreadDone.Task,
-            Task.Delay(TimeSpan.FromSeconds(45))
-        );
-
-        Assert.True(
-            completed == sdlThreadDone.Task,
-            "Visual SDL test timed out after 45 seconds."
-        );
+        try
+        {
+            await sdlThreadDone.Task.WaitAsync(TimeSpan.FromSeconds(45));
+        }
+        catch (TimeoutException)
+        {
+            Assert.Fail("Visual SDL test timed out after 45 seconds.");
+        }
 
         if (sdlThreadException is DllNotFoundException)
             return;

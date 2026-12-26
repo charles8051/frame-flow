@@ -1,3 +1,6 @@
+// Exempt from the wall-clock ratchet (ADR-0072, rule 6). Asserts real wall-clock dwell duration and repeat ceiling for still images.
+#pragma warning disable RS0030
+
 using System.Diagnostics;
 using FrameFlow.Integration.Tests.Harness;
 using FrameFlow.Media;

@@ -1,3 +1,6 @@
+// Exempt from the wall-clock ratchet (ADR-0072, rule 6). Simulates real-time OpenAL device buffer draining with a stopwatch and periodic delay.
+#pragma warning disable RS0030
+
 // Copyright 2026 Charles Lee
 // SPDX-License-Identifier: AGPL-3.0-only
 

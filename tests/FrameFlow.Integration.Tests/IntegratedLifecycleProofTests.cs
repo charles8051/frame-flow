@@ -448,27 +448,17 @@ public sealed class IntegratedLifecycleProofTests : IClassFixture<FfmpegBootstra
         );
     }
 
-    private static async Task WaitForConditionAsync(
+    private static Task WaitForConditionAsync(
         string rowId,
         Func<bool> predicate,
         int timeoutMilliseconds,
         Func<string> failureMessage
-    )
-    {
-        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(timeoutMilliseconds));
-
-        while (!predicate())
-        {
-            try
-            {
-                await Task.Delay(25, cts.Token);
-            }
-            catch (OperationCanceledException) when (cts.IsCancellationRequested)
-            {
-                throw new TimeoutException($"{rowId}: {failureMessage()}");
-            }
-        }
-    }
+    ) =>
+        IntegrationTestHelper.WaitForConditionAsync(
+            predicate,
+            timeoutMilliseconds,
+            () => $"{rowId}: {failureMessage()}"
+        );
 
     private static string RenderPlaybackTransitions(
         IEnumerable<StateTransition<PlaybackState>> transitions

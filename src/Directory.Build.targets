@@ -38,4 +38,19 @@
       PrivateAssets="All"
     />
   </ItemGroup>
+
+  <!--
+    Build-enforced pure-core ratchet (RS0030 via src/BannedSymbols.txt).
+    .editorconfig disables RS0030 across src/**/*.cs and enables it as an error
+    for src/**/Core/**/*.cs so functional cores stay free of ambient clocks,
+    randomness, threads, timers, IO, and environment reads.
+  -->
+  <ItemGroup>
+    <PackageReference
+      Include="Microsoft.CodeAnalysis.BannedApiAnalyzers"
+      Version="3.*"
+      PrivateAssets="All"
+    />
+    <AdditionalFiles Include="$(MSBuildThisFileDirectory)BannedSymbols.txt" />
+  </ItemGroup>
 </Project>

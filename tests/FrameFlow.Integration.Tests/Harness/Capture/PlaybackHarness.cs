@@ -1,3 +1,6 @@
+// Exempt from the wall-clock ratchet (ADR-0072, rule 6). Waits for a real-time audio pump to drain all queued audio buffers.
+#pragma warning disable RS0030
+
 using System.Diagnostics;
 using FrameFlow.Audio.TestKit;
 using FrameFlow.Media;

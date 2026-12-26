@@ -309,19 +309,16 @@ public sealed class SeekDisciplineTests : IClassFixture<FfmpegBootstrapFixture>
         }
     }
 
-    private static async Task WaitForSeekStateAsync(
+    private static Task WaitForSeekStateAsync(
         IPlaybackController controller,
         SeekState expectedState,
         int timeoutMilliseconds = 15000
-    )
-    {
-        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(timeoutMilliseconds));
-
-        while (controller.SeekingState != expectedState)
-        {
-            await Task.Delay(25, cts.Token);
-        }
-    }
+    ) =>
+        IntegrationTestHelper.WaitForConditionAsync(
+            () => controller.SeekingState == expectedState,
+            timeoutMilliseconds,
+            () => $"Timed out waiting for SeekingState {expectedState}; got {controller.SeekingState}."
+        );
 
     /// <summary>
     /// Completes when the sink is handed a frame after the first <paramref name="skip"/>, and
