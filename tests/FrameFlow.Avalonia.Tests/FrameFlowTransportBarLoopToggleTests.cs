@@ -264,6 +264,8 @@ public sealed class FrameFlowTransportBarLoopToggleTests
         public bool SupportsVolumeControl => false;
         public float Volume { get; set; } = 1.0f;
         public bool Muted { get; set; }
+        public IObservable<float> VolumeChanged { get; } = new Subject<float>();
+        public IObservable<bool> MutedChanged { get; } = new Subject<bool>();
 
         public IObservable<PlaybackState> StateChanged { get; } = new Subject<PlaybackState>();
         public IObservable<TimeSpan> PositionTick { get; } = new Subject<TimeSpan>();

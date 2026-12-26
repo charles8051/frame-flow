@@ -385,4 +385,21 @@ public interface IMediaTransport : IAsyncDisposable
     /// either, so one flag covers both.
     /// </remarks>
     bool Muted { get; set; }
+
+    /// <summary>Stream of <see cref="Volume"/> changes carrying the new effective gain (#939).</summary>
+    /// <remarks>
+    /// Fires only when <see cref="Volume"/> actually changes; writes of the current value or
+    /// invalid values that throw raise nothing. Like <see cref="StateChanged"/>, this carries
+    /// changes only, so read <see cref="Volume"/> when you subscribe. Completes when the player is
+    /// disposed.
+    /// </remarks>
+    IObservable<float> VolumeChanged { get; }
+
+    /// <summary>Stream of <see cref="Muted"/> changes carrying the new effective mute state (#939).</summary>
+    /// <remarks>
+    /// Fires only when <see cref="Muted"/> actually changes; writes of the current value raise
+    /// nothing. Like <see cref="StateChanged"/>, this carries changes only, so read
+    /// <see cref="Muted"/> when you subscribe. Completes when the player is disposed.
+    /// </remarks>
+    IObservable<bool> MutedChanged { get; }
 }

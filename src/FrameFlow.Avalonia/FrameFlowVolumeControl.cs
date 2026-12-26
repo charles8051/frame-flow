@@ -44,10 +44,12 @@ public sealed class FrameFlowVolumeControl : StackPanel
     private readonly ToggleButton _muteButton;
     private readonly Slider _slider;
     private readonly TextBlock _label;
+    private readonly TransportFollower _follower;
     private bool _suppressSliderEvent;
 
     public FrameFlowVolumeControl()
     {
+        _follower = new TransportFollower(FollowTransport);
         Orientation = Orientation.Horizontal;
         VerticalAlignment = VerticalAlignment.Center;
 
@@ -97,8 +99,29 @@ public sealed class FrameFlowVolumeControl : StackPanel
             OnTransportChanged(change.GetNewValue<IMediaTransport?>());
     }
 
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        _follower.Attach();
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        _follower.Detach();
+        base.OnDetachedFromVisualTree(e);
+    }
+
+    private void FollowTransport(IMediaTransport transport, TransportFollower.Follow follow)
+    {
+        follow.On(transport.VolumeChanged, _ => SeedFrom(transport));
+        follow.On(transport.MutedChanged, _ => SeedFrom(transport));
+        SeedFrom(transport);
+    }
+
     private void OnTransportChanged(IMediaTransport? transport)
     {
+        _follower.Assign(transport);
+
         // Enabled only when a transport is attached and its audio sink has a gain
         // stage. Writing volume to a transport without one is a documented no-op,
         // so a live-looking slider that changes nothing is worse than a
@@ -173,9 +196,11 @@ public sealed class FrameFlowVolumeControl : StackPanel
     /// <summary>
     /// Re-reads <see cref="IMediaTransport.Volume"/> and
     /// <see cref="IMediaTransport.Muted"/> and refreshes the slider /
-    /// mute toggle / glyph / label. Call after mutating the transport's
-    /// volume or mute from outside the control (e.g. keyboard
-    /// shortcuts on a parent view) so the visual state matches.
+    /// mute toggle / glyph / label. Changes made through
+    /// <see cref="IMediaTransport"/> propagate automatically via
+    /// <see cref="IMediaTransport.VolumeChanged"/> and
+    /// <see cref="IMediaTransport.MutedChanged"/>; call this only after
+    /// mutating the underlying sink directly.
     /// </summary>
     public void RefreshFromTransport() => SeedFrom(Transport);
 
@@ -183,7 +208,12 @@ public sealed class FrameFlowVolumeControl : StackPanel
     {
         var transport = Transport;
         if (transport is null)
+        {
+            _label.Text = "100%";
+            _label.Foreground = new SolidColorBrush(Color.Parse("#888888"));
+            _muteButton.Content = "🔊";
             return;
+        }
 
         var pct = (int)Math.Round(transport.Volume * 100);
         _label.Text = transport.Muted ? "mute" : $"{pct}%";

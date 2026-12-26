@@ -80,6 +80,15 @@ internal sealed class PlaylistMediaPlayerCore : IMediaPlayer
     // IVolumeControl, otherwise keep the write locally so the getters
     // round-trip for UI that reads the value back.
     private readonly IVolumeControl? _volumeControl;
+    private readonly object _volumeGate = new();
+    private readonly Queue<float> _pendingVolumes = new();
+    private readonly Queue<bool> _pendingMutes = new();
+    private bool _drainingVolumes;
+    private bool _drainingMutes;
+#pragma warning disable CA2213 // Disposed in TearDownAsync via FaultCollector.
+    private readonly PlaybackSubject<float> _volumeChanged = new();
+    private readonly PlaybackSubject<bool> _mutedChanged = new();
+#pragma warning restore CA2213
     private float _detachedVolume = 1.0f;
 
     // Validation is the sink's contract, not the player's, but a write that
@@ -98,27 +107,119 @@ internal sealed class PlaylistMediaPlayerCore : IMediaPlayer
 
     public bool SupportsVolumeControl => _volumeControl is not null;
 
+    public IObservable<float> VolumeChanged => _volumeChanged;
+
+    public IObservable<bool> MutedChanged => _mutedChanged;
+
     public float Volume
     {
-        get => _volumeControl?.Volume ?? _detachedVolume;
+        get => _volumeControl?.Volume ?? Volatile.Read(ref _detachedVolume);
         set
         {
-            if (_volumeControl is not null)
-                _volumeControl.Volume = value;
-            else
-                _detachedVolume = ValidatedVolume(value);
+            bool drain = false;
+            lock (_volumeGate)
+            {
+                float previous = _volumeControl?.Volume ?? _detachedVolume;
+                float current;
+                if (_volumeControl is not null)
+                {
+                    _volumeControl.Volume = value;
+                    current = _volumeControl.Volume;
+                }
+                else
+                {
+                    current = ValidatedVolume(value);
+                    _detachedVolume = current;
+                }
+
+                if (current != previous)
+                {
+                    _pendingVolumes.Enqueue(current);
+                    if (!_drainingVolumes)
+                    {
+                        _drainingVolumes = true;
+                        drain = true;
+                    }
+                }
+            }
+
+            if (drain)
+                DrainVolumeChanges();
         }
     }
 
     public bool Muted
     {
-        get => _volumeControl?.Muted ?? _detachedMuted;
+        get => _volumeControl?.Muted ?? Volatile.Read(ref _detachedMuted);
         set
         {
-            if (_volumeControl is not null)
-                _volumeControl.Muted = value;
-            else
-                _detachedMuted = value;
+            bool drain = false;
+            lock (_volumeGate)
+            {
+                bool previous = _volumeControl?.Muted ?? _detachedMuted;
+                bool current;
+                if (_volumeControl is not null)
+                {
+                    _volumeControl.Muted = value;
+                    current = _volumeControl.Muted;
+                }
+                else
+                {
+                    current = value;
+                    _detachedMuted = current;
+                }
+
+                if (current != previous)
+                {
+                    _pendingMutes.Enqueue(current);
+                    if (!_drainingMutes)
+                    {
+                        _drainingMutes = true;
+                        drain = true;
+                    }
+                }
+            }
+
+            if (drain)
+                DrainMuteChanges();
+        }
+    }
+
+    // Drain in commit order outside _volumeGate so callbacks never run under the lock and
+    // concurrent writers cannot publish an earlier value after a later one.
+    private void DrainVolumeChanges()
+    {
+        while (true)
+        {
+            float next;
+            lock (_volumeGate)
+            {
+                if (!_pendingVolumes.TryDequeue(out next))
+                {
+                    _drainingVolumes = false;
+                    return;
+                }
+            }
+
+            _volumeChanged.OnNext(next);
+        }
+    }
+
+    private void DrainMuteChanges()
+    {
+        while (true)
+        {
+            bool next;
+            lock (_volumeGate)
+            {
+                if (!_pendingMutes.TryDequeue(out next))
+                {
+                    _drainingMutes = false;
+                    return;
+                }
+            }
+
+            _mutedChanged.OnNext(next);
         }
     }
 
@@ -359,6 +460,8 @@ internal sealed class PlaylistMediaPlayerCore : IMediaPlayer
         var failures = new FaultCollector();
         await failures.RunAsync(() => _controller.DisposeAsync()).ConfigureAwait(false);
         failures.Run(_coordinator.Dispose);
+        failures.Run(_volumeChanged.Dispose);
+        failures.Run(_mutedChanged.Dispose);
         failures.ThrowIfAny();
     }
 }

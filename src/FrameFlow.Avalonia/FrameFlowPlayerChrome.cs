@@ -307,12 +307,7 @@ public sealed class FrameFlowPlayerChrome : UserControl
                 // write would be a no-op and the glyph would flip to a mute
                 // state the audio never entered.
                 if (transport.SupportsVolumeControl)
-                {
                     transport.Muted = !transport.Muted;
-                    // Muted has no observable today; nudge the volume
-                    // glyph to re-read so the icon stays in sync.
-                    _volumeControl.RefreshFromTransport();
-                }
                 e.Handled = true;
                 break;
             case Key.Left:
