@@ -310,7 +310,7 @@ internal sealed unsafe class GpuFrameUpload
             FFAvUtil.av_buffer_unref(ref device);
         }
 
-        if (DeviceLostException.IsDeviceLostCode(reason))
+        if (DeviceLoss.IsDeviceLostCode(reason))
             throw new DeviceLostException(
                 $"Hardware device ({_device.Backend}) was lost during {call} (0x{reason:X8}).",
                 reason

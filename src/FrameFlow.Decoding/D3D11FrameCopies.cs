@@ -5,6 +5,7 @@ using System.Runtime.CompilerServices;
 using FFmpeg.AutoGen.Abstractions;
 using FrameFlow.Decoding.Core;
 using FrameFlow.Media;
+using FrameFlow.Media.Core;
 using FrameFlow.Media.Diagnostics;
 using FrameFlow.Native.Interop;
 using Microsoft.Extensions.Logging;
@@ -64,7 +65,7 @@ internal sealed unsafe partial class D3D11FrameCopies(ILogger logger) : IGpuFram
     /// <inheritdoc/>
     public bool DeviceLost =>
         _pool is { } pool
-        && DeviceLostException.IsDeviceLostCode(
+        && DeviceLoss.IsDeviceLostCode(
             DeviceRemovedReason.Query((nint)FramesOf(pool)->device_ref, HardwareDecodeBackendKind.D3D11Va)
         );
 

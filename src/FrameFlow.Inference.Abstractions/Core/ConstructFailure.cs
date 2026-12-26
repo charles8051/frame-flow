@@ -3,6 +3,7 @@
 
 using System.Text.RegularExpressions;
 using FrameFlow.Media;
+using FrameFlow.Media.Core;
 
 namespace FrameFlow.Inference.Core;
 
@@ -97,7 +98,7 @@ internal static partial class ConstructFailure
     {
         // The type and the HRESULT say what the exception is, so they are read before its text.
         // The device-loss codes are the ones the decoder and the presenter use (#530).
-        if (DeviceLostException.IsDeviceLostCode(exception.HResult))
+        if (DeviceLoss.IsDeviceLostCode(exception.HResult))
             return ConstructFailureKind.DeviceLost;
         if (exception is OutOfMemoryException || exception.HResult == EOutOfMemory)
             return ConstructFailureKind.OutOfMemory;
@@ -110,7 +111,7 @@ internal static partial class ConstructFailure
         // says nothing about why it failed.
         string text = Quoted().Replace(exception.Message, " ");
         var codes = HexCodes(text);
-        if (codes.Any(DeviceLostException.IsDeviceLostCode))
+        if (codes.Any(DeviceLoss.IsDeviceLostCode))
             return ConstructFailureKind.DeviceLost;
         if (codes.Contains(EOutOfMemory)
             || OutOfMemoryTexts.Any(t => text.Contains(t, StringComparison.OrdinalIgnoreCase)))
