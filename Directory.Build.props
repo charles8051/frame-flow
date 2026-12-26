@@ -33,5 +33,14 @@
       libraries. The release job checks the published app for the resolver's names.
     -->
     <FrameFlowNativeRuntimeVersion Condition="'$(FrameFlowNativeRuntimeVersion)' == ''">0.11.0</FrameFlowNativeRuntimeVersion>
+
+    <!--
+      Audit direct and transitive NuGet dependencies as non-blocking warnings during ordinary
+      builds. The dedicated nuget-audit workflow sets FrameFlowStrictNuGetAudit=true to turn
+      NU1901-NU1904 into errors without breaking unrelated PRs when a new advisory is published.
+    -->
+    <NuGetAudit>true</NuGetAudit>
+    <NuGetAuditMode>all</NuGetAuditMode>
+    <WarningsAsErrors Condition="'$(FrameFlowStrictNuGetAudit)' == 'true'">$(WarningsAsErrors);NU1901;NU1902;NU1903;NU1904</WarningsAsErrors>
   </PropertyGroup>
 </Project>
