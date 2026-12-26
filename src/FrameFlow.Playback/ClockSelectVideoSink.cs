@@ -915,12 +915,11 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
     /// </remarks>
     public void Flush()
     {
-        if (_dispose.HasBegun)
-            return;
-
         List<IVideoFrame>? toDispose = null;
         lock (_gate)
         {
+            // Single admission check under _gate: teardown sets HasBegun before running, so a
+            // Flush that enters after teardown begins returns without touching _buffer or _recheck.
             if (_dispose.HasBegun)
                 return;
             if (_buffer.Count > 0)
