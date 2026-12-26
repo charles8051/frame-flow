@@ -187,13 +187,14 @@ internal sealed class SubstrateMedia : IItemMedia
     private CancellationTokenSource? _audioDrainCts;
     private Task? _audioDrainTask;
     private long _audioDrainRunId;
-    private long _audioDrainClockGeneration;
+    private long _pendingAudioDrainClockGeneration;
+    private long _activeAudioDrainClockGeneration;
 
-    /// <summary>Captures the failover clock generation for the run about to start (#671).</summary>
+    /// <summary>Stages the failover clock generation for the next <see cref="BeginRun"/> (#671).</summary>
     internal void SetAudioDrainGeneration(long generation)
     {
         lock (_audioDrainGate)
-            _audioDrainClockGeneration = generation;
+            _pendingAudioDrainClockGeneration = generation;
     }
 
     private SubstrateMedia(
@@ -631,6 +632,7 @@ internal sealed class SubstrateMedia : IItemMedia
         lock (_audioDrainGate)
         {
             _audioDrainRunId++;
+            _activeAudioDrainClockGeneration = _pendingAudioDrainClockGeneration;
             _audioDrainTask = null;
             _audioDrainCts = null;
         }
@@ -1092,7 +1094,7 @@ internal sealed class SubstrateMedia : IItemMedia
                 return;
             drainCts = cts;
             runId = _audioDrainRunId;
-            clockGen = _audioDrainClockGeneration;
+            clockGen = _activeAudioDrainClockGeneration;
             _audioDrainTask = DrainAndNotifyAsync(audioSink, runId, clockGen, drainCts.Token);
         }
 
