@@ -505,6 +505,9 @@ internal sealed class SecondaryWindow<T>
         TimeSpan maxStaleness
     )
     {
+        T? toDispose = null;
+        List<T>? evicted = null;
+        Task? wait;
         lock (_gate)
         {
             // Released rather than filed, a late item cannot outlive the timeline it arrived on
@@ -514,27 +517,35 @@ internal sealed class SecondaryWindow<T>
                 || (_staleFrom.TryPeek(out var staleFrom) && to >= staleFrom && from > _highWater)
             )
             {
-                item.Dispose();
-                return null;
+                toDispose = item;
+                wait = null;
             }
-
-            if (
-                (maxLead is { } lead && !HasRoom(from, lead))
-                || (maxRetained is { } limit && !HasCountRoom(limit, policy, maxStaleness))
-            )
+            else if (maxLead is { } lead && !HasRoom(from, lead))
             {
                 _roomWaiter ??= new TaskCompletionSource(
                     TaskCreationOptions.RunContinuationsAsynchronously
                 );
-                return _roomWaiter.Task;
+                wait = _roomWaiter.Task;
             }
-
-            int i = _entries.Count;
-            while (i > 0 && _entries[i - 1].From > from)
-                i--;
-            _entries.Insert(i, new Entry(from, to, item));
-            return null;
+            else if (maxRetained is { } limit && !HasCountRoom(limit, policy, maxStaleness, out evicted))
+            {
+                _roomWaiter ??= new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                wait = _roomWaiter.Task;
+            }
+            else
+            {
+                int i = _entries.Count;
+                while (i > 0 && _entries[i - 1].From > from)
+                    i--;
+                _entries.Insert(i, new Entry(from, to, item));
+                wait = null;
+            }
         }
+        DisposeAll(evicted);
+        toDispose?.Dispose();
+        return wait;
     }
 
     /// <summary>
@@ -554,11 +565,13 @@ internal sealed class SecondaryWindow<T>
         TimelineStep step = TimelineStep.Untracked
     )
     {
+        List<T>? evicted = null;
+        T? match = null;
         lock (_gate)
         {
             if (step == TimelineStep.NewTimeline)
             {
-                StartTimeline(t, window);
+                StartTimeline(t, window, ref evicted);
             }
             else if (!_primarySeen || t > _highWater)
             {
@@ -575,13 +588,13 @@ internal sealed class SecondaryWindow<T>
             {
                 // Only a primary that names no timeline is judged by its time (ADR-0084). On a
                 // timeline it continues, its time does not go back across a break.
-                StartTimeline(t, window);
+                StartTimeline(t, window, ref evicted);
             }
 
             while (_staleFrom.TryPeek(out var staleFrom) && _highWater >= staleFrom)
                 _staleFrom.Pop();
 
-            Evict(window);
+            Evict(window, ref evicted);
 
             // Entries ascend by From, so the last hit scanning backwards is the
             // newest qualifying one.
@@ -596,7 +609,7 @@ internal sealed class SecondaryWindow<T>
                     // Half-open so a zero-width interval never matches.
                     SyncMatch.Within => t < e.To,
                     SyncMatch.MostRecentAtOrBefore =>
-                        maxStaleness == TimeSpan.MaxValue || t - e.From <= maxStaleness,
+                        SecondaryCandidates.IsFresh(t, e.From, maxStaleness),
                     _ => throw new ArgumentOutOfRangeException(nameof(policy), policy, null),
                 };
 
@@ -604,32 +617,33 @@ internal sealed class SecondaryWindow<T>
                 {
                     // AddRef returns the same instance (ADR-0080, decision 1).
                     e.Item.AddRef();
-                    return e.Item;
+                    match = e.Item;
+                    break;
                 }
 
                 // Within: an earlier entry may still cover t, so keep scanning.
                 // MostRecentAtOrBefore: everything earlier is staler still.
                 if (policy == SyncMatch.MostRecentAtOrBefore)
-                    return null;
+                    break;
             }
-
-            return null;
         }
+        DisposeAll(evicted);
+        return match;
     }
 
     /// <summary>Disposes and drops every retained entry.</summary>
     public void Clear()
     {
+        List<T>? evicted = null;
         lock (_gate)
         {
-            foreach (var e in _entries)
-                e.Item.Dispose();
-            _entries.Clear();
+            CollectAndClear(ref evicted);
             _highWater = TimeSpan.MinValue;
             _primarySeen = false;
             _staleFrom.Clear();
             ReleaseRoomWaiter();
         }
+        DisposeAll(evicted);
     }
 
     /// <summary>
@@ -638,12 +652,31 @@ internal sealed class SecondaryWindow<T>
     /// </summary>
     public void ReleaseEntries()
     {
+        List<T>? evicted = null;
         lock (_gate)
         {
-            foreach (var e in _entries)
-                e.Item.Dispose();
-            _entries.Clear();
+            CollectAndClear(ref evicted);
         }
+        DisposeAll(evicted);
+    }
+
+    // Caller holds _gate.
+    private void CollectAndClear(ref List<T>? evicted)
+    {
+        if (_entries.Count == 0)
+            return;
+        evicted ??= new List<T>(_entries.Count);
+        for (int i = 0; i < _entries.Count; i++)
+            evicted.Add(_entries[i].Item);
+        _entries.Clear();
+    }
+
+    private static void DisposeAll(List<T>? evicted)
+    {
+        if (evicted is null)
+            return;
+        for (int i = 0; i < evicted.Count; i++)
+            evicted[i].Dispose();
     }
 
     // Caller holds _gate. The primary is on a new timeline at t: it named a new one, or it named
@@ -652,11 +685,9 @@ internal sealed class SecondaryWindow<T>
     // the old timeline's window began, that point is kept until the primary climbs back to it, so
     // TryAdmit releases a secondary from before the break still on the edge rather than holding
     // it on the lead. A reader held on the lead or the count is released to try again.
-    private void StartTimeline(TimeSpan t, TimeSpan window)
+    private void StartTimeline(TimeSpan t, TimeSpan window, ref List<T>? evicted)
     {
-        foreach (var e in _entries)
-            e.Item.Dispose();
-        _entries.Clear();
+        CollectAndClear(ref evicted);
 
         if (_primarySeen && TryGetCutoff(window, out var oldCutoff) && t < oldCutoff)
             _staleFrom.Push(oldCutoff);
@@ -703,30 +734,60 @@ internal sealed class SecondaryWindow<T>
     // Caller holds _gate. At the count limit, releases the entries no primary at or after the
     // high-water mark can match, then says whether one more fits. Before any primary every entry
     // is a candidate.
-    private bool HasCountRoom(int limit, SyncMatch policy, TimeSpan maxStaleness)
+    private bool HasCountRoom(
+        int limit,
+        SyncMatch policy,
+        TimeSpan maxStaleness,
+        out List<T>? evicted
+    )
     {
-        if (_entries.Count < limit)
+        evicted = null;
+        int count = _entries.Count;
+        if (count < limit)
             return true;
         if (!_primarySeen)
             return false;
 
-        var candidates = SecondaryCandidates.Mask(
-            _entries.ConvertAll(e => (e.From, e.To)),
-            _highWater,
-            policy,
-            maxStaleness
-        );
-        int keep = 0;
-        for (int i = 0; i < _entries.Count; i++)
+        // Zero-allocation mask check via stackalloc for small windows.
+        Span<bool> mask = count <= 128 ? stackalloc bool[count] : new bool[count];
+        mask.Clear();
+        int newest = -1;
+        switch (policy)
         {
-            if (!candidates[i])
+            case SyncMatch.Within:
+                for (int i = 0; i < count; i++)
+                    mask[i] = _entries[i].To > _highWater;
+                break;
+
+            case SyncMatch.MostRecentAtOrBefore:
+                for (int i = 0; i < count; i++)
+                {
+                    if (_entries[i].From > _highWater)
+                        mask[i] = true;
+                    else
+                        newest = i;
+                }
+                if (newest >= 0)
+                    mask[newest] = SecondaryCandidates.IsFresh(_highWater, _entries[newest].From, maxStaleness);
+                break;
+
+            default:
+                throw new ArgumentOutOfRangeException(nameof(policy), policy, null);
+        }
+
+        int keep = 0;
+        for (int i = 0; i < count; i++)
+        {
+            if (!mask[i])
             {
-                _entries[i].Item.Dispose();
+                evicted ??= new List<T>();
+                evicted.Add(_entries[i].Item);
                 continue;
             }
             _entries[keep++] = _entries[i];
         }
-        _entries.RemoveRange(keep, _entries.Count - keep);
+        if (keep < count)
+            _entries.RemoveRange(keep, count - keep);
         return _entries.Count < limit;
     }
 
@@ -738,7 +799,7 @@ internal sealed class SecondaryWindow<T>
     }
 
     // Caller holds _gate.
-    private void Evict(TimeSpan window)
+    private void Evict(TimeSpan window, ref List<T>? evicted)
     {
         if (!TryGetCutoff(window, out var cutoff))
             return;
@@ -757,7 +818,8 @@ internal sealed class SecondaryWindow<T>
             var e = _entries[i];
             if (e.To < cutoff)
             {
-                e.Item.Dispose();
+                evicted ??= new List<T>();
+                evicted.Add(e.Item);
                 continue;
             }
             _entries[keep++] = e;
@@ -777,6 +839,14 @@ internal sealed class SecondaryWindow<T>
 internal static class SecondaryCandidates
 {
     /// <summary>
+    /// Overflow-safe check for whether <paramref name="primary"/> - <paramref name="from"/> is
+    /// at most <paramref name="maxStaleness"/> (assuming <paramref name="from"/> &lt;= <paramref name="primary"/>).
+    /// </summary>
+    public static bool IsFresh(TimeSpan primary, TimeSpan from, TimeSpan maxStaleness) =>
+        maxStaleness == TimeSpan.MaxValue
+        || (Int128)primary.Ticks - from.Ticks <= maxStaleness.Ticks;
+
+    /// <summary>
     /// For each entry of <paramref name="entries"/>, ordered by <c>From</c>, whether it can match
     /// a primary at <paramref name="primary"/> or later under <paramref name="policy"/>.
     /// </summary>
@@ -789,18 +859,27 @@ internal static class SecondaryCandidates
     {
         ArgumentNullException.ThrowIfNull(entries);
         var mask = new bool[entries.Count];
+        WriteMask(entries, primary, policy, maxStaleness, mask);
+        return mask;
+    }
+
+    public static void WriteMask(
+        IReadOnlyList<(TimeSpan From, TimeSpan To)> entries,
+        TimeSpan primary,
+        SyncMatch policy,
+        TimeSpan maxStaleness,
+        Span<bool> mask
+    )
+    {
+        mask[..entries.Count].Clear();
         switch (policy)
         {
             case SyncMatch.Within:
-                // Half-open: an interval that ends at or before the primary contains no later
-                // time.
                 for (int i = 0; i < entries.Count; i++)
                     mask[i] = entries[i].To > primary;
                 break;
 
             case SyncMatch.MostRecentAtOrBefore:
-                // An entry ahead of the primary can match a later one. Of those at or before it,
-                // only the newest can match, now or later, and only while it is fresh enough.
                 int newest = -1;
                 for (int i = 0; i < entries.Count; i++)
                 {
@@ -810,16 +889,11 @@ internal static class SecondaryCandidates
                         newest = i;
                 }
                 if (newest >= 0)
-                {
-                    mask[newest] =
-                        maxStaleness == TimeSpan.MaxValue
-                        || primary - entries[newest].From <= maxStaleness;
-                }
+                    mask[newest] = IsFresh(primary, entries[newest].From, maxStaleness);
                 break;
 
             default:
                 throw new ArgumentOutOfRangeException(nameof(policy), policy, null);
         }
-        return mask;
     }
 }

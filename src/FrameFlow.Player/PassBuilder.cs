@@ -32,6 +32,8 @@ internal sealed class PassBuilder : IPassBuilder
     private IAudioSink? _audioSink;
     private Func<GraphChain<IVideoFrame>, GraphChain<IVideoFrame>>? _videoConfigurator;
     private Func<GraphChain<PcmAudioBuffer>, GraphChain<PcmAudioBuffer>>? _audioConfigurator;
+    private readonly List<Action<GraphChain<IVideoFrame>>> _videoBranches = new();
+    private readonly List<Action<GraphChain<PcmAudioBuffer>>> _audioBranches = new();
     private HardwareDecodeMode _hwMode = HardwareDecodeMode.Auto;
     // Null: derived from the video path (#294).
     private bool? _yieldHardwareFrames;
@@ -72,12 +74,26 @@ internal sealed class PassBuilder : IPassBuilder
         return this;
     }
 
+    public IPassBuilder WithVideoBranch(Action<GraphChain<IVideoFrame>> configure)
+    {
+        ArgumentNullException.ThrowIfNull(configure);
+        _videoBranches.Add(configure);
+        return this;
+    }
+
     public IPassBuilder ConfigureAudio(
         Func<GraphChain<PcmAudioBuffer>, GraphChain<PcmAudioBuffer>> configure
     )
     {
         ArgumentNullException.ThrowIfNull(configure);
         _audioConfigurator = configure;
+        return this;
+    }
+
+    public IPassBuilder WithAudioBranch(Action<GraphChain<PcmAudioBuffer>> configure)
+    {
+        ArgumentNullException.ThrowIfNull(configure);
+        _audioBranches.Add(configure);
         return this;
     }
 
@@ -215,7 +231,7 @@ internal sealed class PassBuilder : IPassBuilder
     /// </remarks>
     private void RequireASink()
     {
-        if (_videoSink is null && _audioSink is null)
+        if (_videoSink is null && _audioSink is null && _videoBranches.Count == 0 && _audioBranches.Count == 0)
         {
             throw new InvalidOperationException(
                 "No sinks attached. Call WithVideoSink and/or WithAudioSink before BuildAsync — a "
@@ -236,7 +252,7 @@ internal sealed class PassBuilder : IPassBuilder
     /// </remarks>
     private void RequireSinkForEachConfigurator()
     {
-        if (_videoConfigurator is not null && _videoSink is null)
+        if (_videoConfigurator is not null && _videoSink is null && _videoBranches.Count == 0)
         {
             throw new InvalidOperationException(
                 "ConfigureVideo was called without WithVideoSink. The configurator returns its "
@@ -245,7 +261,7 @@ internal sealed class PassBuilder : IPassBuilder
             );
         }
 
-        if (_audioConfigurator is not null && _audioSink is null)
+        if (_audioConfigurator is not null && _audioSink is null && _audioBranches.Count == 0)
         {
             throw new InvalidOperationException(
                 "ConfigureAudio was called without WithAudioSink. The configurator returns its "
@@ -260,13 +276,25 @@ internal sealed class PassBuilder : IPassBuilder
         RequireASink();
         RequireSinkForEachConfigurator();
 
+        var effectiveVideoSink = BranchComposition.ResolveVideoSink(_videoSink, _videoBranches.Count);
+        var effectiveAudioSink = BranchComposition.ResolveAudioSink(_audioSink, _audioBranches.Count);
+        var effectiveVideoConfigurator = BranchComposition.Compose(_videoBranches, _videoConfigurator);
+        var effectiveAudioConfigurator = BranchComposition.Compose(_audioBranches, _audioConfigurator);
+
         // Claim the sinks before building anything else (ADR-0085, decision 6). The pass holds the
         // claims until it is disposed; a build that fails or is cancelled releases them here.
-        var claims = SinkClaims.Take($"a pass over '{_source.DisplayName}'", _videoSink, _audioSink);
+        var claims = SinkClaims.Take($"a pass over '{_source.DisplayName}'", effectiveVideoSink, effectiveAudioSink);
         MediaPass? pass = null;
         try
         {
-            pass = await BuildClaimedAsync(claims, cancellationToken).ConfigureAwait(false);
+            pass = await BuildClaimedAsync(
+                claims,
+                effectiveVideoSink,
+                effectiveAudioSink,
+                effectiveVideoConfigurator,
+                effectiveAudioConfigurator,
+                cancellationToken
+            ).ConfigureAwait(false);
             return pass;
         }
         finally
@@ -280,7 +308,14 @@ internal sealed class PassBuilder : IPassBuilder
     /// The body of <see cref="BuildAsync"/>, once the sinks are claimed: the pass it builds takes
     /// <paramref name="claims"/> over.
     /// </summary>
-    private async Task<MediaPass> BuildClaimedAsync(IDisposable claims, CancellationToken cancellationToken)
+    private async Task<MediaPass> BuildClaimedAsync(
+        IDisposable claims,
+        IVideoSink? videoSink,
+        IAudioSink? audioSink,
+        Func<GraphChain<IVideoFrame>, GraphChain<IVideoFrame>>? videoConfigurator,
+        Func<GraphChain<PcmAudioBuffer>, GraphChain<PcmAudioBuffer>>? audioConfigurator,
+        CancellationToken cancellationToken
+    )
     {
         // Bootstrap the FFmpeg native runtime — same eager call the
         // existing examples make manually. Idempotent across calls; a
@@ -351,14 +386,14 @@ internal sealed class PassBuilder : IPassBuilder
             // constructor requires the concrete types because it reaches
             // into their packet-queue surface that isn't on the public
             // interfaces.
-            if (_videoSink is not null)
+            if (videoSink is not null)
             {
                 // Whether the decoder keeps hardware frames on the GPU is decided on a copy of
                 // the video path built before it opens, and a decoder that does sizes its pool
                 // for what that path can hold (#294, ADR-0081, #292).
                 var hardwareDisabled = _hwMode == HardwareDecodeMode.Disabled;
                 var videoProbe = HardwareFrameChoice.NeedsProbe(_yieldHardwareFrames, hardwareDisabled)
-                    ? MediaPass.VideoProbe(_videoConfigurator, _videoSink)
+                    ? MediaPass.VideoProbe(videoConfigurator, videoSink)
                     : null;
                 var pathBudget = videoProbe?.Budget;
                 var hardwareFrames = HardwareFrameChoice.Decide(
@@ -369,7 +404,7 @@ internal sealed class PassBuilder : IPassBuilder
 
                 var backendOrder = DecodeBackendOrder.Decide(
                     _preferredBackends,
-                    _videoSink.PreferredBackends,
+                    videoSink.PreferredBackends,
                     hardwareFrames.Yield,
                     _hardwareDevice?.Backend);
                 if (!hardwareDisabled && !backendOrder.IsDefault)
@@ -438,7 +473,7 @@ internal sealed class PassBuilder : IPassBuilder
             // CreateAudio threads the logger factory so AudioDecoder
             // diagnostics aren't silently swallowed by NullLogger.Instance
             // (the asymmetry that hid the post-seek freeze bug fixed in d03e4b0).
-            if (_audioSink is not null)
+            if (audioSink is not null)
             {
                 audioDecoder =
                     DecoderFactories.CreateAudio(_loggerFactory, _audioDecoderOptions)(demux)
@@ -472,10 +507,10 @@ internal sealed class PassBuilder : IPassBuilder
                 pipeline,
                 videoDecoder,
                 audioDecoder,
-                _videoSink,
-                _audioSink,
-                _videoConfigurator,
-                _audioConfigurator,
+                videoSink,
+                audioSink,
+                videoConfigurator,
+                audioConfigurator,
                 _loggerFactory.CreateLogger<MediaPass>(),
                 _clock,
                 _range,

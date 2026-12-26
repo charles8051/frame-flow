@@ -22,6 +22,20 @@ public sealed class RefCountingRuleTests
     }
 
     [Fact]
+    public void CpuTensor_FollowsTheRule()
+    {
+        RefCountConformance.AssertFollowsTheRule<CpuTensor<float>>(
+            () =>
+            {
+                var pool = new CpuTensorPool();
+                var tensor = pool.Rent<float>(new TensorShape(4, 4));
+                return (tensor, () => (int)pool.TotalReturned);
+            },
+            tensor => (CpuTensor<float>)tensor.AddRef()
+        );
+    }
+
+    [Fact]
     public void Release_ReturnsTrueOnlyForTheCallThatDropsTheLastReference()
     {
         int count = 1;

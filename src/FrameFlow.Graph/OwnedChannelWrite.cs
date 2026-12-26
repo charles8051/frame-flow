@@ -11,6 +11,17 @@ namespace FrameFlow.Graph;
 internal static class OwnedChannelWrite
 {
     /// <summary>
+    /// Attempts a synchronous, non-blocking owned write. Returns <see langword="true"/> when the
+    /// channel took ownership of <paramref name="item"/>; returns <see langword="false"/> when the
+    /// token is cancelled, the channel is full, or the channel is closed (caller retains ownership).
+    /// </summary>
+    internal static bool TryWriteOwned<T>(
+        this ChannelWriter<T> writer,
+        T item,
+        CancellationToken cancellationToken
+    ) => !cancellationToken.IsCancellationRequested && writer.TryWrite(item);
+
+    /// <summary>
     /// Writes <paramref name="item"/>, waiting for room. When this completes the channel owns the
     /// item; when it throws the caller still does, and the channel never delivers it.
     /// </summary>

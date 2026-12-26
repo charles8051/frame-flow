@@ -67,6 +67,34 @@ public readonly struct TensorShape : IEquatable<TensorShape>
     }
 
     /// <summary>
+    /// Constructs a shape from a span of non-negative dimensions without requiring a params array.
+    /// </summary>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="dims"/> is empty or contains a negative value.
+    /// </exception>
+    public TensorShape(ReadOnlySpan<int> dims)
+    {
+        if (dims.IsEmpty)
+        {
+            throw new ArgumentException(
+                "A tensor shape must have at least one dimension.",
+                nameof(dims)
+            );
+        }
+        for (int i = 0; i < dims.Length; i++)
+        {
+            if (dims[i] < 0)
+            {
+                throw new ArgumentException(
+                    $"Dimension {i} is {dims[i]}; all dimensions must be non-negative.",
+                    nameof(dims)
+                );
+            }
+        }
+        _dims = ImmutableArray.Create(dims);
+    }
+
+    /// <summary>
     /// Constructs a shape from an existing <see cref="ImmutableArray{Int32}"/>.
     /// Useful when the caller has already validated and built the array
     /// (e.g., when slicing or transposing an existing shape).
@@ -118,7 +146,7 @@ public readonly struct TensorShape : IEquatable<TensorShape>
         {
             long count = 1;
             foreach (var d in _dims.AsSpan())
-                count *= d;
+                count = checked(count * d);
             return count;
         }
     }
@@ -127,7 +155,7 @@ public readonly struct TensorShape : IEquatable<TensorShape>
     /// The number of bytes a tensor of this shape and the given
     /// <paramref name="dtype"/> occupies (assuming contiguous layout).
     /// </summary>
-    public long ByteCount(DType dtype) => ElementCount * dtype.ByteSize();
+    public long ByteCount(DType dtype) => checked(ElementCount * dtype.ByteSize());
 
     public bool Equals(TensorShape other)
     {

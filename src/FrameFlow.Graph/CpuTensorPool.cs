@@ -69,9 +69,9 @@ public sealed class CpuTensorPool : IDisposable
     public CpuTensor<T> Rent<T>(TensorShape shape)
         where T : unmanaged
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed), this);
 
-        var byteCount = shape.ByteCount(GetDType<T>());
+        var byteCount = shape.ByteCount(TensorDTypes.Resolve<T>(nameof(CpuTensorPool)));
         if (byteCount > int.MaxValue)
         {
             throw new ArgumentException(
@@ -81,9 +81,19 @@ public sealed class CpuTensorPool : IDisposable
         }
 
         var buffer = _arrayPool.Rent((int)byteCount);
+        CpuTensor<T> tensor;
+        try
+        {
+            tensor = new CpuTensor<T>(buffer, shape, this);
+        }
+        catch
+        {
+            _arrayPool.Return(buffer);
+            throw;
+        }
         Interlocked.Increment(ref _outstanding);
         Interlocked.Increment(ref _totalRented);
-        return new CpuTensor<T>(buffer, shape, this);
+        return tensor;
     }
 
     internal void Return(byte[] buffer)
@@ -100,45 +110,8 @@ public sealed class CpuTensorPool : IDisposable
     /// </summary>
     public void Dispose()
     {
-        _disposed = true;
+        Volatile.Write(ref _disposed, true);
         // ArrayPool.Shared lives forever; nothing to release. Custom
         // arraypools managed by the caller are the caller's concern.
-    }
-
-    private static DType GetDType<T>()
-        where T : unmanaged
-    {
-        // Mirrors CpuTensor<T>.ResolveDType — duplicated here so the
-        // pool can compute byte size without instantiating the tensor
-        // (which would trigger ResolveDType anyway, but we'd then have
-        // to reach into the private static field). Simpler to duplicate
-        // the small switch.
-        if (typeof(T) == typeof(float))
-            return DType.Float32;
-        if (typeof(T) == typeof(Half))
-            return DType.Float16;
-        if (typeof(T) == typeof(double))
-            return DType.Float64;
-        if (typeof(T) == typeof(sbyte))
-            return DType.Int8;
-        if (typeof(T) == typeof(byte))
-            return DType.UInt8;
-        if (typeof(T) == typeof(short))
-            return DType.Int16;
-        if (typeof(T) == typeof(ushort))
-            return DType.UInt16;
-        if (typeof(T) == typeof(int))
-            return DType.Int32;
-        if (typeof(T) == typeof(uint))
-            return DType.UInt32;
-        if (typeof(T) == typeof(long))
-            return DType.Int64;
-        if (typeof(T) == typeof(ulong))
-            return DType.UInt64;
-        if (typeof(T) == typeof(bool))
-            return DType.Bool;
-        throw new NotSupportedException(
-            $"CpuTensorPool.Rent<{typeof(T).Name}>: element type has no corresponding DType."
-        );
     }
 }

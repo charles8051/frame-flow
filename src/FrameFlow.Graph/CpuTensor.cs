@@ -36,7 +36,7 @@ namespace FrameFlow.Graph;
 public sealed class CpuTensor<T> : ICpuTensor
     where T : unmanaged
 {
-    private static readonly DType ElementDtype = ResolveDType();
+    private static readonly DType ElementDtype = TensorDTypes.Resolve<T>(nameof(CpuTensor<T>));
 
     private readonly byte[] _buffer;
     private readonly int _byteCount;
@@ -100,53 +100,25 @@ public sealed class CpuTensor<T> : ICpuTensor
     /// <inheritdoc/>
     public ITensor AddRef()
     {
-        // CAS loop: only increment if the count is currently positive. A
-        // count of zero means the buffer has already been returned to the
-        // pool; AddRef'ing in that state is a use-after-release bug.
-        int current;
-        do
-        {
-            current = Volatile.Read(ref _refCount);
-            if (current <= 0)
-            {
-                throw new ObjectDisposedException(
-                    nameof(CpuTensor<T>),
-                    "Cannot AddRef a disposed tensor (its buffer has been returned to the pool)."
-                );
-            }
-        } while (Interlocked.CompareExchange(ref _refCount, current + 1, current) != current);
+        RefCounting.AddRef(ref _refCount, this);
         return this;
     }
 
     /// <inheritdoc/>
     public void Dispose()
     {
-        var newCount = Interlocked.Decrement(ref _refCount);
-        if (newCount < 0)
-        {
-            // Restore the count to keep diagnostics monotonic and signal
-            // the bug to the caller; the buffer was already released on
-            // the prior dispose.
-            Interlocked.Increment(ref _refCount);
-            throw new ObjectDisposedException(
-                nameof(CpuTensor<T>),
-                "Tensor disposed more times than its reference count permits. Each AddRef requires exactly one balancing Dispose."
-            );
-        }
-        if (newCount == 0)
-        {
+        if (RefCounting.Release(ref _refCount, this))
             _pool?.Return(_buffer);
-        }
     }
 
     public override string ToString() =>
         $"CpuTensor<{typeof(T).Name}>({Shape}, refs={Volatile.Read(ref _refCount)})";
+}
 
-    /// <summary>
-    /// Maps the type parameter <typeparamref name="T"/> to its
-    /// <see cref="DType"/>. Resolved once per generic instantiation.
-    /// </summary>
-    private static DType ResolveDType()
+internal static class TensorDTypes
+{
+    public static DType Resolve<T>(string caller)
+        where T : unmanaged
     {
         if (typeof(T) == typeof(float))
             return DType.Float32;
@@ -173,7 +145,7 @@ public sealed class CpuTensor<T> : ICpuTensor
         if (typeof(T) == typeof(bool))
             return DType.Bool;
         throw new NotSupportedException(
-            $"CpuTensor<{typeof(T).Name}>: element type has no corresponding DType. "
+            $"{caller}<{typeof(T).Name}>: element type has no corresponding DType. "
                 + "Use one of: float, Half, double, sbyte, byte, short, ushort, int, uint, long, ulong, bool."
         );
     }

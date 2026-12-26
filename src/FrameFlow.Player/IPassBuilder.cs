@@ -80,12 +80,32 @@ public interface IPassBuilder
     IPassBuilder ConfigureVideo(Func<GraphChain<IVideoFrame>, GraphChain<IVideoFrame>> configure);
 
     /// <summary>
+    /// Attaches an additive branch off the decoded video source chain (before any
+    /// <see cref="ConfigureVideo"/> transform), so analysis or inference sees native resolution
+    /// and GPU domain frames. Multiple calls compose. If no <see cref="WithVideoSink"/> is set,
+    /// the trunk drains implicitly through <see cref="NullVideoSink"/> so video is still decoded.
+    /// </summary>
+    /// <remarks>
+    /// Like <see cref="ConfigureVideo"/>, this callback runs twice unless hardware frames are off:
+    /// once to probe hardware frame compatibility and pool budgets, and once for the run. Build
+    /// new nodes on each call.
+    /// </remarks>
+    IPassBuilder WithVideoBranch(Action<GraphChain<IVideoFrame>> configure);
+
+    /// <summary>
     /// Inserts a consumer-controlled transform between the decoded audio source and the registered
     /// <see cref="IAudioSink"/>. Replaces any previously-configured audio transform.
     /// </summary>
     IPassBuilder ConfigureAudio(
         Func<GraphChain<PcmAudioBuffer>, GraphChain<PcmAudioBuffer>> configure
     );
+
+    /// <summary>
+    /// Attaches an additive branch off the decoded audio source chain (before any
+    /// <see cref="ConfigureAudio"/> transform). Multiple calls compose. If no
+    /// <see cref="WithAudioSink"/> is set, the trunk drains implicitly so audio is still decoded.
+    /// </summary>
+    IPassBuilder WithAudioBranch(Action<GraphChain<PcmAudioBuffer>> configure);
 
     /// <summary>
     /// Configures hardware-decode policy. Defaults to <see cref="HardwareDecodeMode.Auto"/>.

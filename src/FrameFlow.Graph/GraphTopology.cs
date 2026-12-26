@@ -131,8 +131,9 @@ internal static class GraphTopology
 
         var errors = new List<string>();
 
+        var index = new GraphIndex(edges);
         errors.AddRange(DuplicateIds(nodes));
-        errors.AddRange(DeadlockedForkRejoins(nodes, edges));
+        errors.AddRange(DeadlockedForkRejoins(nodes, index));
 
         foreach (var node in nodes)
         {
@@ -164,14 +165,37 @@ internal static class GraphTopology
     /// node that threw. With two nodes on one id, each of those could be either. Ids compare
     /// ordinally, so ids that differ only in case are distinct.
     /// </remarks>
-    private static IEnumerable<string> DuplicateIds(IReadOnlyList<INode> nodes) =>
-        nodes
-            .GroupBy(node => node.Id, StringComparer.Ordinal)
-            .Where(holders => holders.Count() > 1)
-            .Select(holders =>
-                $"{holders.Count()} nodes have the id '{holders.Key}'. Every node in a graph needs "
-                + "an id of its own, since messages and faults name a node by it."
-            );
+    private static IEnumerable<string> DuplicateIds(IReadOnlyList<INode> nodes)
+    {
+        if (nodes.Count <= 1)
+            yield break;
+
+        var counts = new Dictionary<string, int>(nodes.Count, StringComparer.Ordinal);
+        var order = new List<string>(nodes.Count);
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            var id = nodes[i].Id;
+            if (counts.TryGetValue(id, out int count))
+                counts[id] = count + 1;
+            else
+            {
+                counts[id] = 1;
+                order.Add(id);
+            }
+        }
+
+        for (int i = 0; i < order.Count; i++)
+        {
+            var id = order[i];
+            int count = counts[id];
+            if (count > 1)
+            {
+                yield return
+                    $"{count} nodes have the id '{id}'. Every node in a graph needs "
+                    + "an id of its own, since messages and faults name a node by it.";
+            }
+        }
+    }
 
     /// <summary>
     /// Finds every fork that rejoins a join which can stop reading, along a path that can only
@@ -197,7 +221,7 @@ internal static class GraphTopology
     /// </remarks>
     private static IEnumerable<string> DeadlockedForkRejoins(
         IReadOnlyList<INode> nodes,
-        IReadOnlyList<EdgeSpec> edges
+        GraphIndex index
     )
     {
         foreach (var node in nodes)
@@ -208,8 +232,8 @@ internal static class GraphTopology
             // Every port whose items can still be blocked on their way to the secondary, and
             // every port whose items reach the primary at all. A port in both feeds both sides,
             // and is the one that stalls.
-            var blockedIntoSecondary = PortsThatReach(join.SecondaryInput, edges, blockingOnly: true);
-            var feedingPrimary = PortsThatReach(join.PrimaryInput, edges, blockingOnly: false);
+            var blockedIntoSecondary = PortsThatReach(join.SecondaryInput, index, blockingOnly: true);
+            var feedingPrimary = PortsThatReach(join.PrimaryInput, index, blockingOnly: false);
 
             foreach (var shared in blockedIntoSecondary.Where(feedingPrimary.Contains))
             {
@@ -236,7 +260,7 @@ internal static class GraphTopology
     /// </remarks>
     private static HashSet<IPort> PortsThatReach(
         IPort target,
-        IReadOnlyList<EdgeSpec> edges,
+        GraphIndex index,
         bool blockingOnly
     )
     {
@@ -248,18 +272,21 @@ internal static class GraphTopology
         while (pending.Count > 0)
         {
             var input = pending.Dequeue();
-            foreach (var edge in edges.Where(e => e.To == input))
+            var incoming = index.IncomingTo(input);
+            for (int i = 0; i < incoming.Count; i++)
             {
+                var edge = incoming[i];
                 if (blockingOnly && !edge.Blocks)
                     continue;
 
                 reaching.Add(edge.From);
 
                 // Keep going up: every edge that feeds the node this output belongs to.
-                foreach (var upstream in edges.Where(e => e.To.Owner == edge.From.Owner))
+                var upstreams = index.IncomingTo(edge.From.Owner);
+                for (int j = 0; j < upstreams.Count; j++)
                 {
-                    if (seen.Add(upstream.To))
-                        pending.Enqueue(upstream.To);
+                    if (seen.Add(upstreams[j].To))
+                        pending.Enqueue(upstreams[j].To);
                 }
             }
         }

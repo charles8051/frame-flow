@@ -72,6 +72,8 @@ internal static class FrameBudgets
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(edges);
 
+        var index = new GraphIndex(edges);
+
         // First the frames each reached port carries per item, raised to the largest over every
         // path into it. An input port has one edge, so it carries what that edge's output does.
         var outputs = new Dictionary<IPort, int> { [source] = 1 };
@@ -83,10 +85,10 @@ internal static class FrameBudgets
         {
             var output = pending.Dequeue();
             int framesPerItem = outputs[output];
-            foreach (var edge in edges)
+            var outgoing = index.OutgoingFrom(output);
+            for (int i = 0; i < outgoing.Count; i++)
             {
-                if (edge.From != output)
-                    continue;
+                var edge = outgoing[i];
                 if (inputs.TryGetValue(edge.To, out int seen) && seen >= framesPerItem)
                     continue;
                 inputs[edge.To] = framesPerItem;
@@ -98,10 +100,10 @@ internal static class FrameBudgets
                     continue;
 
                 int next = holding.FramesPerOutputItem ?? framesPerItem;
-                foreach (var onward in edges)
+                var onwards = index.OutgoingFrom(edge.To.Owner);
+                for (int j = 0; j < onwards.Count; j++)
                 {
-                    if (onward.From.Owner != edge.To.Owner)
-                        continue;
+                    var onward = onwards[j];
                     if (outputs.TryGetValue(onward.From, out int current) && current >= next)
                         continue;
                     outputs[onward.From] = next;
