@@ -1,8 +1,6 @@
 // Copyright 2026 Charles Lee
 // SPDX-License-Identifier: AGPL-3.0-only
 
-using FrameFlow.Decoding.Internal;
-
 namespace FrameFlow.Decoding.Core;
 
 /// <summary>What a decoder does with the software fallback after sending a packet.</summary>

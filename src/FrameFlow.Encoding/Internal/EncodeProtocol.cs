@@ -14,7 +14,7 @@ namespace FrameFlow.Encoding.Internal;
 /// seam and lives in <see cref="EncodeDriver.Classify"/> — never in this file.
 /// Keeping the codec ABI out of the core is what lets the whole protocol be
 /// exercised, and the transition table asserted, with nothing plugged in: it is
-/// the encode-direction sibling of <c>FrameFlow.Decoding.Internal.CodecReturn</c>
+/// the encode-direction sibling of <c>FrameFlow.Decoding.Core.CodecReturn</c>
 /// (ADR-0055). The vocabulary is identical because the send/receive contract is
 /// symmetric — only the payloads (frame in, packet out) differ.
 /// </remarks>
@@ -119,7 +119,7 @@ internal readonly record struct EncodeTransition(EncodeState State, EncodeAction
 /// transcript with no FFmpeg.
 /// </para>
 /// <para>
-/// This is a self-contained sibling to <c>FrameFlow.Decoding.Internal.DecodeProtocol</c>,
+/// This is a self-contained sibling to <c>FrameFlow.Decoding.Core.DecodeProtocol</c>,
 /// not a shared abstraction: a future unification of the two cores is deliberately out of
 /// scope. The vocabulary and transition table are identical because the send/receive
 /// negotiation is symmetric; only the named payloads (frame in vs. packet in, packet out
