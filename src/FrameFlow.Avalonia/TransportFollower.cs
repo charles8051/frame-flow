@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 using System.Diagnostics;
-using System.Runtime.ExceptionServices;
 using Avalonia.Threading;
 using FrameFlow.Avalonia.Core;
 using FrameFlow.Playback;
@@ -108,75 +107,46 @@ internal sealed class TransportFollower
     /// <see cref="ObjectDisposedException"/>. That is not the control's to throw from its attach:
     /// it follows nothing, and shows what it showed, until a transport is bound.
     /// </remarks>
-    public void Attach()
-    {
-        var faults = Apply(_lifecycle.Attach());
-        faults?.RemoveAll(fault => fault is ObjectDisposedException);
-        Complete(faults);
-    }
+    public void Attach() =>
+        Complete(Apply(_lifecycle.Attach(), ignoreFault: static fault => fault is ObjectDisposedException));
 
     /// <summary>Call when the control leaves the visual tree.</summary>
     public void Detach() => Complete(Apply(_lifecycle.Detach()));
 
     /// <summary>
-    /// Moves to the state the core chose and does the work it named, in the core's order: stop
-    /// following, stop the timer, let go of the transport, take up the assigned one, follow it,
-    /// start the timer. UI thread. Every step runs even when one before it threw, because the core
-    /// has moved on and will not ask for that work again, and what they threw is returned.
+    /// Moves to the state the core chose and executes the work in
+    /// <see cref="SurfaceLifecycleShell"/>'s shared order. UI thread.
     /// </summary>
-    private List<Exception>? Apply(SurfaceTransition transition, IMediaTransport? assigned = null)
+    private SurfaceTransitionResult Apply(
+        SurfaceTransition transition,
+        IMediaTransport? assigned = null,
+        Predicate<Exception>? ignoreFault = null
+    )
     {
         Debug.Assert(!transition.Refused, "A chrome control is never disposed, so the core refuses nothing.");
 
-        _lifecycle = transition.Next;
-        var work = transition.Work;
-        List<Exception>? faults = null;
-
-        if (work.HasFlag(SurfaceWork.Unbind))
-            Run(EndFollow, ref faults);
-        if (work.HasFlag(SurfaceWork.StopPresenting))
-            StopRefresh();
-        if (work.HasFlag(SurfaceWork.ForgetTarget))
-            _transport = null;
-        if (work.HasFlag(SurfaceWork.Borrow))
-        {
-            _transport = assigned!;
-            if (_taken is { } taken)
-                Run(() => taken(assigned!), ref faults);
-        }
-        if (work.HasFlag(SurfaceWork.Bind))
-            Run(StartFollow, ref faults);
-        if (work.HasFlag(SurfaceWork.StartPresenting))
-            Run(StartRefresh, ref faults);
-
-        return faults;
+        return SurfaceLifecycleShell.Apply(
+            this,
+            transition,
+            new SurfaceWorkHandlers(
+                PublishState: next => _lifecycle = next,
+                Unbind: EndFollow,
+                AfterStopPresenting: _ => StopRefresh(),
+                ForgetTarget: () => _transport = null,
+                Borrow: () =>
+                {
+                    _transport = assigned!;
+                    _taken?.Invoke(assigned!);
+                },
+                Bind: StartFollow,
+                StartPresenting: StartRefresh
+            ),
+            ignoreFault
+        );
     }
 
-    private static void Run(Action step, ref List<Exception>? faults)
-    {
-        try
-        {
-            step();
-        }
-        catch (Exception ex)
-        {
-            (faults ??= []).Add(ex);
-        }
-    }
-
-    private static void Complete(List<Exception>? faults)
-    {
-        switch (faults)
-        {
-            case null or []:
-                break;
-            case [var one]:
-                ExceptionDispatchInfo.Throw(one);
-                break;
-            default:
-                throw new AggregateException(faults);
-        }
-    }
+    private static void Complete(SurfaceTransitionResult applied) =>
+        SurfaceLifecycleShell.ThrowIfFaulted(applied.Fault);
 
     /// <summary>
     /// Runs the control's delegate on a new <see cref="Follow"/>, under the binding number the

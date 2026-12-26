@@ -123,6 +123,24 @@ public sealed class SinkClaimGate
     }
 
     /// <summary>
+    /// Tries to claim the sink for <paramref name="claimant"/> and, when the claim is taken, tells
+    /// <paramref name="slot"/> to keep its frame off screen until the gate's release hook turns it
+    /// back off.
+    /// </summary>
+    internal IDisposable? TryClaimAndKeep(string claimant, LatestWinsFrameSlot slot)
+    {
+        ArgumentNullException.ThrowIfNull(slot);
+
+        // Kept from here until the lease is released, which runs the gate's hook. The two cannot
+        // cross: the hook for the claim before this one has run before this claim could be taken,
+        // and this lease is not out yet.
+        var lease = TryClaim(claimant);
+        if (lease is not null)
+            slot.SetKeepOffScreen(true);
+        return lease;
+    }
+
+    /// <summary>
     /// Refuses claims from now on: <see cref="TryClaim"/> throws
     /// <see cref="ObjectDisposedException"/>. The sink calls it from its dispose.
     /// </summary>
