@@ -15,7 +15,7 @@ public sealed class HardwareDeviceTests(FfmpegBootstrapFixture fixture)
     : IClassFixture<FfmpegBootstrapFixture>
 {
     private const string H264 = "test-video-h264-yuv420p.mp4";
-    private const string Av1 = "test-video-av1-yuv420p.mkv";
+    private const string Ffv1 = "test-video-ffv1-bt709-bars.mkv";
     private const int DeviceReset = unchecked((int)0x887A0007);
     private static readonly Guid IidDevice = new("189819f1-1db6-4b57-be54-1821339b85f7");
     private static readonly Guid IidUnknown = new("00000000-0000-0000-c000-000000000046");
@@ -113,24 +113,24 @@ public sealed class HardwareDeviceTests(FfmpegBootstrapFixture fixture)
     }
 
     /// <summary>
-    /// The default AV1 decoder, libdav1d, has no hardware configuration (#417), so a D3D12 device
-    /// has nothing to bind: Auto decodes in software, Required fails and says which backend it
-    /// tried, and Disabled never uses the device.
+    /// The FFV1 decoder has no D3D12VA configuration, so a D3D12 device has nothing to bind: Auto
+    /// decodes in software, Required fails and says which backend it tried, and Disabled never uses
+    /// the device.
     /// </summary>
     [RequiresHardwareDecodeBackendFact(HardwareDecodeBackendKind.D3D12Va, H264)]
     public async Task ACodecWithNoConfigurationForTheDevice_FallsBackOrFailsAsItsModeSays()
     {
         using var device = HardwareDevice.Create(HardwareDecodeBackendKind.D3D12Va);
 
-        await using (var demux = await OpenAsync(Av1))
+        await using (var demux = await OpenAsync(Ffv1))
         await using (var auto = Open(demux, device, HardwareDecodeMode.Auto))
             Assert.Null(auto.HardwareBackend);
 
-        await using (var demux = await OpenAsync(Av1))
+        await using (var demux = await OpenAsync(Ffv1))
         await using (var disabled = Open(demux, device, HardwareDecodeMode.Disabled))
             Assert.Null(disabled.HardwareBackend);
 
-        await using (var demux = await OpenAsync(Av1))
+        await using (var demux = await OpenAsync(Ffv1))
         {
             var error = Assert.Throws<HardwareDecodeUnavailableException>(
                 () => Open(demux, device, HardwareDecodeMode.Required));
