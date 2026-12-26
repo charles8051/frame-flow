@@ -91,6 +91,15 @@ internal static partial class FFAvCodec
     internal static partial int avcodec_parameters_from_context(nint par, nint ctx);
 
     /// <summary>
+    /// Copies codec parameters (including extradata) from <paramref name="src"/> to
+    /// <paramref name="dst"/> for lossless stream-copy remuxing.
+    /// </summary>
+    /// <returns>0 on success or a negative AVERROR code.</returns>
+    [LibraryImport("avcodec")]
+    [UnmanagedCallConv(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvCdecl)])]
+    internal static partial int avcodec_parameters_copy(nint dst, nint src);
+
+    /// <summary>
     /// Allocates a fresh reference-counted payload buffer of
     /// <paramref name="size"/> bytes on the packet and resets its fields.
     /// Used by the muxer to build a writable <c>AVPacket</c> from an

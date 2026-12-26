@@ -1,6 +1,9 @@
 // Copyright 2026 Charles Lee
 // SPDX-License-Identifier: AGPL-3.0-only
 
+using FrameFlow.Decoding;
+using FrameFlow.Encoding.Core;
+using FrameFlow.Media;
 using FrameFlow.Native.Interop;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -29,7 +32,7 @@ namespace FrameFlow.Encoding.Internal;
 /// </para>
 /// <para>
 /// <b>Threading.</b> Not thread-safe; a single caller sequences
-/// <see cref="StartAsync"/> → <see cref="WriteAsync"/> → <see cref="CompleteAsync"/>.
+/// <see cref="StartAsync"/> → <see cref="WriteAsync(EncodedPacket, CancellationToken)"/> → <see cref="CompleteAsync"/>.
 /// </para>
 /// </remarks>
 internal sealed class Mp4Muxer : IMuxer
@@ -39,16 +42,22 @@ internal sealed class Mp4Muxer : IMuxer
 
     private OutputFormatContextHandle? _fmtCtx;
     private PacketHandle? _writePacket;
-    private nint _streamPtr;
-    private int _streamIndex = -1;
-    private int _codecTbNum;
-    private int _codecTbDen;
-    private int _streamTbNum;
-    private int _streamTbDen;
+    private readonly List<MuxStreamState> _streams = [];
 
     private bool _started;
     private bool _completed;
     private bool _disposed;
+
+    private sealed class MuxStreamState(nint streamPtr, int outputIndex, int srcTbNum, int srcTbDen)
+    {
+        public nint StreamPtr { get; } = streamPtr;
+        public int OutputIndex { get; } = outputIndex;
+        public int SrcTbNum { get; } = srcTbNum;
+        public int SrcTbDen { get; } = srcTbDen;
+        public int DstTbNum { get; set; }
+        public int DstTbDen { get; set; }
+        public RemuxStreamState RemuxState { get; set; }
+    }
 
     internal Mp4Muxer(string path, ILoggerFactory? loggerFactory = null)
     {
@@ -83,11 +92,11 @@ internal sealed class Mp4Muxer : IMuxer
             );
 
         nint ctxPtr = _fmtCtx!.DangerousGetHandle();
-        _streamPtr = FFAvFormat.avformat_new_stream(ctxPtr, nint.Zero);
-        if (_streamPtr == nint.Zero)
+        nint streamPtr = FFAvFormat.avformat_new_stream(ctxPtr, nint.Zero);
+        if (streamPtr == nint.Zero)
             throw new InvalidOperationException("avformat_new_stream failed.");
 
-        var stream = new AvStreamWriter(_streamPtr);
+        var stream = new AvStreamWriter(streamPtr);
         int rc = FFAvCodec.avcodec_parameters_from_context(
             stream.CodecPar,
             native.CodecContext.DangerousGetHandle()
@@ -97,14 +106,56 @@ internal sealed class Mp4Muxer : IMuxer
                 $"avcodec_parameters_from_context failed: AVERROR {rc}."
             );
 
-        _codecTbNum = native.TimeBaseNumerator;
-        _codecTbDen = native.TimeBaseDenominator;
         // Hint the stream time base to the encoder's; the muxer may override
         // it during avformat_write_header (we re-read it afterwards).
-        stream.SetTimeBase(_codecTbNum, _codecTbDen);
+        stream.SetTimeBase(native.TimeBaseNumerator, native.TimeBaseDenominator);
 
-        _streamIndex = stream.Index;
-        return _streamIndex;
+        _streams.Add(new MuxStreamState(streamPtr, stream.Index, native.TimeBaseNumerator, native.TimeBaseDenominator));
+        return stream.Index;
+    }
+
+    /// <inheritdoc/>
+    public int AddStreamCopy(IDemuxSession source, int sourceStreamIndex)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(source);
+        if (_started)
+            throw new InvalidOperationException("Cannot add a stream after the muxer has started.");
+        if (source is not DemuxSession concrete)
+        {
+            throw new NotSupportedException(
+                $"Stream copy requires a {nameof(DemuxSession)} exposing native codec parameters; got {source.GetType().Name}."
+            );
+        }
+
+        var srcFmt = new AvFormatContextAccessor(concrete.FormatContextPtr);
+        if ((uint)sourceStreamIndex >= srcFmt.NbStreams)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(sourceStreamIndex),
+                sourceStreamIndex,
+                $"Source stream index must be between 0 and {srcFmt.NbStreams - 1}."
+            );
+        }
+
+        var srcStream = new AvStreamAccessor(srcFmt.GetStream(sourceStreamIndex));
+        nint ctxPtr = _fmtCtx!.DangerousGetHandle();
+        nint dstStreamPtr = FFAvFormat.avformat_new_stream(ctxPtr, nint.Zero);
+        if (dstStreamPtr == nint.Zero)
+            throw new InvalidOperationException("avformat_new_stream failed.");
+
+        var dstStream = new AvStreamWriter(dstStreamPtr);
+        int rc = FFAvCodec.avcodec_parameters_copy(dstStream.CodecPar, srcStream.CodecPar);
+        if (rc < 0)
+            throw new InvalidOperationException(
+                $"avcodec_parameters_copy failed for stream {sourceStreamIndex}: AVERROR {rc}."
+            );
+
+        dstStream.ClearCodecTag();
+        dstStream.SetTimeBase(srcStream.TimeBaseNum, srcStream.TimeBaseDen);
+
+        _streams.Add(new MuxStreamState(dstStreamPtr, dstStream.Index, srcStream.TimeBaseNum, srcStream.TimeBaseDen));
+        return dstStream.Index;
     }
 
     /// <inheritdoc/>
@@ -113,7 +164,7 @@ internal sealed class Mp4Muxer : IMuxer
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_started)
             throw new InvalidOperationException("Muxer already started.");
-        if (_streamIndex < 0)
+        if (_streams.Count == 0)
             throw new InvalidOperationException("Add a stream before starting the muxer.");
         ct.ThrowIfCancellationRequested();
 
@@ -138,11 +189,14 @@ internal sealed class Mp4Muxer : IMuxer
                 $"avformat_write_header failed: AVERROR {headerRc}."
             );
 
-        // The muxer may have rewritten the stream time base; re-read it as the
+        // The muxer may have rewritten each stream time base; re-read them as the
         // authoritative target for packet rescaling.
-        var stream = new AvStreamWriter(_streamPtr);
-        _streamTbNum = stream.TimeBaseNum;
-        _streamTbDen = stream.TimeBaseDen;
+        foreach (var state in _streams)
+        {
+            var stream = new AvStreamWriter(state.StreamPtr);
+            state.DstTbNum = stream.TimeBaseNum;
+            state.DstTbDen = stream.TimeBaseDen;
+        }
 
         nint pktPtr = FFAvCodec.av_packet_alloc();
         if (pktPtr == nint.Zero)
@@ -150,7 +204,7 @@ internal sealed class Mp4Muxer : IMuxer
         _writePacket = new PacketHandle(pktPtr);
 
         _started = true;
-        LogStarted(_logger, _path, _streamTbNum, _streamTbDen);
+        LogStarted(_logger, _path, _streams[0].DstTbNum, _streams[0].DstTbDen);
         return ValueTask.CompletedTask;
     }
 
@@ -169,11 +223,88 @@ internal sealed class Mp4Muxer : IMuxer
         return ValueTask.CompletedTask;
     }
 
+    /// <inheritdoc/>
+    public ValueTask WriteAsync(
+        DemuxPacket packet,
+        int outputStreamIndex,
+        TimeSpan? timestampOffset = null,
+        CancellationToken ct = default
+    )
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(packet);
+        if (!_started)
+            throw new InvalidOperationException("Call StartAsync before writing packets.");
+        if (_completed)
+            throw new InvalidOperationException("Cannot write after CompleteAsync.");
+        if ((uint)outputStreamIndex >= (uint)_streams.Count)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(outputStreamIndex),
+                outputStreamIndex,
+                $"Output stream index must be between 0 and {_streams.Count - 1}."
+            );
+        }
+        ct.ThrowIfCancellationRequested();
+
+        var state = _streams[outputStreamIndex];
+        var (nextState, ts) = RemuxTimestampRebaser.RebasePacket(
+            state.RemuxState,
+            packet.Pts,
+            packet.HasPts,
+            packet.Dts,
+            packet.HasDts,
+            packet.Duration,
+            timestampOffset ?? TimeSpan.Zero,
+            state.DstTbNum,
+            state.DstTbDen,
+            FFAvUtil.AvNoPtsValue
+        );
+        state.RemuxState = nextState;
+
+        WriteRawPacket(
+            packet.Data,
+            state.OutputIndex,
+            ts.Pts,
+            ts.Dts,
+            ts.Duration,
+            packet.IsKeyFrame
+        );
+        return ValueTask.CompletedTask;
+    }
+
     private void WritePacketCore(EncodedPacket packet)
+    {
+        if ((uint)packet.StreamIndex >= (uint)_streams.Count)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(packet),
+                packet.StreamIndex,
+                $"Packet stream index must be between 0 and {_streams.Count - 1}."
+            );
+        }
+
+        var state = _streams[packet.StreamIndex];
+        long pts = RescaleTimestamp(packet.Pts, state.SrcTbNum, state.SrcTbDen, state.DstTbNum, state.DstTbDen);
+        long dts = RescaleTimestamp(packet.Dts, state.SrcTbNum, state.SrcTbDen, state.DstTbNum, state.DstTbDen);
+        long dur = packet.Duration > 0
+            ? RescaleTimestamp(packet.Duration, state.SrcTbNum, state.SrcTbDen, state.DstTbNum, state.DstTbDen)
+            : 0;
+
+        WriteRawPacket(packet.Data.Span, state.OutputIndex, pts, dts, dur, packet.IsKeyFrame);
+    }
+
+    private void WriteRawPacket(
+        ReadOnlySpan<byte> data,
+        int streamIndex,
+        long pts,
+        long dts,
+        long duration,
+        bool isKeyFrame
+    )
     {
         nint ctxPtr = _fmtCtx!.DangerousGetHandle();
         nint pktPtr = _writePacket!.DangerousGetHandle();
-        ReadOnlySpan<byte> data = packet.Data.Span;
 
         FFAvCodec.av_packet_unref(pktPtr);
         int allocRc = FFAvCodec.av_new_packet(pktPtr, data.Length);
@@ -182,11 +313,11 @@ internal sealed class Mp4Muxer : IMuxer
 
         var pkt = new AvEncodedPacketAccessor(pktPtr);
         pkt.WriteData(data);
-        pkt.StreamIndex = _streamIndex;
-        pkt.Pts = Rescale(packet.Pts);
-        pkt.Dts = Rescale(packet.Dts);
-        pkt.Duration = packet.Duration > 0 ? Rescale(packet.Duration) : 0;
-        if (packet.IsKeyFrame)
+        pkt.StreamIndex = streamIndex;
+        pkt.Pts = pts;
+        pkt.Dts = dts;
+        pkt.Duration = duration;
+        if (isKeyFrame)
             pkt.Flags |= FFmpegConstants.PktFlagKey;
 
         int writeRc = FFAvFormat.av_interleaved_write_frame(ctxPtr, pktPtr);
@@ -200,32 +331,11 @@ internal sealed class Mp4Muxer : IMuxer
     }
 
     /// <summary>
-    /// Rescales a timestamp from the encoder time base to the stream time base
-    /// using 128-bit integer arithmetic with symmetric round-half-away-from-zero:
-    /// <c>ts * codecTb / streamTb = ts * codecNum * streamDen / (codecDen * streamNum)</c>.
+    /// Rescales a timestamp from the source time base to the destination time base
+    /// using 128-bit integer arithmetic with symmetric round-half-away-from-zero.
     /// </summary>
-    /// <remarks>
-    /// Deliberately does <b>not</b> use <c>FFAvUtil.av_rescale_q</c>: that
-    /// binding flattens FFmpeg's two <c>AVRational</c> struct parameters into
-    /// four <c>int</c>s, which is ABI-incorrect on x64 (the struct args land in
-    /// the wrong registers, so the rescale reads a garbage denominator and
-    /// returns <c>AV_NOPTS_VALUE</c>).
-    /// </remarks>
-    private long Rescale(long ts) => RescaleTimestamp(ts, _codecTbNum, _codecTbDen, _streamTbNum, _streamTbDen);
-
-    internal static long RescaleTimestamp(long ts, int srcNum, int srcDen, int dstNum, int dstDen)
-    {
-        if (ts == FFAvUtil.AvNoPtsValue)
-            return ts;
-        if (srcNum <= 0 || srcDen <= 0 || dstNum <= 0 || dstDen <= 0)
-            return ts;
-
-        Int128 num = (Int128)ts * srcNum * dstDen;
-        Int128 den = (Int128)srcDen * dstNum;
-        Int128 half = den / 2;
-        Int128 rescaled = num >= 0 ? (num + half) / den : (num - half) / den;
-        return (long)Int128.Clamp(rescaled, long.MinValue, long.MaxValue);
-    }
+    internal static long RescaleTimestamp(long ts, int srcNum, int srcDen, int dstNum, int dstDen) =>
+        RemuxTimestampRebaser.RescaleTimestamp(ts, srcNum, srcDen, dstNum, dstDen, FFAvUtil.AvNoPtsValue);
 
     /// <inheritdoc/>
     public ValueTask CompleteAsync(CancellationToken ct = default)

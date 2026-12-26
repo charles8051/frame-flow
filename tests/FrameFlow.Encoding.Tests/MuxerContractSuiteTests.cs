@@ -1,6 +1,7 @@
 // Copyright 2026 Charles Lee
 // SPDX-License-Identifier: AGPL-3.0-only
 
+using FrameFlow.Decoding;
 using FrameFlow.Encoding.Internal;
 using FrameFlow.Media;
 using FrameFlow.Tests.Shared;
@@ -55,6 +56,16 @@ public sealed class InMemoryMuxerContractTests : MuxerContractTests
             return _streamCount++;
         }
 
+        public int AddStreamCopy(IDemuxSession source, int sourceStreamIndex)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            ArgumentNullException.ThrowIfNull(source);
+            if (_started)
+                throw new InvalidOperationException("Cannot add a stream after the muxer has started.");
+            ArgumentOutOfRangeException.ThrowIfNegative(sourceStreamIndex);
+            return _streamCount++;
+        }
+
         public ValueTask StartAsync(CancellationToken ct = default)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -75,6 +86,25 @@ public sealed class InMemoryMuxerContractTests : MuxerContractTests
                 throw new InvalidOperationException("Call StartAsync before writing packets.");
             if (_completed)
                 throw new InvalidOperationException("Cannot write after CompleteAsync.");
+            ct.ThrowIfCancellationRequested();
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask WriteAsync(
+            DemuxPacket packet,
+            int outputStreamIndex,
+            TimeSpan? timestampOffset = null,
+            CancellationToken ct = default
+        )
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            ArgumentNullException.ThrowIfNull(packet);
+            if (!_started)
+                throw new InvalidOperationException("Call StartAsync before writing packets.");
+            if (_completed)
+                throw new InvalidOperationException("Cannot write after CompleteAsync.");
+            if ((uint)outputStreamIndex >= (uint)_streamCount)
+                throw new ArgumentOutOfRangeException(nameof(outputStreamIndex));
             ct.ThrowIfCancellationRequested();
             return ValueTask.CompletedTask;
         }

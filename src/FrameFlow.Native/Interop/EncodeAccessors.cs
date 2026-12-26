@@ -185,6 +185,17 @@ internal readonly unsafe ref struct AvStreamWriter
     /// <summary>The stream's <c>AVCodecParameters*</c>.</summary>
     internal nint CodecPar => (nint)Stream.codecpar;
 
+    /// <summary>
+    /// Clears <c>codecpar->codec_tag</c> so the output muxer selects a container-compatible tag
+    /// when remuxing from another container format (e.g. MKV/MPEG-TS to MP4).
+    /// </summary>
+    internal void ClearCodecTag()
+    {
+        ref AVStream s = ref Stream;
+        if (s.codecpar is not null)
+            s.codecpar->codec_tag = 0;
+    }
+
     /// <summary>Sets the stream time base (the unit muxed packet timestamps use).</summary>
     internal void SetTimeBase(int num, int den)
     {
