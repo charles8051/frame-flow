@@ -13,6 +13,8 @@ using StepFunction = System.Func<
     )
 >;
 
+using FrameFlow.Playback.Core;
+
 namespace FrameFlow.Playback.Tests;
 
 /// <summary>A controller call in an explorer scenario. The controller makes them in order.</summary>

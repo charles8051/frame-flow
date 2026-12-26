@@ -1,4 +1,5 @@
 using FrameFlow.Decoding;
+using FrameFlow.Decoding.Core;
 using FrameFlow.Decoding.Internal;
 using FrameFlow.Media;
 using FrameFlow.Native;

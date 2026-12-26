@@ -12,6 +12,8 @@ using StepFunction = System.Func<
     )
 >;
 
+using FrameFlow.Playback.Core;
+
 namespace FrameFlow.Playback.Tests;
 
 /// <summary>

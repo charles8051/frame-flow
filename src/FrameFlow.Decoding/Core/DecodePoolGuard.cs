@@ -1,9 +1,10 @@
 // Copyright 2026 Charles Lee
 // SPDX-License-Identifier: AGPL-3.0-only
 
+using FrameFlow.Decoding.Internal;
 using FrameFlow.Media;
 
-namespace FrameFlow.Decoding.Internal;
+namespace FrameFlow.Decoding.Core;
 
 /// <summary>
 /// One pool's guard: how many frames it has handed downstream that are still live, the most it

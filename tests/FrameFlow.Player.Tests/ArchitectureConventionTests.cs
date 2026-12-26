@@ -66,6 +66,10 @@ public sealed class ArchitectureConventionTests
         Assert.Contains(coreTypes, t => t.FullName == "FrameFlow.Decoding.Core.DecodeProtocol");
         Assert.Contains(typeof(ClockSelectProtocol), coreTypes);
         Assert.Contains(typeof(PlaybackCoordinationProtocol), coreTypes);
+        Assert.Contains(typeof(PlaylistSessionProtocol), coreTypes);
+        Assert.Contains(typeof(PlaybackProtocol), coreTypes);
+        Assert.Contains(typeof(PlaylistFailureGuard), coreTypes);
+        Assert.Contains(coreTypes, t => t.FullName == "FrameFlow.Decoding.Core.PoolGuardState");
 
         var violations = coreTypes.SelectMany(FindCoreViolations).ToArray();
         Assert.Empty(violations);
@@ -114,6 +118,130 @@ public sealed class ArchitectureConventionTests
             staleCovered.Length == 0,
             $"Stale RefCountConformance entries: {string.Join(", ", staleCovered)}"
         );
+    }
+
+    private const int NonCoreFileLineBudget = 800;
+
+    // Ratcheted ceilings for pre-existing non-Core shells above NonCoreFileLineBudget (#922).
+    // Entries may shrink or be removed as logic moves into Core/, never raised without review.
+    private static readonly Dictionary<string, int> NonCoreLineCeilings = new(StringComparer.Ordinal)
+    {
+        ["src/FrameFlow.Audio.OpenAL/OpenAlAudioSink.cs"] = 1815,
+        ["src/FrameFlow.Avalonia.Windows/CompositionInteropVideoView.cs"] = 2574,
+        ["src/FrameFlow.Avalonia.Windows/D3D11Nv12SharedConverter.cs"] = 1550,
+        ["src/FrameFlow.Avalonia.Windows/D3D12YuvSharedConverter.cs"] = 1108,
+        ["src/FrameFlow.Avalonia/FrameFlowVideoView.cs"] = 1165,
+        ["src/FrameFlow.Decoding/AudioDecoder.cs"] = 1032,
+        ["src/FrameFlow.Decoding/DemuxSession.cs"] = 1032,
+        ["src/FrameFlow.Decoding/VideoDecoder.cs"] = 1783,
+        ["src/FrameFlow.Decoding/VideoDecoder.HwAccel.cs"] = 1092,
+        ["src/FrameFlow.Graph/NodePumps.cs"] = 887,
+        ["src/FrameFlow.Graph/SyncJoin.cs"] = 899,
+        ["src/FrameFlow.Inference.Ort/OrtInferenceSessionBase.cs"] = 922,
+        ["src/FrameFlow.Playback/ClockSelectVideoSink.cs"] = 1959,
+        ["src/FrameFlow.Playback/PlaybackControllerCore.cs"] = 2346,
+        ["src/FrameFlow.Playback/PlaylistSession.cs"] = 1527,
+        ["src/FrameFlow.Playback/SubstrateMedia.cs"] = 1377,
+        ["src/FrameFlow.Playback/SubstrateSession.cs"] = 1781,
+    };
+
+    [Fact]
+    public void NonCoreSourceFiles_RespectLineCountBudget()
+    {
+        var repoRoot = FindRepoRoot();
+        var srcDir = Path.Combine(repoRoot, "src");
+        var actualLines = new Dictionary<string, int>(StringComparer.Ordinal);
+
+        foreach (var file in Directory.EnumerateFiles(srcDir, "*.cs", SearchOption.AllDirectories))
+        {
+            var rel = Path.GetRelativePath(repoRoot, file).Replace('\\', '/');
+            var parts = rel.Split('/');
+            if (parts.Any(p =>
+                    string.Equals(p, "obj", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(p, "bin", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(p, "Core", StringComparison.OrdinalIgnoreCase)))
+                continue;
+            if (rel.EndsWith(".g.cs", StringComparison.OrdinalIgnoreCase)
+                || rel.EndsWith(".Designer.cs", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            actualLines[rel] = File.ReadLines(file).Count();
+        }
+
+        Assert.True(actualLines.Count > 50, $"Expected > 50 non-Core source files, found {actualLines.Count}.");
+
+        var violations = FindNonCoreLineBudgetViolations(actualLines, NonCoreFileLineBudget, NonCoreLineCeilings);
+        Assert.True(violations.Length == 0, string.Join(Environment.NewLine, violations));
+    }
+
+    [Fact]
+    public void NonCoreLineBudgetChecker_DetectsGrowthNewOverflowAndStaleEntries()
+    {
+        var ceilings = new Dictionary<string, int>(StringComparer.Ordinal)
+        {
+            ["src/A/ExistingOk.cs"] = 1000,
+            ["src/A/ExistingGrew.cs"] = 900,
+            ["src/A/ShrunkBelowBudget.cs"] = 850,
+            ["src/A/MissingFile.cs"] = 950,
+        };
+        var actual = new Dictionary<string, int>(StringComparer.Ordinal)
+        {
+            ["src/A/ExistingOk.cs"] = 980,
+            ["src/A/ExistingGrew.cs"] = 901,
+            ["src/A/ShrunkBelowBudget.cs"] = 800,
+            ["src/A/NewTooBig.cs"] = 801,
+            ["src/A/Small.cs"] = 120,
+        };
+
+        var violations = FindNonCoreLineBudgetViolations(actual, 800, ceilings);
+        Assert.Equal(4, violations.Length);
+        Assert.Contains(violations, v => v.Contains("src/A/NewTooBig.cs", StringComparison.Ordinal) && v.Contains("exceeds 800-line", StringComparison.Ordinal));
+        Assert.Contains(violations, v => v.Contains("src/A/ExistingGrew.cs", StringComparison.Ordinal) && v.Contains("ceiling of 900", StringComparison.Ordinal));
+        Assert.Contains(violations, v => v.Contains("src/A/ShrunkBelowBudget.cs", StringComparison.Ordinal) && v.Contains("stale allowlist entry", StringComparison.Ordinal));
+        Assert.Contains(violations, v => v.Contains("src/A/MissingFile.cs", StringComparison.Ordinal) && v.Contains("stale allowlist entry", StringComparison.Ordinal));
+    }
+
+    private static string[] FindNonCoreLineBudgetViolations(
+        IReadOnlyDictionary<string, int> actualLines,
+        int budget,
+        IReadOnlyDictionary<string, int> ceilings
+    )
+    {
+        var violations = new List<string>();
+
+        foreach (var (path, lines) in actualLines.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
+        {
+            if (ceilings.TryGetValue(path, out var ceiling))
+            {
+                if (lines > ceiling)
+                    violations.Add($"{path}: {lines} lines grew past its ratcheted ceiling of {ceiling} lines");
+            }
+            else if (lines > budget)
+            {
+                violations.Add($"{path}: {lines} lines exceeds {budget}-line non-Core shell budget — extract pure logic to Core/");
+            }
+        }
+
+        foreach (var path in ceilings.Keys.OrderBy(static k => k, StringComparer.Ordinal))
+        {
+            if (!actualLines.TryGetValue(path, out var lines) || lines <= budget)
+                violations.Add($"{path}: stale allowlist entry — remove it from NonCoreLineCeilings");
+        }
+
+        return [.. violations];
+    }
+
+    private static string FindRepoRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "FrameFlow.slnx"))
+                && Directory.Exists(Path.Combine(dir.FullName, "src")))
+                return dir.FullName;
+            dir = dir.Parent;
+        }
+        throw new DirectoryNotFoundException($"Could not locate FrameFlow repo root above '{AppContext.BaseDirectory}'.");
     }
 
     private static bool IsCoreType(Type t) =>

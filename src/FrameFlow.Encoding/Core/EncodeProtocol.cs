@@ -1,7 +1,9 @@
 // Copyright 2026 Charles Lee
 // SPDX-License-Identifier: AGPL-3.0-only
 
-namespace FrameFlow.Encoding.Internal;
+using FrameFlow.Encoding.Internal;
+
+namespace FrameFlow.Encoding.Core;
 
 /// <summary>
 /// The classified outcome of a single <c>avcodec_send_frame</c> /
