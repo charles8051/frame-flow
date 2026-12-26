@@ -1,7 +1,7 @@
 // Copyright 2026 Charles Lee
 // SPDX-License-Identifier: AGPL-3.0-only
 
-namespace FrameFlow.Decoding.Internal;
+namespace FrameFlow.Decoding.Core;
 
 /// <summary>
 /// The classified outcome of a single <c>avcodec_send_packet</c> /
@@ -11,7 +11,7 @@ namespace FrameFlow.Decoding.Internal;
 /// </summary>
 /// <remarks>
 /// The raw <c>int</c> → <see cref="CodecReturn"/> mapping is the one FFmpeg-aware
-/// seam and lives in <see cref="DecodeDriver.Classify"/> — never in this file.
+/// seam and lives in <c>DecodeDriver.Classify</c> — never in this file.
 /// Keeping the codec ABI out of the core is what lets the whole protocol be
 /// exercised, and the transition table asserted, with nothing plugged in
 /// (ADR-0055). It mirrors the demux-read half, which already classifies into
@@ -120,7 +120,7 @@ internal readonly record struct DecodeTransition(DecodeState State, DecodeAction
 /// <para>
 /// This core deliberately does <b>not</b> own the codec's buffers (those stay inside
 /// the native <c>AVCodecContext</c>), nor any IO, clock, cancellation, or threading —
-/// all of that is the shell's job (<see cref="DecodeDriver"/>). It is a total function
+/// all of that is the shell's job (<c>DecodeDriver</c>). It is a total function
 /// of <c>(DecodePhase, CodecReturn)</c>.
 /// </para>
 /// </remarks>
