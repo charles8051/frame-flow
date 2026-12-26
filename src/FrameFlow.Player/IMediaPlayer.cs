@@ -294,6 +294,11 @@ public interface IMediaPlayer : IMediaTransport
     /// Enables or disables shuffle mode. When <paramref name="seed"/> is supplied, the shuffle
     /// permutation is deterministic for that seed.
     /// </summary>
+    /// <remarks>
+    /// Disabling shuffle resumes sequential playlist order immediately after the current playlist
+    /// item (or at the next shuffled item's playlist index when the current item is not in the
+    /// playlist, such as a one-shot item).
+    /// </remarks>
     /// <returns>
     /// A failed <see cref="Result"/> with <see cref="ErrorCategory.InvalidOperation"/> when the
     /// player is in <see cref="PlaybackState.Error"/> or disposed.

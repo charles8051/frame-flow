@@ -118,16 +118,30 @@ public sealed class PlaylistNavigationAndShuffleTests
         );
         var item = errored.GetPlaylist().Playlist[0];
 
-        Assert.Equal(ErrorCategory.InvalidOperation, (await errored.SkipToPreviousAsync()).Error.Category);
-        Assert.Equal(ErrorCategory.InvalidOperation, (await errored.MoveAsync(item, 1)).Error.Category);
-        Assert.Equal(ErrorCategory.InvalidOperation, (await errored.SetShuffleAsync(true, seed: 1)).Error.Category);
+        var erroredPrev = await errored.SkipToPreviousAsync();
+        var erroredMove = await errored.MoveAsync(item, 1);
+        var erroredShuffle = await errored.SetShuffleAsync(true, seed: 1);
+
+        Assert.False(erroredPrev.IsSuccess);
+        Assert.Equal(ErrorCategory.InvalidOperation, erroredPrev.Error!.Category);
+        Assert.False(erroredMove.IsSuccess);
+        Assert.Equal(ErrorCategory.InvalidOperation, erroredMove.Error!.Category);
+        Assert.False(erroredShuffle.IsSuccess);
+        Assert.Equal(ErrorCategory.InvalidOperation, erroredShuffle.Error!.Category);
 
         var disposed = NewPlayer(PlaybackState.Paused, RepeatMode.All, out _, Source("a"), Source("b"));
         var dItem = disposed.GetPlaylist().Playlist[0];
         await disposed.DisposeAsync();
 
-        Assert.Equal(ErrorCategory.InvalidOperation, (await disposed.SkipToPreviousAsync()).Error.Category);
-        Assert.Equal(ErrorCategory.InvalidOperation, (await disposed.MoveAsync(dItem, 1)).Error.Category);
-        Assert.Equal(ErrorCategory.InvalidOperation, (await disposed.SetShuffleAsync(true, seed: 1)).Error.Category);
+        var disposedPrev = await disposed.SkipToPreviousAsync();
+        var disposedMove = await disposed.MoveAsync(dItem, 1);
+        var disposedShuffle = await disposed.SetShuffleAsync(true, seed: 1);
+
+        Assert.False(disposedPrev.IsSuccess);
+        Assert.Equal(ErrorCategory.InvalidOperation, disposedPrev.Error!.Category);
+        Assert.False(disposedMove.IsSuccess);
+        Assert.Equal(ErrorCategory.InvalidOperation, disposedMove.Error!.Category);
+        Assert.False(disposedShuffle.IsSuccess);
+        Assert.Equal(ErrorCategory.InvalidOperation, disposedShuffle.Error!.Category);
     }
 }
