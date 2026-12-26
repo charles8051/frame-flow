@@ -1421,6 +1421,18 @@ public sealed partial class VideoDecoder : IVideoDecoder, IDecodeCodec<IVideoFra
                 DecodeStageMetrics.RecordHardwareTransfer(Stopwatch.GetTimestamp() - startedAt);
             if (rc < 0)
             {
+                if (BoundBackend is { } backend)
+                {
+                    int reason = DeviceRemovedReason.ProbeAndReport(_hwDeviceCtxRef, backend, _hwDeviceOwner);
+                    if (DeviceLostException.IsDeviceLostCode(reason))
+                    {
+                        throw new DeviceLostException(
+                            $"Hardware device ({backend}) was lost during frame transfer (0x{reason:X8}).",
+                            reason
+                        );
+                    }
+                }
+
                 Interlocked.Increment(ref _decodeErrors);
                 LogHwTransferFailed(_logger, rc);
                 return null;
@@ -1428,22 +1440,7 @@ public sealed partial class VideoDecoder : IVideoDecoder, IDecodeCodec<IVideoFra
 
             FrameCopyMetrics.Record(FrameCopySite.DecoderDownload);
 
-            // Copy the timing fields from the GPU frame so the CPU copy carries the
-            // same timestamp and display interval — av_hwframe_transfer_data
-            // propagates neither.
-            unsafe
-            {
-                ref AVFrame src = ref Unsafe.AsRef<AVFrame>((void*)framePtr);
-                ref AVFrame dst = ref Unsafe.AsRef<AVFrame>((void*)swPtr);
-                dst.pts = src.pts;
-                dst.best_effort_timestamp = src.best_effort_timestamp;
-                dst.time_base = src.time_base;
-                dst.duration = src.duration;
-                dst.sample_aspect_ratio = src.sample_aspect_ratio;
-                // Nor the range and the matrix, which the conversion reads (#792, #796).
-                dst.color_range = src.color_range;
-                dst.colorspace = src.colorspace;
-            }
+            GpuFrameReadback.CopyTransferMetadata(framePtr, swPtr);
 
             try
             {

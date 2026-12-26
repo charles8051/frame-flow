@@ -222,7 +222,9 @@ public sealed class PcmAudioBuffer : IAudioBuffer
     /// when the pool's <c>Return</c> throws too. No buffer is created.
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="fill"/> is null.</exception>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="capacity"/> is negative.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="capacity"/>, <paramref name="sampleRate"/>, or <paramref name="channels"/> is negative.
+    /// </exception>
     /// <exception cref="InvalidOperationException">
     /// <paramref name="fill"/> reported a count below 0 or above <paramref name="capacity"/>.
     /// </exception>
@@ -238,9 +240,11 @@ public sealed class PcmAudioBuffer : IAudioBuffer
     )
     {
         ArgumentOutOfRangeException.ThrowIfNegative(capacity);
+        ArgumentOutOfRangeException.ThrowIfNegative(sampleRate);
+        ArgumentOutOfRangeException.ThrowIfNegative(channels);
         ArgumentNullException.ThrowIfNull(fill);
 
-        pool ??= ArrayPool<short>.Shared;
+        pool ??= ExactBucketArrayPool<short>.SharedMedia;
         short[] storage = pool.Rent(capacity);
 
         int written;
@@ -250,13 +254,13 @@ public sealed class PcmAudioBuffer : IAudioBuffer
         }
         catch
         {
-            ReturnStorageAfterFailure(pool, storage);
+            ReturnStorageAfterFailure(pool, storage, capacity);
             throw;
         }
 
         if ((uint)written > (uint)capacity)
         {
-            ReturnStorageAfterFailure(pool, storage);
+            ReturnStorageAfterFailure(pool, storage, capacity);
             throw new InvalidOperationException(
                 $"The fill callback reported {written} samples for a capacity of {capacity}."
             );
@@ -269,7 +273,16 @@ public sealed class PcmAudioBuffer : IAudioBuffer
     /// Gets a read-only view of the <see cref="SampleCount"/> valid
     /// samples. The view is valid until the buffer's refcount reaches zero.
     /// </summary>
-    public ReadOnlyMemory<short> Samples => _storage.AsMemory(0, SampleCount);
+    /// <exception cref="ObjectDisposedException">The buffer has already been fully released.</exception>
+    public ReadOnlyMemory<short> Samples
+    {
+        get
+        {
+            if (Volatile.Read(ref _refCount) <= 0)
+                throw new ObjectDisposedException(nameof(PcmAudioBuffer));
+            return _storage.AsMemory(0, SampleCount);
+        }
+    }
 
     // ── Refcount surface ──────────────────────────────────────────
 
@@ -291,13 +304,13 @@ public sealed class PcmAudioBuffer : IAudioBuffer
     public void Dispose()
     {
         if (RefCounting.Release(ref _refCount, this))
-            ReturnStorage(_pool, _storage);
+            ReturnStorage(_pool, _storage, SampleCount);
     }
 
-    private static void ReturnStorage(ArrayPool<short> pool, short[] storage)
+    private static void ReturnStorage(ArrayPool<short> pool, short[] storage, int usedSamples)
     {
 #if DEBUG
-        storage.AsSpan().Fill(ReleasedFill);
+        storage.AsSpan(0, Math.Min(usedSamples, storage.Length)).Fill(ReleasedFill);
 #endif
         pool.Return(storage);
     }
@@ -306,11 +319,11 @@ public sealed class PcmAudioBuffer : IAudioBuffer
     /// Returns the storage on a failure path. The failure's own exception is the one the caller
     /// sees; a pool that also throws from <c>Return</c> leaves the array to the garbage collector.
     /// </summary>
-    private static void ReturnStorageAfterFailure(ArrayPool<short> pool, short[] storage)
+    private static void ReturnStorageAfterFailure(ArrayPool<short> pool, short[] storage, int usedSamples)
     {
         try
         {
-            ReturnStorage(pool, storage);
+            ReturnStorage(pool, storage, usedSamples);
         }
         catch (Exception)
         {

@@ -201,27 +201,30 @@ internal sealed class Mp4Muxer : IMuxer
 
     /// <summary>
     /// Rescales a timestamp from the encoder time base to the stream time base
-    /// using managed integer arithmetic with round-to-nearest:
-    /// <c>ts · codecTb / streamTb = ts · codecNum · streamDen / (codecDen · streamNum)</c>.
+    /// using 128-bit integer arithmetic with symmetric round-half-away-from-zero:
+    /// <c>ts * codecTb / streamTb = ts * codecNum * streamDen / (codecDen * streamNum)</c>.
     /// </summary>
     /// <remarks>
     /// Deliberately does <b>not</b> use <c>FFAvUtil.av_rescale_q</c>: that
     /// binding flattens FFmpeg's two <c>AVRational</c> struct parameters into
     /// four <c>int</c>s, which is ABI-incorrect on x64 (the struct args land in
     /// the wrong registers, so the rescale reads a garbage denominator and
-    /// returns <c>AV_NOPTS_VALUE</c>). Timestamp magnitudes here are small, so
-    /// 64-bit arithmetic does not overflow.
+    /// returns <c>AV_NOPTS_VALUE</c>).
     /// </remarks>
-    private long Rescale(long ts)
+    private long Rescale(long ts) => RescaleTimestamp(ts, _codecTbNum, _codecTbDen, _streamTbNum, _streamTbDen);
+
+    internal static long RescaleTimestamp(long ts, int srcNum, int srcDen, int dstNum, int dstDen)
     {
         if (ts == FFAvUtil.AvNoPtsValue)
             return ts;
-        if (_codecTbDen <= 0 || _streamTbNum <= 0 || _streamTbDen <= 0)
+        if (srcNum <= 0 || srcDen <= 0 || dstNum <= 0 || dstDen <= 0)
             return ts;
 
-        long num = ts * _codecTbNum * _streamTbDen;
-        long den = (long)_codecTbDen * _streamTbNum;
-        return den == 0 ? ts : (num + (den / 2)) / den;
+        Int128 num = (Int128)ts * srcNum * dstDen;
+        Int128 den = (Int128)srcDen * dstNum;
+        Int128 half = den / 2;
+        Int128 rescaled = num >= 0 ? (num + half) / den : (num - half) / den;
+        return (long)Int128.Clamp(rescaled, long.MinValue, long.MaxValue);
     }
 
     /// <inheritdoc/>

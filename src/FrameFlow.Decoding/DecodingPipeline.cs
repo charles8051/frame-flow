@@ -86,7 +86,7 @@ public sealed partial class DecodingPipeline : IAsyncDisposable, ISeekResettable
         _audioDecoder = audioDecoder;
         _logger = logger ?? NullLogger.Instance;
 
-        _videoStreamIndex = demuxSession.MediaInfo.VideoStreams.FirstOrDefault()?.StreamIndex ?? -1;
+        _videoStreamIndex = DecoderFactories.SelectPrimaryVideoStream(demuxSession.MediaInfo.VideoStreams)?.StreamIndex ?? -1;
         _audioStreamIndex = demuxSession.MediaInfo.AudioStreams.FirstOrDefault()?.StreamIndex ?? -1;
 
         // Each stream's share of the container's start offset, in that stream's own time
@@ -201,6 +201,7 @@ public sealed partial class DecodingPipeline : IAsyncDisposable, ISeekResettable
         _uses.Enter();
         try
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             using var demuxUse = _demuxSession.BeginRead(cancellationToken);
             await PumpAsync(cancellationToken).ConfigureAwait(false);
         }
@@ -253,15 +254,12 @@ public sealed partial class DecodingPipeline : IAsyncDisposable, ISeekResettable
                 }
 
                 // step.Action == DemuxPumpAction.ReadNext
-                int readRet = FFAvFormat.av_read_frame(fmtCtx, packetPtr);
-
-                // A read the interrupt cut short, or that returned once the run was cancelled, is
-                // given up before anything is routed: the part of a packet it brought back is
-                // dropped, and it ends the run as a cancellation, or as a fault naming the
-                // interrupt if nothing cancelled the run (#709).
-                _demuxSession.ThrowIfReadGivenUp(readRet, packetPtr, cancellationToken, "reading a packet");
-
-                var readKind = ClassifyDemuxReadResult(readRet);
+                var readKind = _demuxSession.ReadNextNativePacket(
+                    packetPtr,
+                    cancellationToken,
+                    "reading a packet",
+                    out int readRet
+                );
 
                 int streamIndex = -1;
                 long? decodeTimestamp = null;
@@ -309,10 +307,24 @@ public sealed partial class DecodingPipeline : IAsyncDisposable, ISeekResettable
                 {
                     case DemuxPumpAction.RouteToVideo:
                     case DemuxPumpAction.RouteToAudio:
-                        // Clone the packet — the decoder queue is async, so the decoder
-                        // will read it later. The pump reuses packetPtr for the next read.
+                        // Clone the packet for the async decoder queue; validate alloc and ref.
                         nint clone = FFAvCodec.av_packet_alloc();
-                        FFAvCodec.av_packet_ref(clone, packetPtr);
+                        if (clone == nint.Zero)
+                        {
+                            FFAvCodec.av_packet_unref(packetPtr);
+                            throw new OutOfMemoryException("Failed to allocate AVPacket for decoder queue.");
+                        }
+                        int refRc = FFAvCodec.av_packet_ref(clone, packetPtr);
+                        if (refRc < 0)
+                        {
+                            FFAvCodec.av_packet_free(ref clone);
+                            FFAvCodec.av_packet_unref(packetPtr);
+                            throw new MediaException(
+                                $"av_packet_ref failed with code {refRc}.",
+                                refRc,
+                                MediaFailureStage.DemuxRead
+                            );
+                        }
                         await QueueClonedPacketAsync(clone, streamIndex, cancellationToken)
                             .ConfigureAwait(false);
                         FFAvCodec.av_packet_unref(packetPtr);
@@ -374,20 +386,11 @@ public sealed partial class DecodingPipeline : IAsyncDisposable, ISeekResettable
     internal static DemuxReadResultKind ClassifyDemuxReadResult(int readResult)
     {
         if (readResult == 0)
-        {
             return DemuxReadResultKind.PacketAvailable;
-        }
-
         if (readResult == FFAvUtil.AvErrorEof)
-        {
             return DemuxReadResultKind.EndOfStream;
-        }
-
         if (readResult < 0)
-        {
             return DemuxReadResultKind.Fault;
-        }
-
         return DemuxReadResultKind.Malformed;
     }
 
@@ -424,6 +427,7 @@ public sealed partial class DecodingPipeline : IAsyncDisposable, ISeekResettable
         _uses.Enter();
         try
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             if (_videoDecoder is not null)
             {
                 try
@@ -472,6 +476,7 @@ public sealed partial class DecodingPipeline : IAsyncDisposable, ISeekResettable
         _uses.Enter();
         try
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             // Drive the drop/no-op decision through the pure core's Seek transition: the phase is
             // re-derived from whether the native clone field is set (the pointer lives only in the
             // shell, ADR-0005). DropPending => free the retained clone; None => nothing was held.

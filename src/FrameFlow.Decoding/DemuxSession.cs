@@ -441,11 +441,31 @@ public sealed class DemuxSession : IDemuxSession
     /// throws <see cref="OperationCanceledException"/>, and leaves the position as it was.
     /// </para>
     /// </remarks>
-    /// <param name="result">What <c>av_read_frame</c> returned.</param>
-    /// <param name="packet">The <c>AVPacket*</c> it read into.</param>
+    /// <summary>
+    /// Reads the next native packet, enforces the interrupt/cancellation protocol (#709), and
+    /// classifies the raw <c>av_read_frame</c> return code across every read path (#835).
+    /// </summary>
+    /// <param name="packetPtr">The <c>AVPacket*</c> to read into.</param>
     /// <param name="cancellationToken">The read's token.</param>
     /// <param name="doing">What the read was for, for the message.</param>
-    internal unsafe void ThrowIfReadGivenUp(
+    /// <param name="rawResult">The raw return code from <c>av_read_frame</c>.</param>
+    internal DecodingPipeline.DemuxReadResultKind ReadNextNativePacket(
+        nint packetPtr,
+        CancellationToken cancellationToken,
+        string doing,
+        out int rawResult
+    )
+    {
+        rawResult = FFAvFormat.av_read_frame(_formatCtx.DangerousGetHandle(), packetPtr);
+        ThrowIfReadGivenUp(rawResult, packetPtr, cancellationToken, doing);
+        return DecodingPipeline.ClassifyDemuxReadResult(rawResult);
+    }
+
+    /// <summary>
+    /// Throws if a read was interrupted or cancelled, unreferencing any partial packet and
+    /// marking the demuxer position as lost when needed.
+    /// </summary>
+    private unsafe void ThrowIfReadGivenUp(
         int result,
         nint packet,
         CancellationToken cancellationToken,
@@ -589,8 +609,13 @@ public sealed class DemuxSession : IDemuxSession
     /// <exception cref="ObjectDisposedException">The session has been disposed.</exception>
     internal Use BeginUse(CancellationToken cancellationToken)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
         _uses.Enter();
+        if (_disposed)
+        {
+            _uses.Exit();
+            throw new ObjectDisposedException(nameof(DemuxSession));
+        }
+
         ForgetInterruptedRead();
         var replaced = _interrupt?.Enter(cancellationToken) ?? default;
         return new Use(this, replaced);
@@ -604,16 +629,17 @@ public sealed class DemuxSession : IDemuxSession
     /// <exception cref="InvalidOperationException">The demuxer's position is not reliable.</exception>
     internal Use BeginRead(CancellationToken cancellationToken)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        var use = BeginUse(cancellationToken);
         if (_positionLost)
         {
+            use.Dispose();
             throw new InvalidOperationException(
                 "A read or a seek of this demux session was given up partway (#709), so the "
                     + "demuxer's position is not reliable. Seek before reading on."
             );
         }
 
-        return BeginUse(cancellationToken);
+        return use;
     }
 
     /// <summary>One operation's use of the format context, ended by <see cref="Dispose"/>.</summary>
@@ -650,10 +676,9 @@ public sealed class DemuxSession : IDemuxSession
     {
         nint ctx = _formatCtx.DangerousGetHandle();
 
-        int result = FFAvFormat.av_read_frame(ctx, _packet);
-        ThrowIfReadGivenUp(result, _packet, cancellationToken, "reading a packet");
+        var kind = ReadNextNativePacket(_packet, cancellationToken, "reading a packet", out int result);
 
-        if (result == FFAvUtil.AvErrorEof)
+        if (kind == DecodingPipeline.DemuxReadResultKind.EndOfStream)
         {
             // ADR-0034: latch EOF for diagnostics. We use Exchange rather than
             // a plain write so future readers can tell whether EOF was a
@@ -663,7 +688,17 @@ public sealed class DemuxSession : IDemuxSession
             return null;
         }
 
-        if (result < 0)
+        if (kind == DecodingPipeline.DemuxReadResultKind.Malformed)
+        {
+            FFAvCodec.av_packet_unref(_packet);
+            throw new MediaException(
+                $"FFmpeg av_read_frame returned unexpected positive code {result}.",
+                result,
+                MediaFailureStage.DemuxRead
+            );
+        }
+
+        if (kind == DecodingPipeline.DemuxReadResultKind.Fault)
             throw new MediaException(
                 $"FFmpeg av_read_frame failed with error code {result}.",
                 result,
@@ -823,9 +858,17 @@ public sealed class DemuxSession : IDemuxSession
         packet = default;
         nint ctx = _formatCtx.DangerousGetHandle();
 
-        int result = FFAvFormat.av_read_frame(ctx, _packet);
-        ThrowIfReadGivenUp(result, _packet, cancellationToken, "reading a packet while seeking");
-        if (result < 0)
+        var kind = ReadNextNativePacket(_packet, cancellationToken, "reading a packet while seeking", out int result);
+        if (kind == DecodingPipeline.DemuxReadResultKind.Malformed)
+        {
+            FFAvCodec.av_packet_unref(_packet);
+            throw new MediaException(
+                $"FFmpeg av_read_frame returned unexpected positive code {result} while seeking.",
+                result,
+                MediaFailureStage.DemuxRead
+            );
+        }
+        if (kind != DecodingPipeline.DemuxReadResultKind.PacketAvailable)
             return result;
 
         try
@@ -898,11 +941,11 @@ public sealed class DemuxSession : IDemuxSession
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static TimeSpan RescaleToTimeSpan(long timestamp, int timeBaseNum, int timeBaseDen)
     {
-        // ticks = timestamp * (timeBaseNum / timeBaseDen) * TicksPerSecond
-        //       = timestamp * timeBaseNum * TicksPerSecond / timeBaseDen
-        // Use checked arithmetic to surface overflows during development.
-        long ticks = timestamp * (long)timeBaseNum * TimeSpan.TicksPerSecond / timeBaseDen;
-        return TimeSpan.FromTicks(ticks);
+        if (timeBaseDen <= 0)
+            return TimeSpan.Zero;
+
+        Int128 ticks = (Int128)timestamp * timeBaseNum * TimeSpan.TicksPerSecond / timeBaseDen;
+        return TimeSpan.FromTicks((long)Int128.Clamp(ticks, long.MinValue, long.MaxValue));
     }
 
     /// <summary>

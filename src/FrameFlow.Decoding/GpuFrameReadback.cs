@@ -8,6 +8,8 @@ using FrameFlow.Media;
 using FrameFlow.Media.Core;
 using FrameFlow.Media.Diagnostics;
 using FrameFlow.Native.Interop;
+using System.Runtime.CompilerServices;
+using FFmpeg.AutoGen.Abstractions;
 
 namespace FrameFlow.Decoding;
 
@@ -22,6 +24,23 @@ namespace FrameFlow.Decoding;
 internal static unsafe class GpuFrameReadback
 {
     /// <summary>
+    /// Copies timing, aspect, range, and matrix fields from <paramref name="sourceHwFrame"/> to
+    /// <paramref name="destinationCpuFrame"/>, since <c>av_hwframe_transfer_data</c> propagates none.
+    /// </summary>
+    internal static void CopyTransferMetadata(nint sourceHwFrame, nint destinationCpuFrame)
+    {
+        ref AVFrame src = ref Unsafe.AsRef<AVFrame>((void*)sourceHwFrame);
+        ref AVFrame dst = ref Unsafe.AsRef<AVFrame>((void*)destinationCpuFrame);
+        dst.pts = src.pts;
+        dst.best_effort_timestamp = src.best_effort_timestamp;
+        dst.time_base = src.time_base;
+        dst.duration = src.duration;
+        dst.sample_aspect_ratio = src.sample_aspect_ratio;
+        dst.color_range = src.color_range;
+        dst.colorspace = src.colorspace;
+    }
+
+    /// <summary>
     /// Reads back a hardware-resident <c>AVFrame</c> to a managed
     /// <see cref="CpuVideoFrame"/> in tightly-packed
     /// <see cref="PixelFormat.Bgra32"/>. <c>av_hwframe_transfer_data</c>
@@ -29,21 +48,6 @@ internal static unsafe class GpuFrameReadback
     /// P010, and <see cref="BgraConversion"/> converts that to Bgra32 the
     /// way the software decoder converts the same stream (#792).
     /// </summary>
-    /// <param name="sourceAvFrame">
-    /// The GPU-resident <c>AVFrame*</c> to read back. Not consumed.
-    /// </param>
-    /// <param name="width">Frame width in pixels.</param>
-    /// <param name="height">Frame height in pixels.</param>
-    /// <param name="pts">Presentation timestamp for the output frame.</param>
-    /// <param name="duration">Display duration for the output frame.</param>
-    /// <param name="sampleAspectRatio">The pixel shape to carry (#542). Unknown, the default, is square.</param>
-    /// <param name="rotation">The turn to display the frame upright (#542).</param>
-    /// <param name="timeline">The timeline the frame read back belongs to (ADR-0084).</param>
-    /// <param name="matrix">The matrix the frame converts with: <see cref="GpuVideoFrame.Matrix"/> (#841).</param>
-    /// <returns>A new <see cref="CpuVideoFrame"/> owned by the caller.</returns>
-    /// <exception cref="InvalidOperationException">
-    /// Thrown when the native readback or scale call fails.
-    /// </exception>
     internal static CpuVideoFrame ReadbackToBgra32(
         nint sourceAvFrame,
         int width,
@@ -53,7 +57,8 @@ internal static unsafe class GpuFrameReadback
         YcbcrMatrix matrix,
         SampleAspectRatio sampleAspectRatio = default,
         VideoRotation rotation = VideoRotation.None,
-        TimelineId timeline = default
+        TimelineId timeline = default,
+        HardwareDecodeBackendKind? backend = null
     )
     {
         // Allocate the intermediate CPU AVFrame for av_hwframe_transfer_data
@@ -68,20 +73,31 @@ internal static unsafe class GpuFrameReadback
         int transferRc = FFAvUtil.av_hwframe_transfer_data(cpuPtr, sourceAvFrame, 0);
         if (transferRc < 0)
         {
+            if (backend is { } b)
+            {
+                int reason = DeviceRemovedReason.QueryForFrame(sourceAvFrame, b);
+                if (DeviceLostException.IsDeviceLostCode(reason))
+                {
+                    throw new DeviceLostException(
+                        $"Hardware device ({b}) was lost during frame readback (0x{reason:X8}).",
+                        reason
+                    );
+                }
+            }
+
             throw new InvalidOperationException(
                 $"av_hwframe_transfer_data failed with code {transferRc}."
             );
         }
 
+        CopyTransferMetadata(sourceAvFrame, cpuPtr);
         FrameCopyMetrics.Record(FrameCopySite.ReadbackDownload);
 
         // Convert as the software decoder converts the same stream (#792): NV12 chroma is split
-        // into the planes it would have produced, the range comes from the hardware frame, since
-        // the transfer does not copy it, and the matrix is the one the frame resolved from the
-        // hardware frame's tag and the decoder's choice (#796, #841).
+        // into the planes it would have produced, the range and matrix match the source frame.
         var input = BgraConversionInput.For(
             new AvFrameAccessor(cpuPtr).Format,
-            new AvFrameAccessor(sourceAvFrame).ColorRange,
+            new AvFrameAccessor(cpuPtr).ColorRange,
             matrix
         );
 
@@ -105,6 +121,7 @@ internal static unsafe class GpuFrameReadback
                 timeline,
                 (SwsCtx: swsCtx, Input: input, Source: cpuPtr),
                 static (planes, s) => ScaleInto(planes, s.SwsCtx, s.Input, s.Source),
+                pool: ExactBucketArrayPool<byte>.SharedMedia,
                 sampleAspectRatio: sampleAspectRatio,
                 rotation: rotation
             );

@@ -53,4 +53,34 @@ internal static class DeviceRemovedReason
         var vtable = *(nint**)device;
         return ((delegate* unmanaged[Stdcall]<nint, int>)vtable[slot])(device);
     }
+
+    /// <summary>
+    /// Queries <paramref name="deviceCtxRef"/> for device removal, reports it to
+    /// <paramref name="owner"/> if provided, and returns the raw reason code.
+    /// </summary>
+    public static int ProbeAndReport(
+        nint deviceCtxRef,
+        HardwareDecodeBackendKind backend,
+        HardwareDevice? owner = null
+    )
+    {
+        int reason = Query(deviceCtxRef, backend);
+        owner?.ReportRemovedReason(reason);
+        return reason;
+    }
+
+    /// <summary>
+    /// Queries the <c>AVHWDeviceContext</c> attached to a hardware <c>AVFrame</c>'s
+    /// <c>hw_frames_ctx</c> and returns the removed-reason code (or 0 if unavailable).
+    /// </summary>
+    public static unsafe int QueryForFrame(nint hwAvFrame, HardwareDecodeBackendKind backend)
+    {
+        if (hwAvFrame == nint.Zero)
+            return 0;
+        var framesRef = ((AVFrame*)hwAvFrame)->hw_frames_ctx;
+        if (framesRef is null || framesRef->data is null)
+            return 0;
+        var frames = (AVHWFramesContext*)framesRef->data;
+        return Query((nint)frames->device_ref, backend);
+    }
 }

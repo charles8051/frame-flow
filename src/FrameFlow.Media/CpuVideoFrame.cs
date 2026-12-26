@@ -265,7 +265,7 @@ public sealed class CpuVideoFrame : IVideoFrame
         ArgumentNullException.ThrowIfNull(fill);
 
         var layout = CpuFrameLayout.For(format, width, height);
-        pool ??= ArrayPool<byte>.Shared;
+        pool ??= ExactBucketArrayPool<byte>.SharedMedia;
         byte[] storage = pool.Rent(layout.TotalBytes);
 
         try
@@ -274,7 +274,7 @@ public sealed class CpuVideoFrame : IVideoFrame
         }
         catch
         {
-            ReturnStorageAfterFailure(pool, storage);
+            ReturnStorageAfterFailure(pool, storage, layout.TotalBytes);
             throw;
         }
 
@@ -354,7 +354,7 @@ public sealed class CpuVideoFrame : IVideoFrame
 
         try
         {
-            ReturnStorage(_pool, _storage);
+            ReturnStorage(_pool, _storage, _layout.TotalBytes);
         }
         finally
         {
@@ -363,10 +363,10 @@ public sealed class CpuVideoFrame : IVideoFrame
         }
     }
 
-    private static void ReturnStorage(ArrayPool<byte> pool, byte[] storage)
+    private static void ReturnStorage(ArrayPool<byte> pool, byte[] storage, int usedBytes)
     {
 #if DEBUG
-        storage.AsSpan().Fill(ReleasedFill);
+        storage.AsSpan(0, Math.Min(usedBytes, storage.Length)).Fill(ReleasedFill);
 #endif
         pool.Return(storage);
     }
@@ -375,11 +375,11 @@ public sealed class CpuVideoFrame : IVideoFrame
     /// Returns the storage on a failure path. The failure's own exception is the one the caller
     /// sees; a pool that also throws from <c>Return</c> leaves the array to the garbage collector.
     /// </summary>
-    private static void ReturnStorageAfterFailure(ArrayPool<byte> pool, byte[] storage)
+    private static void ReturnStorageAfterFailure(ArrayPool<byte> pool, byte[] storage, int usedBytes)
     {
         try
         {
-            ReturnStorage(pool, storage);
+            ReturnStorage(pool, storage, usedBytes);
         }
         catch (Exception)
         {

@@ -1,5 +1,5 @@
-using FrameFlow.Decoding.Core;
-using FrameFlow.Decoding.Internal;
+using FrameFlow.Native.Core;
+using FrameFlow.Native.Internal;
 using FrameFlow.Native.Interop;
 
 namespace FrameFlow.Decoding.Tests;
@@ -143,7 +143,7 @@ public sealed unsafe class PackedConversionTests(FfmpegBootstrapFixture fixture)
                 byte** planes = stackalloc byte*[4];
                 int* strides = stackalloc int[4];
                 Describe(planes, strides, y, u, v);
-                return PackedConversion.Scale(sws, planes, strides, _height, destination, width, stride);
+                return PackedConversion.Scale(sws, planes, strides, _height, destination, width, stride, bytesPerPixel: 4);
             }
         }
 

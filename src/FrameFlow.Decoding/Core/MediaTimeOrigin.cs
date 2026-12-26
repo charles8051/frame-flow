@@ -104,7 +104,10 @@ internal readonly record struct MediaTimeOrigin(long Microseconds)
         long rawTimestamp,
         bool hasTimestamp,
         long offsetInStreamUnits
-    ) => hasTimestamp ? rawTimestamp - offsetInStreamUnits : rawTimestamp;
+    ) =>
+        hasTimestamp
+            ? (long)Int128.Clamp((Int128)rawTimestamp - offsetInStreamUnits, long.MinValue, long.MaxValue)
+            : rawTimestamp;
 
     /// <summary>Converts an already-scaled container time to media time.</summary>
     public TimeSpan ToMediaTime(TimeSpan containerTime) =>

@@ -144,7 +144,7 @@ public sealed class LatestWinsFrameSlot
             {
                 superseded = _pending;
                 _pending = frame;
-                Interlocked.Increment(ref _installed);
+                Volatile.Write(ref _installed, _installed + 1);
             }
         }
 

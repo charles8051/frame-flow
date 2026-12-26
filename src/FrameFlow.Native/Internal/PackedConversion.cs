@@ -1,31 +1,25 @@
 // Copyright 2026 Charles Lee
 // SPDX-License-Identifier: AGPL-3.0-only
 
-using System.Buffers;
-using FrameFlow.Decoding.Core;
+using FrameFlow.Media;
+using FrameFlow.Native.Core;
 using FrameFlow.Native.Interop;
 
-namespace FrameFlow.Decoding.Internal;
+namespace FrameFlow.Native.Internal;
 
 /// <summary>
 /// Runs <c>sws_scale</c> into one packed plane of tightly packed rows, such as a
-/// <see cref="FrameFlow.Media.PixelFormat.Bgra32"/> frame's, so that every pixel of every row is
+/// <see cref="PixelFormat.Bgra32"/> frame's, so that every pixel of every row is
 /// written and nothing past the plane is (#724). <see cref="ConversionPitch"/> has the reason.
 /// </summary>
 internal static unsafe class PackedConversion
 {
     /// <summary>
     /// Converts <paramref name="sourceHeight"/> source rows into <paramref name="destination"/>,
-    /// whose rows are <paramref name="width"/> pixels and <paramref name="stride"/> bytes long with
-    /// no padding. Returns what <c>sws_scale</c> returned: the rows written, or a negative error.
+    /// whose rows are <paramref name="width"/> pixels of <paramref name="bytesPerPixel"/> bytes
+    /// and <paramref name="stride"/> bytes long with no padding. Returns what <c>sws_scale</c>
+    /// returned: the rows written, or a negative error.
     /// </summary>
-    /// <param name="swsContext">A context that converts to the destination's format and size.</param>
-    /// <param name="sourcePlanes">The four source plane pointers swscale reads.</param>
-    /// <param name="sourceStrides">The four source strides.</param>
-    /// <param name="sourceHeight">How many source rows to convert, from the top.</param>
-    /// <param name="destination">The destination plane.</param>
-    /// <param name="width">The destination width in pixels.</param>
-    /// <param name="stride">The destination row length in bytes: the width times the pixel size.</param>
     public static int Scale(
         nint swsContext,
         byte** sourcePlanes,
@@ -33,15 +27,31 @@ internal static unsafe class PackedConversion
         int sourceHeight,
         Span<byte> destination,
         int width,
-        int stride
+        int stride,
+        int bytesPerPixel
     )
     {
-        int pitch = ConversionPitch.For(width, stride / width);
+        if (width <= 0 || sourceHeight <= 0 || stride <= 0 || bytesPerPixel <= 0 || destination.IsEmpty)
+            return 0;
+
+        int minRowBytes = checked(width * bytesPerPixel);
+        if (stride < minRowBytes)
+            throw new ArgumentOutOfRangeException(
+                nameof(stride),
+                stride,
+                $"Stride must be at least {minRowBytes} bytes for {width} pixels at {bytesPerPixel} Bpp."
+            );
+
+        int pitch = ConversionPitch.For(width, bytesPerPixel);
         if (pitch == stride)
             return ScaleInto(swsContext, sourcePlanes, sourceStrides, sourceHeight, destination, stride);
 
         int rows = destination.Length / stride;
-        byte[] padded = ArrayPool<byte>.Shared.Rent(checked(pitch * rows));
+        if (rows <= 0)
+            return 0;
+
+        int paddedBytes = checked(pitch * rows);
+        byte[] padded = ExactBucketArrayPool<byte>.SharedMedia.Rent(paddedBytes);
         try
         {
             int written = ScaleInto(
@@ -49,18 +59,19 @@ internal static unsafe class PackedConversion
                 sourcePlanes,
                 sourceStrides,
                 sourceHeight,
-                padded.AsSpan(0, pitch * rows),
+                padded.AsSpan(0, paddedBytes),
                 pitch
             );
 
-            for (int row = 0; row < Math.Min(written, rows); row++)
+            int copyRows = Math.Min(written, rows);
+            for (int row = 0; row < copyRows; row++)
                 padded.AsSpan(row * pitch, stride).CopyTo(destination.Slice(row * stride, stride));
 
             return written;
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(padded);
+            ExactBucketArrayPool<byte>.SharedMedia.Return(padded);
         }
     }
 

@@ -122,6 +122,9 @@ internal readonly record struct CpuFrameLayout(
                 chromaHeight
             ),
             PixelFormat.Nv12 => ((long)width, chromaWidth * 2, chromaHeight, 0L, 0L),
+            PixelFormat.P010 => throw new NotSupportedException(
+                "PixelFormat.P010 is GPU-only and has no CPU plane layout; read back to Bgra32 instead."
+            ),
             _ => throw new ArgumentException($"Unknown pixel format {format}.", nameof(format)),
         };
 
