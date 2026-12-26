@@ -126,7 +126,7 @@ public sealed class ArchitectureConventionTests
     // Entries may shrink or be removed as logic moves into Core/, never raised without review.
     private static readonly Dictionary<string, int> NonCoreLineCeilings = new(StringComparer.Ordinal)
     {
-        ["src/FrameFlow.Audio.OpenAL/OpenAlAudioSink.cs"] = 1815,
+        ["src/FrameFlow.Audio.OpenAL/OpenAlAudioSink.cs"] = 1492,
         ["src/FrameFlow.Avalonia.Windows/CompositionInteropVideoView.cs"] = 2574,
         ["src/FrameFlow.Avalonia.Windows/D3D11Nv12SharedConverter.cs"] = 1550,
         ["src/FrameFlow.Avalonia.Windows/D3D12YuvSharedConverter.cs"] = 1108,
