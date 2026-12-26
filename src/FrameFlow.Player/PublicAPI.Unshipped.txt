@@ -50,6 +50,7 @@ FrameFlow.Player.IPassBuilder
 FrameFlow.Player.IPassBuilder.BuildAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<FrameFlow.Player.MediaPass!>!
 FrameFlow.Player.IPassBuilder.ConfigureAudio(System.Func<FrameFlow.Graph.GraphChain<FrameFlow.Media.PcmAudioBuffer!>, FrameFlow.Graph.GraphChain<FrameFlow.Media.PcmAudioBuffer!>>! configure) -> FrameFlow.Player.IPassBuilder!
 FrameFlow.Player.IPassBuilder.ConfigureVideo(System.Func<FrameFlow.Graph.GraphChain<FrameFlow.Media.IVideoFrame!>, FrameFlow.Graph.GraphChain<FrameFlow.Media.IVideoFrame!>>! configure) -> FrameFlow.Player.IPassBuilder!
+FrameFlow.Player.IPassBuilder.WithAudioBranch(System.Action<FrameFlow.Graph.GraphChain<FrameFlow.Media.PcmAudioBuffer!>>! configure) -> FrameFlow.Player.IPassBuilder!
 FrameFlow.Player.IPassBuilder.WithAudioSink(FrameFlow.Media.IAudioSink! sink) -> FrameFlow.Player.IPassBuilder!
 FrameFlow.Player.IPassBuilder.WithDecodeDiscard(FrameFlow.Decoding.DecodeDiscardLevel level) -> FrameFlow.Player.IPassBuilder!
 FrameFlow.Player.IPassBuilder.WithHardwareDecode(FrameFlow.Media.HardwareDecodeMode mode) -> FrameFlow.Player.IPassBuilder!
@@ -58,11 +59,13 @@ FrameFlow.Player.IPassBuilder.WithPreferredBackends(params FrameFlow.Media.Hardw
 FrameFlow.Player.IPassBuilder.WithExcludedCodecs(params string![]! codecs) -> FrameFlow.Player.IPassBuilder!
 FrameFlow.Player.IPassBuilder.WithLogger(Microsoft.Extensions.Logging.ILoggerFactory? loggerFactory) -> FrameFlow.Player.IPassBuilder!
 FrameFlow.Player.IPassBuilder.WithRange(System.TimeSpan start, System.TimeSpan? end) -> FrameFlow.Player.IPassBuilder!
+FrameFlow.Player.IPassBuilder.WithVideoBranch(System.Action<FrameFlow.Graph.GraphChain<FrameFlow.Media.IVideoFrame!>>! configure) -> FrameFlow.Player.IPassBuilder!
 FrameFlow.Player.IPassBuilder.WithVideoSink(FrameFlow.Media.IVideoSink! sink) -> FrameFlow.Player.IPassBuilder!
 FrameFlow.Player.IPlayerBuilder
 FrameFlow.Player.IPlayerBuilder.BuildPlayerAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<FrameFlow.Player.IMediaPlayer!>!
 FrameFlow.Player.IPlayerBuilder.ConfigureAudio(System.Func<FrameFlow.Graph.GraphChain<FrameFlow.Media.PcmAudioBuffer!>, FrameFlow.Graph.GraphChain<FrameFlow.Media.PcmAudioBuffer!>>! configure) -> FrameFlow.Player.IPlayerBuilder!
 FrameFlow.Player.IPlayerBuilder.ConfigureVideo(System.Func<FrameFlow.Graph.GraphChain<FrameFlow.Media.IVideoFrame!>, FrameFlow.Graph.GraphChain<FrameFlow.Media.IVideoFrame!>>! configure) -> FrameFlow.Player.IPlayerBuilder!
+FrameFlow.Player.IPlayerBuilder.WithAudioBranch(System.Action<FrameFlow.Graph.GraphChain<FrameFlow.Media.PcmAudioBuffer!>>! configure) -> FrameFlow.Player.IPlayerBuilder!
 FrameFlow.Player.IPlayerBuilder.WithNextItemPrepared(bool prepare = true) -> FrameFlow.Player.IPlayerBuilder!
 FrameFlow.Player.IPlayerBuilder.WithAudioActivation(bool activateAudioSink = true) -> FrameFlow.Player.IPlayerBuilder!
 FrameFlow.Player.IPlayerBuilder.WithAudioSink(FrameFlow.Media.IAudioSink! sink) -> FrameFlow.Player.IPlayerBuilder!
@@ -80,6 +83,7 @@ FrameFlow.Player.IPlayerBuilder.WithMedia(System.Collections.Generic.IEnumerable
 FrameFlow.Player.IPlayerBuilder.WithMedia(string! path) -> FrameFlow.Player.IPlayerBuilder!
 FrameFlow.Player.IPlayerBuilder.WithRepeatMode(FrameFlow.Media.RepeatMode mode) -> FrameFlow.Player.IPlayerBuilder!
 FrameFlow.Player.IPlayerBuilder.WithTimeProvider(System.TimeProvider! timeProvider) -> FrameFlow.Player.IPlayerBuilder!
+FrameFlow.Player.IPlayerBuilder.WithVideoBranch(System.Action<FrameFlow.Graph.GraphChain<FrameFlow.Media.IVideoFrame!>>! configure) -> FrameFlow.Player.IPlayerBuilder!
 FrameFlow.Player.IPlayerBuilder.WithVideoSink(FrameFlow.Media.IVideoSink! sink) -> FrameFlow.Player.IPlayerBuilder!
 FrameFlow.Player.MediaPass
 FrameFlow.Player.MediaPass.DisposeAsync() -> System.Threading.Tasks.ValueTask

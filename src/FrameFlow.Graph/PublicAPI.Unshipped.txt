@@ -9,13 +9,33 @@ FrameFlow.Graph.AudioSampleFormat.Int16Planar = 4 -> FrameFlow.Graph.AudioSample
 FrameFlow.Graph.AudioSampleFormat.Int32 = 1 -> FrameFlow.Graph.AudioSampleFormat
 FrameFlow.Graph.AudioSampleFormat.Int32Planar = 5 -> FrameFlow.Graph.AudioSampleFormat
 FrameFlow.Graph.AudioSampleFormatExtensions
+FrameFlow.Graph.BatchNode<TIn, TOut>
+FrameFlow.Graph.BatchNode<TIn, TOut>.BatchNode(string! id, int batchSize, System.Func<System.Collections.Generic.IReadOnlyList<TIn!>!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<TOut?>>! body, bool forwardsStorage = true, FrameFlow.Graph.FailureResponse onError = FrameFlow.Graph.FailureResponse.Propagate, FrameFlow.Graph.FrameDomainRule? domains = null, System.Func<System.Threading.Tasks.ValueTask>? cleanup = null) -> void
+FrameFlow.Graph.BatchNode<TIn, TOut>.BatchSize.get -> int
+FrameFlow.Graph.BatchNode<TIn, TOut>.Body.get -> System.Func<System.Collections.Generic.IReadOnlyList<TIn!>!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<TOut?>>!
+FrameFlow.Graph.BatchNode<TIn, TOut>.Cleanup.get -> System.Func<System.Threading.Tasks.ValueTask>?
+FrameFlow.Graph.BatchNode<TIn, TOut>.Domains.get -> FrameFlow.Graph.FrameDomainRule!
+FrameFlow.Graph.BatchNode<TIn, TOut>.Holding.get -> FrameFlow.Graph.FrameHolding!
+FrameFlow.Graph.BatchNode<TIn, TOut>.Id.get -> string!
+FrameFlow.Graph.BatchNode<TIn, TOut>.Input.get -> FrameFlow.Graph.InputPort<TIn!>!
+FrameFlow.Graph.BatchNode<TIn, TOut>.OnError.get -> FrameFlow.Graph.FailureResponse
+FrameFlow.Graph.BatchNode<TIn, TOut>.Output.get -> FrameFlow.Graph.OutputPort<TOut!>!
 FrameFlow.Graph.BranchChain<T>
 FrameFlow.Graph.BranchChain<T>.BranchChain() -> void
+FrameFlow.Graph.BranchChain<T>.Filter(string! id, System.Func<T!, bool>! predicate, FrameFlow.Graph.FailureResponse onError = FrameFlow.Graph.FailureResponse.Propagate, FrameFlow.Graph.FrameDomainRule? domains = null) -> FrameFlow.Graph.GraphChain<T!>
+FrameFlow.Graph.BranchChain<T>.Map<TOut>(string! id, FrameFlow.Graph.Operator<T!, TOut!>! transform, FrameFlow.Graph.FailureResponse onError = FrameFlow.Graph.FailureResponse.Propagate, FrameFlow.Graph.FrameHolding? holding = null, FrameFlow.Graph.FrameDomainRule? domains = null) -> FrameFlow.Graph.GraphChain<TOut!>
+FrameFlow.Graph.BranchChain<T>.Map<TOut>(string! id, System.Func<T!, TOut?>! transform, FrameFlow.Graph.FailureResponse onError = FrameFlow.Graph.FailureResponse.Propagate, FrameFlow.Graph.FrameHolding? holding = null, FrameFlow.Graph.FrameDomainRule? domains = null) -> FrameFlow.Graph.GraphChain<TOut!>
+FrameFlow.Graph.BranchChain<T>.SampleEvery(string! id, int every, FrameFlow.Graph.FrameDomainRule? domains = null) -> FrameFlow.Graph.GraphChain<T!>
+FrameFlow.Graph.BranchChain<T>.Tap(string! id, FrameFlow.Graph.Consumer<T!>! observer, FrameFlow.Graph.FailureResponse onError = FrameFlow.Graph.FailureResponse.Propagate, FrameFlow.Graph.FrameDomainRule? domains = null) -> FrameFlow.Graph.GraphChain<T!>
+FrameFlow.Graph.BranchChain<T>.Tap(string! id, System.Action<T!>! observer, FrameFlow.Graph.FailureResponse onError = FrameFlow.Graph.FailureResponse.Propagate, FrameFlow.Graph.FrameDomainRule? domains = null) -> FrameFlow.Graph.GraphChain<T!>
+FrameFlow.Graph.BranchChain<T>.Then<TOut>(FrameFlow.Graph.BatchNode<T!, TOut!>! next) -> FrameFlow.Graph.GraphChain<TOut!>
 FrameFlow.Graph.BranchChain<T>.Then<TOut>(FrameFlow.Graph.MultiOperatorNode<T!, TOut!>! next) -> FrameFlow.Graph.GraphChain<TOut!>
 FrameFlow.Graph.BranchChain<T>.Then<TOut>(FrameFlow.Graph.OperatorNode<T!, TOut!>! next) -> FrameFlow.Graph.GraphChain<TOut!>
 FrameFlow.Graph.BranchChain<T>.To(FrameFlow.Graph.SinkNode<T!>! sink) -> void
 FrameFlow.Graph.BranchChain<T>.ToPrimary<TSecondary, TOut>(FrameFlow.Graph.SyncJoinNode<T!, TSecondary!, TOut!>! join) -> void
 FrameFlow.Graph.BranchChain<T>.ToSecondary<TPrimary, TOut>(FrameFlow.Graph.SyncJoinNode<TPrimary!, T!, TOut!>! join) -> void
+FrameFlow.Graph.BranchChain<T>.ToSink(string! id, FrameFlow.Graph.Consumer<T!>! consumer, FrameFlow.Graph.FailureResponse onError = FrameFlow.Graph.FailureResponse.Propagate, FrameFlow.Graph.FrameHolding? holding = null, FrameFlow.Graph.FrameDomainRule? domains = null) -> void
+FrameFlow.Graph.BranchChain<T>.ToSink(string! id, System.Action<T!>! consumer, FrameFlow.Graph.FailureResponse onError = FrameFlow.Graph.FailureResponse.Propagate, FrameFlow.Graph.FrameHolding? holding = null, FrameFlow.Graph.FrameDomainRule? domains = null) -> void
 FrameFlow.Graph.Consumer<TIn>
 FrameFlow.Graph.CpuTensor<T>
 FrameFlow.Graph.CpuTensor<T>.AddRef() -> FrameFlow.Graph.ITensor!
@@ -90,15 +110,25 @@ FrameFlow.Graph.Graph.Graph() -> void
 FrameFlow.Graph.Graph.RunAsync(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 FrameFlow.Graph.GraphChain<T>
 FrameFlow.Graph.GraphChain<T>.Branch(FrameFlow.Graph.EdgeOptions! options) -> FrameFlow.Graph.BranchChain<T!>
+FrameFlow.Graph.GraphChain<T>.BranchLatest(int capacity = 1) -> FrameFlow.Graph.BranchChain<T!>
+FrameFlow.Graph.GraphChain<T>.Filter(string! id, System.Func<T!, bool>! predicate, FrameFlow.Graph.EdgeOptions? options = null, FrameFlow.Graph.FailureResponse onError = FrameFlow.Graph.FailureResponse.Propagate, FrameFlow.Graph.FrameDomainRule? domains = null) -> FrameFlow.Graph.GraphChain<T!>
 FrameFlow.Graph.GraphChain<T>.Graph.get -> FrameFlow.Graph.Graph!
 FrameFlow.Graph.GraphChain<T>.GraphChain() -> void
 FrameFlow.Graph.GraphChain<T>.Join<TSecondary, TOut>(FrameFlow.Graph.GraphChain<TSecondary!> secondary, FrameFlow.Graph.SyncJoinNode<T!, TSecondary!, TOut!>! join, FrameFlow.Graph.EdgeOptions! primaryOptions, FrameFlow.Graph.EdgeOptions! secondaryOptions) -> FrameFlow.Graph.GraphChain<TOut!>
+FrameFlow.Graph.GraphChain<T>.Map<TOut>(string! id, FrameFlow.Graph.Operator<T!, TOut!>! transform, FrameFlow.Graph.EdgeOptions? options = null, FrameFlow.Graph.FailureResponse onError = FrameFlow.Graph.FailureResponse.Propagate, FrameFlow.Graph.FrameHolding? holding = null, FrameFlow.Graph.FrameDomainRule? domains = null) -> FrameFlow.Graph.GraphChain<TOut!>
+FrameFlow.Graph.GraphChain<T>.Map<TOut>(string! id, System.Func<T!, TOut?>! transform, FrameFlow.Graph.EdgeOptions? options = null, FrameFlow.Graph.FailureResponse onError = FrameFlow.Graph.FailureResponse.Propagate, FrameFlow.Graph.FrameHolding? holding = null, FrameFlow.Graph.FrameDomainRule? domains = null) -> FrameFlow.Graph.GraphChain<TOut!>
 FrameFlow.Graph.GraphChain<T>.Output.get -> FrameFlow.Graph.OutputPort<T!>!
+FrameFlow.Graph.GraphChain<T>.SampleEvery(string! id, int every, FrameFlow.Graph.EdgeOptions? options = null, FrameFlow.Graph.FrameDomainRule? domains = null) -> FrameFlow.Graph.GraphChain<T!>
+FrameFlow.Graph.GraphChain<T>.Tap(string! id, FrameFlow.Graph.Consumer<T!>! observer, FrameFlow.Graph.EdgeOptions? options = null, FrameFlow.Graph.FailureResponse onError = FrameFlow.Graph.FailureResponse.Propagate, FrameFlow.Graph.FrameDomainRule? domains = null) -> FrameFlow.Graph.GraphChain<T!>
+FrameFlow.Graph.GraphChain<T>.Tap(string! id, System.Action<T!>! observer, FrameFlow.Graph.EdgeOptions? options = null, FrameFlow.Graph.FailureResponse onError = FrameFlow.Graph.FailureResponse.Propagate, FrameFlow.Graph.FrameDomainRule? domains = null) -> FrameFlow.Graph.GraphChain<T!>
+FrameFlow.Graph.GraphChain<T>.Then<TOut>(FrameFlow.Graph.BatchNode<T!, TOut!>! next, FrameFlow.Graph.EdgeOptions? options = null) -> FrameFlow.Graph.GraphChain<TOut!>
 FrameFlow.Graph.GraphChain<T>.Then<TOut>(FrameFlow.Graph.MultiOperatorNode<T!, TOut!>! next, FrameFlow.Graph.EdgeOptions? options = null) -> FrameFlow.Graph.GraphChain<TOut!>
 FrameFlow.Graph.GraphChain<T>.Then<TOut>(FrameFlow.Graph.OperatorNode<T!, TOut!>! next, FrameFlow.Graph.EdgeOptions? options = null) -> FrameFlow.Graph.GraphChain<TOut!>
 FrameFlow.Graph.GraphChain<T>.To(FrameFlow.Graph.SinkNode<T!>! sink, FrameFlow.Graph.EdgeOptions? options = null) -> void
 FrameFlow.Graph.GraphChain<T>.ToPrimary<TSecondary, TOut>(FrameFlow.Graph.SyncJoinNode<T!, TSecondary!, TOut!>! join, FrameFlow.Graph.EdgeOptions? options = null) -> void
 FrameFlow.Graph.GraphChain<T>.ToSecondary<TPrimary, TOut>(FrameFlow.Graph.SyncJoinNode<TPrimary!, T!, TOut!>! join, FrameFlow.Graph.EdgeOptions? options = null) -> void
+FrameFlow.Graph.GraphChain<T>.ToSink(string! id, FrameFlow.Graph.Consumer<T!>! consumer, FrameFlow.Graph.EdgeOptions? options = null, FrameFlow.Graph.FailureResponse onError = FrameFlow.Graph.FailureResponse.Propagate, FrameFlow.Graph.FrameHolding? holding = null, FrameFlow.Graph.FrameDomainRule? domains = null) -> void
+FrameFlow.Graph.GraphChain<T>.ToSink(string! id, System.Action<T!>! consumer, FrameFlow.Graph.EdgeOptions? options = null, FrameFlow.Graph.FailureResponse onError = FrameFlow.Graph.FailureResponse.Propagate, FrameFlow.Graph.FrameHolding? holding = null, FrameFlow.Graph.FrameDomainRule? domains = null) -> void
 FrameFlow.Graph.GraphChainExtensions
 FrameFlow.Graph.GraphFaultException
 FrameFlow.Graph.GraphFaultException.Faults.get -> System.Collections.Generic.IReadOnlyList<FrameFlow.Graph.NodeFault!>!
@@ -146,6 +176,14 @@ FrameFlow.Graph.ITensor.ByteCount.get -> long
 FrameFlow.Graph.ITensor.Dtype.get -> FrameFlow.Graph.DType
 FrameFlow.Graph.ITensor.MemoryDomain.get -> FrameFlow.Graph.FrameMemoryDomain
 FrameFlow.Graph.ITensor.Shape.get -> FrameFlow.Graph.TensorShape
+FrameFlow.Graph.MergeNode<T>
+FrameFlow.Graph.MergeNode<T>.Domains.get -> FrameFlow.Graph.FrameDomainRule!
+FrameFlow.Graph.MergeNode<T>.Holding.get -> FrameFlow.Graph.FrameHolding!
+FrameFlow.Graph.MergeNode<T>.Id.get -> string!
+FrameFlow.Graph.MergeNode<T>.Inputs.get -> System.Collections.Generic.IReadOnlyList<FrameFlow.Graph.InputPort<T!>!>!
+FrameFlow.Graph.MergeNode<T>.MergeNode(string! id, int inputCount, FrameFlow.Graph.FailureResponse onError = FrameFlow.Graph.FailureResponse.Propagate, FrameFlow.Graph.FrameHolding? holding = null, FrameFlow.Graph.FrameDomainRule? domains = null) -> void
+FrameFlow.Graph.MergeNode<T>.OnError.get -> FrameFlow.Graph.FailureResponse
+FrameFlow.Graph.MergeNode<T>.Output.get -> FrameFlow.Graph.OutputPort<T!>!
 FrameFlow.Graph.MultiOperator<TIn, TOut>
 FrameFlow.Graph.MultiOperatorNode<TIn, TOut>
 FrameFlow.Graph.MultiOperatorNode<TIn, TOut>.Body.get -> FrameFlow.Graph.MultiOperator<TIn!, TOut!>!
@@ -244,6 +282,7 @@ FrameFlow.Graph.TensorShape.Rank.get -> int
 FrameFlow.Graph.TensorShape.TensorShape() -> void
 FrameFlow.Graph.TensorShape.TensorShape(params int[]! dims) -> void
 FrameFlow.Graph.TensorShape.TensorShape(System.Collections.Immutable.ImmutableArray<int> dims) -> void
+FrameFlow.Graph.TensorShape.TensorShape(System.ReadOnlySpan<int> dims) -> void
 FrameFlow.Graph.TensorShape.this[int index].get -> int
 override FrameFlow.Graph.CpuTensor<T>.ToString() -> string!
 override FrameFlow.Graph.TensorShape.Equals(object? obj) -> bool

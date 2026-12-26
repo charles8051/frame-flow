@@ -40,6 +40,7 @@ namespace FrameFlow.Graph;
 public sealed class Graph
 {
     private readonly List<INode> _nodes = new();
+    private readonly HashSet<INode> _nodeSet = new(ReferenceEqualityComparer.Instance);
 
     // What each node has discarded, at the node's index in _nodes. Kept for the graph's life, so a
     // count covers every run (#501).
@@ -108,7 +109,7 @@ public sealed class Graph
     public T Add<T>(T node) where T : INode
     {
         ArgumentNullException.ThrowIfNull(node);
-        if (!_nodes.Contains(node))
+        if (_nodeSet.Add(node))
         {
             _nodes.Add(node);
             _discards.Add(new DiscardTally(node.Id));
@@ -137,13 +138,16 @@ public sealed class Graph
     {
         get
         {
-            var discards = new List<NodeDiscards>();
+            List<NodeDiscards>? discards = null;
             foreach (var tally in _discards)
             {
                 if (tally.Snapshot() is { } snapshot)
+                {
+                    discards ??= new List<NodeDiscards>();
                     discards.Add(snapshot);
+                }
             }
-            return discards;
+            return discards ?? (IReadOnlyList<NodeDiscards>)[];
         }
     }
 
@@ -372,11 +376,9 @@ public sealed class Graph
 
         using var run = new GraphRun(_nodes, _discards, ct);
 
-        var tasks = new List<Task>(_nodes.Count);
-        foreach (var node in _nodes)
-        {
-            tasks.Add(PumpAsync((IPumpableNode)node, run));
-        }
+        var tasks = new Task[_nodes.Count];
+        for (int i = 0; i < _nodes.Count; i++)
+            tasks[i] = PumpAsync((IPumpableNode)_nodes[i], run);
 
         // A pump that faults records the fault in the run, which cancels it, and every other pump
         // ends on that cancellation. The run is cancelled for no other reason than the caller's

@@ -129,6 +129,18 @@ public interface IPlayerBuilder
     );
 
     /// <summary>
+    /// Attaches an additive branch off the decoded video source chain (before any
+    /// <see cref="ConfigureVideo"/> transform), so analysis or inference sees native resolution
+    /// and GPU domain frames. Multiple calls compose. If no <see cref="WithVideoSink"/> is set,
+    /// the trunk drains implicitly through <see cref="NullVideoSink"/> so video is still decoded.
+    /// </summary>
+    /// <remarks>
+    /// Like <see cref="ConfigureVideo"/>, this callback runs once per graph built (and once more
+    /// to probe hardware frame compatibility and pool budgets). Build new nodes on each call.
+    /// </remarks>
+    IPlayerBuilder WithVideoBranch(Action<GraphChain<IVideoFrame>> configure);
+
+    /// <summary>
     /// Inserts a consumer-controlled transform between the decoded audio source and the registered
     /// <see cref="IAudioSink"/>.
     /// </summary>
@@ -142,6 +154,13 @@ public interface IPlayerBuilder
     IPlayerBuilder ConfigureAudio(
         Func<GraphChain<PcmAudioBuffer>, GraphChain<PcmAudioBuffer>> configure
     );
+
+    /// <summary>
+    /// Attaches an additive branch off the decoded audio source chain (before any
+    /// <see cref="ConfigureAudio"/> transform). Multiple calls compose. If no
+    /// <see cref="WithAudioSink"/> is set, the trunk drains implicitly so audio is still decoded.
+    /// </summary>
+    IPlayerBuilder WithAudioBranch(Action<GraphChain<PcmAudioBuffer>> configure);
 
     /// <summary>
     /// Configures hardware-decode policy. Defaults to <see cref="HardwareDecodeMode.Auto"/>.

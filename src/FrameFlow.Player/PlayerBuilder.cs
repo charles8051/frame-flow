@@ -27,6 +27,8 @@ internal sealed class PlayerBuilder : IPlayerBuilder
     private IAudioSink? _audioSink;
     private Func<GraphChain<IVideoFrame>, GraphChain<IVideoFrame>>? _videoConfigurator;
     private Func<GraphChain<PcmAudioBuffer>, GraphChain<PcmAudioBuffer>>? _audioConfigurator;
+    private readonly List<Action<GraphChain<IVideoFrame>>> _videoBranches = new();
+    private readonly List<Action<GraphChain<PcmAudioBuffer>>> _audioBranches = new();
     private HardwareDecodeMode _hwMode = HardwareDecodeMode.Auto;
     private ILoggerFactory _loggerFactory = NullLoggerFactory.Instance;
 
@@ -97,12 +99,26 @@ internal sealed class PlayerBuilder : IPlayerBuilder
         return this;
     }
 
+    public IPlayerBuilder WithVideoBranch(Action<GraphChain<IVideoFrame>> configure)
+    {
+        ArgumentNullException.ThrowIfNull(configure);
+        _videoBranches.Add(configure);
+        return this;
+    }
+
     public IPlayerBuilder ConfigureAudio(
         Func<GraphChain<PcmAudioBuffer>, GraphChain<PcmAudioBuffer>> configure
     )
     {
         ArgumentNullException.ThrowIfNull(configure);
         _audioConfigurator = configure;
+        return this;
+    }
+
+    public IPlayerBuilder WithAudioBranch(Action<GraphChain<PcmAudioBuffer>> configure)
+    {
+        ArgumentNullException.ThrowIfNull(configure);
+        _audioBranches.Add(configure);
         return this;
     }
 
@@ -226,7 +242,7 @@ internal sealed class PlayerBuilder : IPlayerBuilder
     /// </remarks>
     private void RequireSinkForEachConfigurator()
     {
-        if (_videoConfigurator is not null && _videoSink is null)
+        if (_videoConfigurator is not null && _videoSink is null && _videoBranches.Count == 0)
         {
             throw new InvalidOperationException(
                 "ConfigureVideo was called without WithVideoSink. The configurator returns its "
@@ -235,7 +251,7 @@ internal sealed class PlayerBuilder : IPlayerBuilder
             );
         }
 
-        if (_audioConfigurator is not null && _audioSink is null)
+        if (_audioConfigurator is not null && _audioSink is null && _audioBranches.Count == 0)
         {
             throw new InvalidOperationException(
                 "ConfigureAudio was called without WithAudioSink. The configurator returns its "
@@ -250,17 +266,19 @@ internal sealed class PlayerBuilder : IPlayerBuilder
     )
     {
         RequireSinkForEachConfigurator();
+        var videoSink = _videoSink ?? (_videoBranches.Count > 0 ? BranchComposition.DrainVideo : null);
+        var audioSink = _audioSink ?? (_audioBranches.Count > 0 ? BranchComposition.DrainAudio : null);
         return await PlayerFactory.CreateAsync(
             initial: _clips,
-            videoSink: _videoSink,
-            audioSink: _audioSink,
+            videoSink: videoSink,
+            audioSink: audioSink,
             hardwareDecodeMode: _hwMode,
             yieldHardwareFrames: _yieldHardwareFrames,
             initialRepeatMode: _repeatMode,
             loggerFactory: _loggerFactory,
             activateAudioSink: _activateAudioSink,
-            configureVideo: _videoConfigurator,
-            configureAudio: _audioConfigurator,
+            configureVideo: BranchComposition.Compose(_videoBranches, _videoConfigurator),
+            configureAudio: BranchComposition.Compose(_audioBranches, _audioConfigurator),
             clock: _clock,
             latenessRecovery: _latenessRecovery,
             timeProvider: _timeProvider,

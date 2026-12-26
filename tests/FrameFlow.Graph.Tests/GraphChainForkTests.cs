@@ -113,7 +113,22 @@ public sealed class GraphChainForkTests
         );
 
         Assert.Equal(
-            ["Then", "Then", "To", "ToPrimary", "ToSecondary"],
+            [
+                "Filter",
+                "Map",
+                "Map",
+                "SampleEvery",
+                "Tap",
+                "Tap",
+                "Then",
+                "Then",
+                "Then",
+                "To",
+                "ToPrimary",
+                "ToSecondary",
+                "ToSink",
+                "ToSink",
+            ],
             hops.Select(m => m.Name).Order()
         );
         Assert.All(

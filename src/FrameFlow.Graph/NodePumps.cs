@@ -43,7 +43,10 @@ internal static class NodePumps
                 TOut? item;
                 try
                 {
-                    item = await node.Body(ct).ConfigureAwait(false);
+                    var vt = node.Body(ct);
+                    item = vt.IsCompletedSuccessfully
+                        ? vt.Result
+                        : await vt.ConfigureAwait(false);
                 }
                 catch (Exception ex) when (FaultRules.IsCancellation(ex, ct.IsCancellationRequested))
                 {
@@ -63,7 +66,9 @@ internal static class NodePumps
                 if (item is null)
                     break; // EOS
 
-                await ForwardAsync(item, outputs, ct).ConfigureAwait(false);
+                var fwd = ForwardAsync(item, outputs, ct);
+                if (!fwd.IsCompletedSuccessfully)
+                    await fwd.ConfigureAwait(false);
             }
         }
         catch (Exception ex)
@@ -112,37 +117,45 @@ internal static class NodePumps
 
         try
         {
-            await foreach (var item in input.ReadAllAsync(ct).ConfigureAwait(false))
+            while (await input.WaitToReadAsync(ct).ConfigureAwait(false))
             {
-                TOut? result;
-                try
+                while (input.TryRead(out var item))
                 {
-                    result = await node.Body(item, ct).ConfigureAwait(false);
-                }
-                catch (Exception ex) when (FaultRules.IsCancellation(ex, ct.IsCancellationRequested))
-                {
-                    item.Dispose();
-                    throw;
-                }
-                catch (Exception ex)
-                {
-                    item.Dispose();
-                    if (node.OnError == FailureResponse.Propagate)
+                    TOut? result;
+                    try
                     {
-                        run.Fault(node, ex);
+                        var vt = node.Body(item, ct);
+                        result = vt.IsCompletedSuccessfully
+                            ? vt.Result
+                            : await vt.ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (FaultRules.IsCancellation(ex, ct.IsCancellationRequested))
+                    {
+                        item.Dispose();
                         throw;
                     }
-                    run.Discarded(node, ex);
-                    continue;
+                    catch (Exception ex)
+                    {
+                        item.Dispose();
+                        if (node.OnError == FailureResponse.Propagate)
+                        {
+                            run.Fault(node, ex);
+                            throw;
+                        }
+                        run.Discarded(node, ex);
+                        continue;
+                    }
+
+                    if (!ReferenceEquals(item, result))
+                        item.Dispose();
+
+                    if (result is null)
+                        continue;
+
+                    var fwd = ForwardAsync(result, outputs, ct);
+                    if (!fwd.IsCompletedSuccessfully)
+                        await fwd.ConfigureAwait(false);
                 }
-
-                if (!ReferenceEquals(item, result))
-                    item.Dispose();
-
-                if (result is null)
-                    continue;
-
-                await ForwardAsync(result, outputs, ct).ConfigureAwait(false);
             }
         }
         catch (Exception ex)
@@ -179,35 +192,40 @@ internal static class NodePumps
 
         try
         {
-            await foreach (var item in input.ReadAllAsync(ct).ConfigureAwait(false))
+            while (await input.WaitToReadAsync(ct).ConfigureAwait(false))
             {
-                try
+                while (input.TryRead(out var item))
                 {
-                    await foreach (
-                        var output in node.Body(item, ct).WithCancellation(ct).ConfigureAwait(false)
-                    )
+                    try
                     {
-                        await ForwardAsync(output, outputs, ct).ConfigureAwait(false);
+                        await foreach (
+                            var output in node.Body(item, ct).WithCancellation(ct).ConfigureAwait(false)
+                        )
+                        {
+                            var fwd = ForwardAsync(output, outputs, ct);
+                            if (!fwd.IsCompletedSuccessfully)
+                                await fwd.ConfigureAwait(false);
+                        }
                     }
-                }
-                catch (Exception ex) when (FaultRules.IsCancellation(ex, ct.IsCancellationRequested))
-                {
-                    item.Dispose();
-                    throw;
-                }
-                catch (Exception ex)
-                {
-                    item.Dispose();
-                    if (node.OnError == FailureResponse.Propagate)
+                    catch (Exception ex) when (FaultRules.IsCancellation(ex, ct.IsCancellationRequested))
                     {
-                        run.Fault(node, ex);
+                        item.Dispose();
                         throw;
                     }
-                    run.Discarded(node, ex);
-                    continue;
-                }
+                    catch (Exception ex)
+                    {
+                        item.Dispose();
+                        if (node.OnError == FailureResponse.Propagate)
+                        {
+                            run.Fault(node, ex);
+                            throw;
+                        }
+                        run.Discarded(node, ex);
+                        continue;
+                    }
 
-                item.Dispose();
+                    item.Dispose();
+                }
             }
         }
         catch (Exception ex)
@@ -236,29 +254,34 @@ internal static class NodePumps
 
         try
         {
-            await foreach (var item in input.ReadAllAsync(ct).ConfigureAwait(false))
+            while (await input.WaitToReadAsync(ct).ConfigureAwait(false))
             {
-                try
+                while (input.TryRead(out var item))
                 {
-                    await node.Body(item, ct).ConfigureAwait(false);
-                }
-                catch (Exception ex) when (FaultRules.IsCancellation(ex, ct.IsCancellationRequested))
-                {
-                    item.Dispose();
-                    throw;
-                }
-                catch (Exception ex)
-                {
-                    item.Dispose();
-                    if (node.OnError == FailureResponse.Propagate)
+                    try
                     {
-                        run.Fault(node, ex);
+                        var vt = node.Body(item, ct);
+                        if (!vt.IsCompletedSuccessfully)
+                            await vt.ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (FaultRules.IsCancellation(ex, ct.IsCancellationRequested))
+                    {
+                        item.Dispose();
                         throw;
                     }
-                    run.Discarded(node, ex);
-                    continue;
+                    catch (Exception ex)
+                    {
+                        item.Dispose();
+                        if (node.OnError == FailureResponse.Propagate)
+                        {
+                            run.Fault(node, ex);
+                            throw;
+                        }
+                        run.Discarded(node, ex);
+                        continue;
+                    }
+                    item.Dispose();
                 }
-                item.Dispose();
             }
         }
         catch (Exception ex)
@@ -321,83 +344,84 @@ internal static class NodePumps
                 var secondaryTimeline = default(TimelineFollower);
                 try
                 {
-                    await foreach (
-                        var item in secondary.ReadAllAsync(ct).ConfigureAwait(false)
-                    )
+                    while (await secondary.WaitToReadAsync(ct).ConfigureAwait(false))
                     {
-                        if (Volatile.Read(ref primaryDone))
+                        while (secondary.TryRead(out var item))
                         {
-                            item.Dispose();
-                            continue;
-                        }
-
-                        try
-                        {
-                            // The constructor refuses a frame-typed secondary without a lead;
-                            // this catches a frame arriving through a broader declared type.
-                            node.ThrowIfFrameWithoutLead(item);
-
-                            var (from, to) = node.Keys.SecondaryInterval(item);
-
-                            // A new timeline on the secondary: what the window holds is from the
-                            // one it left.
-                            var timeline = node.Keys.TimelineOfSecondary(item);
-                            if (secondaryTimeline.Step(timeline) == TimelineStep.NewTimeline)
-                                retained.ReleaseEntries();
-                            secondaryTimeline = secondaryTimeline.Follow(timeline);
-
-                            // Past MaxLead, or at MaxRetained with every entry still a
-                            // candidate, stop reading the edge until the primary catches
-                            // up. The edge fills, and its overflow policy decides what the
-                            // producer does.
-                            while (
-                                retained.TryAdmit(
-                                    item,
-                                    from,
-                                    to,
-                                    node.Window,
-                                    node.MaxLead,
-                                    node.MaxRetained,
-                                    node.MatchPolicy,
-                                    node.MaxStaleness
-                                ) is { } room
-                            )
-                                await room.WaitAsync(primaryEnded.Token).ConfigureAwait(false);
-                        }
-                        catch (OperationCanceledException held)
-                            when (held.CancellationToken == primaryEnded.Token)
-                        {
-                            // Held when the primary ended or the graph tore down. The
-                            // window never took it. After EOS the loop carries on
-                            // discarding; on teardown it exits. Matched on the wait's own
-                            // token, so a key selector's own cancellation is not taken
-                            // for this one.
-                            item.Dispose();
-                            if (ct.IsCancellationRequested)
-                                throw;
-                        }
-                        catch (Exception ex)
-                            when (FaultRules.IsCancellation(ex, ct.IsCancellationRequested))
-                        {
-                            item.Dispose();
-                            throw;
-                        }
-                        catch (Exception ex)
-                        {
-                            // The key selector or the frame check threw. The window
-                            // never took ownership, so this ref is still ours.
-                            item.Dispose();
-                            if (node.OnError == FailureResponse.Propagate)
+                            if (Volatile.Read(ref primaryDone))
                             {
-                                // Record, and so cancel, at the fault site. Deferring
-                                // to the primary's exit means "never" while the
-                                // primary is live: nobody reads this edge any more,
-                                // so its upstream blocks once the edge fills, and the
-                                // join emits every primary unmatched in the meantime.
-                                run.Fault(node, ex);
-                                return;
+                                item.Dispose();
+                                continue;
                             }
-                            run.Discarded(node, ex);
+
+                            try
+                            {
+                                // The constructor refuses a frame-typed secondary without a lead;
+                                // this catches a frame arriving through a broader declared type.
+                                node.ThrowIfFrameWithoutLead(item);
+
+                                var (from, to) = node.Keys.SecondaryInterval(item);
+
+                                // A new timeline on the secondary: what the window holds is from the
+                                // one it left.
+                                var timeline = node.Keys.TimelineOfSecondary(item);
+                                if (secondaryTimeline.Step(timeline) == TimelineStep.NewTimeline)
+                                    retained.ReleaseEntries();
+                                secondaryTimeline = secondaryTimeline.Follow(timeline);
+
+                                // Past MaxLead, or at MaxRetained with every entry still a
+                                // candidate, stop reading the edge until the primary catches
+                                // up. The edge fills, and its overflow policy decides what the
+                                // producer does.
+                                while (
+                                    retained.TryAdmit(
+                                        item,
+                                        from,
+                                        to,
+                                        node.Window,
+                                        node.MaxLead,
+                                        node.MaxRetained,
+                                        node.MatchPolicy,
+                                        node.MaxStaleness
+                                    ) is { } room
+                                )
+                                    await room.WaitAsync(primaryEnded.Token).ConfigureAwait(false);
+                            }
+                            catch (OperationCanceledException held)
+                                when (held.CancellationToken == primaryEnded.Token)
+                            {
+                                // Held when the primary ended or the graph tore down. The
+                                // window never took it. After EOS the loop carries on
+                                // discarding; on teardown it exits. Matched on the wait's own
+                                // token, so a key selector's own cancellation is not taken
+                                // for this one.
+                                item.Dispose();
+                                if (ct.IsCancellationRequested)
+                                    throw;
+                            }
+                            catch (Exception ex)
+                                when (FaultRules.IsCancellation(ex, ct.IsCancellationRequested))
+                            {
+                                item.Dispose();
+                                throw;
+                            }
+                            catch (Exception ex)
+                            {
+                                // The key selector or the frame check threw. The window
+                                // never took ownership, so this ref is still ours.
+                                item.Dispose();
+                                if (node.OnError == FailureResponse.Propagate)
+                                {
+                                    // Record, and so cancel, at the fault site. Deferring
+                                    // to the primary's exit means "never" while the
+                                    // primary is live: nobody reads this edge any more,
+                                    // so its upstream blocks once the edge fills, and the
+                                    // join emits every primary unmatched in the meantime.
+                                    run.Fault(node, ex);
+                                    return;
+                                }
+                                run.Discarded(node, ex);
+                            }
                         }
                     }
                 }
@@ -416,88 +440,96 @@ internal static class NodePumps
         var primaryTimeline = default(TimelineFollower);
         try
         {
-            await foreach (var item in primary.ReadAllAsync(ct).ConfigureAwait(false))
+            while (await primary.WaitToReadAsync(ct).ConfigureAwait(false))
             {
-                TSecondary? match;
-                try
+                while (primary.TryRead(out var item))
                 {
-                    var t = node.Keys.PrimaryTime(item);
-                    var timeline = node.Keys.TimelineOfPrimary(item);
-                    var step = primaryTimeline.Step(timeline);
-                    primaryTimeline = primaryTimeline.Follow(timeline);
-                    match = retained.AdvanceAndMatch(
-                        t,
-                        node.MatchPolicy,
-                        node.Window,
-                        node.MaxStaleness,
-                        step
-                    );
-                }
-                catch (Exception ex) when (FaultRules.IsCancellation(ex, ct.IsCancellationRequested))
-                {
-                    item.Dispose();
-                    throw;
-                }
-                catch (Exception ex)
-                {
-                    item.Dispose();
-                    if (node.OnError == FailureResponse.Propagate)
+                    TSecondary? match;
+                    try
                     {
-                        run.Fault(node, ex);
+                        var t = node.Keys.PrimaryTime(item);
+                        var timeline = node.Keys.TimelineOfPrimary(item);
+                        var step = primaryTimeline.Step(timeline);
+                        primaryTimeline = primaryTimeline.Follow(timeline);
+                        match = retained.AdvanceAndMatch(
+                            t,
+                            node.MatchPolicy,
+                            node.Window,
+                            node.MaxStaleness,
+                            step
+                        );
+                    }
+                    catch (Exception ex) when (FaultRules.IsCancellation(ex, ct.IsCancellationRequested))
+                    {
+                        item.Dispose();
                         throw;
                     }
-                    run.Discarded(node, ex);
-                    continue;
-                }
-
-                TOut? result;
-                try
-                {
-                    result = await node.Body(item, match, ct).ConfigureAwait(false);
-                }
-                catch (Exception ex) when (FaultRules.IsCancellation(ex, ct.IsCancellationRequested))
-                {
-                    item.Dispose();
-                    match?.Dispose();
-                    throw;
-                }
-                catch (Exception ex)
-                {
-                    item.Dispose();
-                    match?.Dispose();
-                    if (node.OnError == FailureResponse.Propagate)
+                    catch (Exception ex)
                     {
-                        run.Fault(node, ex);
+                        item.Dispose();
+                        if (node.OnError == FailureResponse.Propagate)
+                        {
+                            run.Fault(node, ex);
+                            throw;
+                        }
+                        run.Discarded(node, ex);
+                        continue;
+                    }
+
+                    TOut? result;
+                    try
+                    {
+                        var vt = node.Body(item, match, ct);
+                        result = vt.IsCompletedSuccessfully
+                            ? vt.Result
+                            : await vt.ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (FaultRules.IsCancellation(ex, ct.IsCancellationRequested))
+                    {
+                        item.Dispose();
+                        match?.Dispose();
                         throw;
                     }
-                    run.Discarded(node, ex);
-                    continue;
-                }
+                    catch (Exception ex)
+                    {
+                        item.Dispose();
+                        match?.Dispose();
+                        if (node.OnError == FailureResponse.Propagate)
+                        {
+                            run.Fault(node, ex);
+                            throw;
+                        }
+                        run.Discarded(node, ex);
+                        continue;
+                    }
 
-                // Pass-through applies to either input: a body may return the
-                // primary, or the secondary, and the substrate then forwards
-                // that same ref instead of releasing it here. Every other input
-                // ref is released, including the second of two refs on one
-                // instance: when a fork feeds the same item to both inputs, the
-                // primary and the match are one object, and only one of its two
-                // refs goes downstream (ADR-0080, decision 3).
-                bool forwarded = false;
-                if (match is not null)
-                {
-                    if (ReferenceEquals(match, result))
+                    // Pass-through applies to either input: a body may return the
+                    // primary, or the secondary, and the substrate then forwards
+                    // that same ref instead of releasing it here. Every other input
+                    // ref is released, including the second of two refs on one
+                    // instance: when a fork feeds the same item to both inputs, the
+                    // primary and the match are one object, and only one of its two
+                    // refs goes downstream (ADR-0080, decision 3).
+                    bool forwarded = false;
+                    if (match is not null)
+                    {
+                        if (ReferenceEquals(match, result))
+                            forwarded = true;
+                        else
+                            match.Dispose();
+                    }
+                    if (!forwarded && ReferenceEquals(item, result))
                         forwarded = true;
                     else
-                        match.Dispose();
+                        item.Dispose();
+
+                    if (result is null)
+                        continue;
+
+                    var fwd = ForwardAsync(result, outputs, ct);
+                    if (!fwd.IsCompletedSuccessfully)
+                        await fwd.ConfigureAwait(false);
                 }
-                if (!forwarded && ReferenceEquals(item, result))
-                    forwarded = true;
-                else
-                    item.Dispose();
-
-                if (result is null)
-                    continue;
-
-                await ForwardAsync(result, outputs, ct).ConfigureAwait(false);
             }
         }
         catch (Exception ex)
@@ -537,6 +569,195 @@ internal static class NodePumps
     }
 
     // ─────────────────────────────────────────────────────────────
+    // Merge (N→1 fan-in)
+    // ─────────────────────────────────────────────────────────────
+
+    public static async Task PumpMergeAsync<T>(MergeNode<T> node, GraphRun run)
+        where T : class, IRefCounted
+    {
+        var ct = run.Token;
+        var outputs = node.Output.Writers;
+        var connected = new List<System.Threading.Channels.ChannelReader<T>>(node.Inputs.Count);
+        for (int i = 0; i < node.Inputs.Count; i++)
+        {
+            if (node.Inputs[i].Reader is { } reader)
+                connected.Add(reader);
+        }
+
+        if (connected.Count == 0)
+        {
+            foreach (var edge in outputs)
+                edge.Writer.TryComplete();
+            return;
+        }
+
+        // Serializes multi-input forwarding onto Output's SingleWriter channels without altering
+        // single-writer channel guarantees on downstream edges.
+        using var writeGate = new SemaphoreSlim(1, 1);
+
+        async Task PumpInputAsync(System.Threading.Channels.ChannelReader<T> input)
+        {
+            try
+            {
+                while (await input.WaitToReadAsync(ct).ConfigureAwait(false))
+                {
+                    while (input.TryRead(out var item))
+                    {
+                        try
+                        {
+                            await writeGate.WaitAsync(ct).ConfigureAwait(false);
+                        }
+                        catch
+                        {
+                            item.Dispose();
+                            throw;
+                        }
+                        try
+                        {
+                            var fwd = ForwardAsync(item, outputs, ct);
+                            if (!fwd.IsCompletedSuccessfully)
+                                await fwd.ConfigureAwait(false);
+                        }
+                        catch
+                        {
+                            // ForwardAsync already disposed or transferred item on error.
+                            throw;
+                        }
+                        finally
+                        {
+                            writeGate.Release();
+                        }
+                    }
+                }
+            }
+            catch (Exception ex) when (FaultRules.IsCancellation(ex, ct.IsCancellationRequested))
+            {
+                run.Ended(node, ex);
+                throw;
+            }
+            catch (Exception ex)
+            {
+                run.Fault(node, ex);
+                throw;
+            }
+            finally
+            {
+                await DrainUntilCompletedAsync(input).ConfigureAwait(false);
+            }
+        }
+
+        try
+        {
+            var tasks = new Task[connected.Count];
+            for (int i = 0; i < connected.Count; i++)
+                tasks[i] = PumpInputAsync(connected[i]);
+            await Task.WhenAll(tasks).ConfigureAwait(false);
+        }
+        finally
+        {
+            foreach (var edge in outputs)
+                edge.Writer.TryComplete();
+        }
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // Batch (N→0..1)
+    // ─────────────────────────────────────────────────────────────
+
+    public static async Task PumpBatchAsync<TIn, TOut>(BatchNode<TIn, TOut> node, GraphRun run)
+        where TIn : class, IRefCounted
+        where TOut : class, IRefCounted
+    {
+        var ct = run.Token;
+        var input = RequireConnected(node.Input);
+        var outputs = node.Output.Writers;
+        var batch = new List<TIn>(node.BatchSize);
+
+        async ValueTask FlushAsync()
+        {
+            if (batch.Count == 0)
+                return;
+
+            TOut? result;
+            try
+            {
+                var vt = node.Body(batch, ct);
+                result = vt.IsCompletedSuccessfully
+                    ? vt.Result
+                    : await vt.ConfigureAwait(false);
+            }
+            catch (Exception ex) when (FaultRules.IsCancellation(ex, ct.IsCancellationRequested))
+            {
+                for (int i = 0; i < batch.Count; i++)
+                    batch[i].Dispose();
+                batch.Clear();
+                throw;
+            }
+            catch (Exception ex)
+            {
+                for (int i = 0; i < batch.Count; i++)
+                    batch[i].Dispose();
+                batch.Clear();
+                if (node.OnError == FailureResponse.Propagate)
+                {
+                    run.Fault(node, ex);
+                    throw;
+                }
+                run.Discarded(node, ex);
+                return;
+            }
+
+            bool forwarded = false;
+            for (int i = 0; i < batch.Count; i++)
+            {
+                var item = batch[i];
+                if (!forwarded && ReferenceEquals(item, result))
+                    forwarded = true;
+                else
+                    item.Dispose();
+            }
+            batch.Clear();
+
+            if (result is null)
+                return;
+
+            var fwd = ForwardAsync(result, outputs, ct);
+            if (!fwd.IsCompletedSuccessfully)
+                await fwd.ConfigureAwait(false);
+        }
+
+        try
+        {
+            while (await input.WaitToReadAsync(ct).ConfigureAwait(false))
+            {
+                while (input.TryRead(out var item))
+                {
+                    batch.Add(item);
+                    if (batch.Count >= node.BatchSize)
+                        await FlushAsync().ConfigureAwait(false);
+                }
+            }
+
+            await FlushAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            run.Ended(node, ex);
+            throw;
+        }
+        finally
+        {
+            for (int i = 0; i < batch.Count; i++)
+                batch[i].Dispose();
+            batch.Clear();
+            await DrainUntilCompletedAsync(input).ConfigureAwait(false);
+            foreach (var edge in outputs)
+                edge.Writer.TryComplete();
+            await RunCleanupAsync(node.Cleanup).ConfigureAwait(false);
+        }
+    }
+
+    // ─────────────────────────────────────────────────────────────
     // Shared infrastructure
     // ─────────────────────────────────────────────────────────────
 
@@ -545,17 +766,27 @@ internal static class NodePumps
     /// incoming reference and every other branch an <c>AddRef</c> of it, which returns the same
     /// instance (ADR-0080), so every branch holds the one item.
     /// </summary>
-    private static async ValueTask ForwardAsync<T>(
+    private static ValueTask ForwardAsync<T>(
         T item,
         List<OutputEdge<T>> outputs,
         CancellationToken ct
     )
         where T : class, IRefCounted
     {
-        if (outputs.Count == 0)
+        int count = outputs.Count;
+        if (count == 0)
         {
             item.Dispose();
-            return;
+            return ValueTask.CompletedTask;
+        }
+
+        // Fast path for the common 1->1 edge: zero AddRef, zero async state machine on sync write.
+        if (count == 1)
+        {
+            var writer = outputs[0].Writer;
+            return writer.TryWriteOwned(item, ct)
+                ? ValueTask.CompletedTask
+                : WriteOrDisposeAsync(writer, item, ct);
         }
 
         // Take every branch's reference before any write. A branch that is written first and
@@ -565,7 +796,7 @@ internal static class NodePumps
         int taken = 0;
         try
         {
-            for (; taken < outputs.Count - 1; taken++)
+            for (; taken < count - 1; taken++)
                 item.AddRef();
         }
         catch
@@ -575,17 +806,24 @@ internal static class NodePumps
             throw;
         }
 
-        if (outputs.Count == 1)
+        // Fast path for 1->N fan-out: allocate slow-write list only if at least one branch cannot
+        // take the item synchronously (backpressured, closed, or cancelled).
+        List<Task>? slow = null;
+        for (int i = 0; i < count; i++)
         {
-            await WriteOrDisposeAsync(outputs[0].Writer, item, ct).ConfigureAwait(false);
-            return;
+            var writer = outputs[i].Writer;
+            if (!writer.TryWriteOwned(item, ct))
+            {
+                var vt = WriteOrDisposeAsync(writer, item, ct);
+                if (!vt.IsCompletedSuccessfully)
+                {
+                    slow ??= new List<Task>(count - i);
+                    slow.Add(vt.AsTask());
+                }
+            }
         }
 
-        var writeTasks = new Task[outputs.Count];
-        for (int i = 0; i < outputs.Count; i++)
-            writeTasks[i] = WriteOrDisposeAsync(outputs[i].Writer, item, ct).AsTask();
-
-        await Task.WhenAll(writeTasks).ConfigureAwait(false);
+        return slow is null ? ValueTask.CompletedTask : new ValueTask(Task.WhenAll(slow));
     }
 
     private static async ValueTask WriteOrDisposeAsync<T>(
@@ -622,11 +860,13 @@ internal static class NodePumps
     {
         try
         {
-            await foreach (
-                var item in reader.ReadAllAsync(CancellationToken.None).ConfigureAwait(false)
-            )
-            {
+            while (reader.TryRead(out var item))
                 item.Dispose();
+
+            while (await reader.WaitToReadAsync(CancellationToken.None).ConfigureAwait(false))
+            {
+                while (reader.TryRead(out var item))
+                    item.Dispose();
             }
         }
         catch

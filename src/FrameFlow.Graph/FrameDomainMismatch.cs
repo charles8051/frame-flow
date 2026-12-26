@@ -83,8 +83,15 @@ internal static class FrameDomainChecks
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(edges);
-        undeclared ??= FrameDomainRule.Any;
+        return For(source, emitted, new GraphIndex(edges), undeclared ?? FrameDomainRule.Any);
+    }
 
+    private static FrameDomainMismatch? For(
+        IPort source,
+        FrameMemoryDomains emitted,
+        GraphIndex index,
+        FrameDomainRule undeclared)
+    {
         var reaching = new Dictionary<IPort, FrameMemoryDomains> { [source] = emitted & FrameMemoryDomains.Any };
         var pending = new Queue<IPort>();
         pending.Enqueue(source);
@@ -93,10 +100,10 @@ internal static class FrameDomainChecks
         {
             var output = pending.Dequeue();
             var domains = reaching[output];
-            foreach (var edge in edges)
+            var outgoing = index.OutgoingFrom(output);
+            for (int i = 0; i < outgoing.Count; i++)
             {
-                if (edge.From != output)
-                    continue;
+                var edge = outgoing[i];
 
                 var rule = RuleAt(edge.To, undeclared);
                 var refused = domains & ~rule.Accepts;
@@ -104,10 +111,10 @@ internal static class FrameDomainChecks
                     return new FrameDomainMismatch(edge.To.Owner.Id, refused, rule.Accepts);
 
                 var onwardDomains = rule.Emits ?? domains;
-                foreach (var onward in edges)
+                var onwards = index.OutgoingFrom(edge.To.Owner);
+                for (int j = 0; j < onwards.Count; j++)
                 {
-                    if (onward.From.Owner != edge.To.Owner)
-                        continue;
+                    var onward = onwards[j];
                     var before = reaching.GetValueOrDefault(onward.From);
                     var after = before | onwardDomains;
                     if (reaching.ContainsKey(onward.From) && after == before)
@@ -136,11 +143,15 @@ internal static class FrameDomainChecks
         IReadOnlyList<EdgeSpec> edges,
         FrameDomainRule? undeclared = null)
     {
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(edges);
+        var index = new GraphIndex(edges);
+        var effectiveUndeclared = undeclared ?? FrameDomainRule.Any;
         var accepted = FrameMemoryDomains.None;
         for (var bit = 1; bit <= (int)FrameMemoryDomains.Any; bit <<= 1)
         {
             var domain = (FrameMemoryDomains)bit & candidates;
-            if (domain != FrameMemoryDomains.None && For(source, domain, edges, undeclared) is null)
+            if (domain != FrameMemoryDomains.None && For(source, domain, index, effectiveUndeclared) is null)
                 accepted |= domain;
         }
 

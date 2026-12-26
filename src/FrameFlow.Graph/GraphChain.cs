@@ -60,6 +60,217 @@ public readonly struct GraphChain<T>
     }
 
     /// <summary>
+    /// Shorthand for <see cref="Branch(EdgeOptions)"/> with <see cref="EdgeOptions.LatestWins(int)"/>.
+    /// </summary>
+    public BranchChain<T> BranchLatest(int capacity = 1) => Branch(EdgeOptions.LatestWins(capacity));
+
+    /// <summary>
+    /// Chains through a synchronous 1→0..1 transform. Defaults to <see cref="FrameHolding.InFlight"/>
+    /// so ADR-0081 frame budgets remain bounded unless the caller overrides <paramref name="holding"/>.
+    /// </summary>
+    /// <remarks>
+    /// Do not return <c>input.AddRef()</c>: returning the input instance itself transfers ownership
+    /// without incrementing the refcount (ADR-0080).
+    /// </remarks>
+    public GraphChain<TOut> Map<TOut>(
+        string id,
+        Func<T, TOut?> transform,
+        EdgeOptions? options = null,
+        FailureResponse onError = FailureResponse.Propagate,
+        FrameHolding? holding = null,
+        FrameDomainRule? domains = null
+    )
+        where TOut : class, IRefCounted
+    {
+        ArgumentNullException.ThrowIfNull(transform);
+        var node = new OperatorNode<T, TOut>(
+            id,
+            (item, _) => ValueTask.FromResult(transform(item)),
+            onError,
+            holding ?? FrameHolding.InFlight,
+            domains
+        );
+        return Then(node, options);
+    }
+
+    /// <summary>
+    /// Chains through an asynchronous 1→0..1 transform. Defaults to <see cref="FrameHolding.InFlight"/>.
+    /// </summary>
+    public GraphChain<TOut> Map<TOut>(
+        string id,
+        Operator<T, TOut> transform,
+        EdgeOptions? options = null,
+        FailureResponse onError = FailureResponse.Propagate,
+        FrameHolding? holding = null,
+        FrameDomainRule? domains = null
+    )
+        where TOut : class, IRefCounted
+    {
+        ArgumentNullException.ThrowIfNull(transform);
+        var node = new OperatorNode<T, TOut>(
+            id,
+            transform,
+            onError,
+            holding ?? FrameHolding.InFlight,
+            domains
+        );
+        return Then(node, options);
+    }
+
+    /// <summary>
+    /// Passes through items matching <paramref name="predicate"/> and disposes the rest.
+    /// Declares <see cref="FrameHolding.InFlight"/> so frame budgets stay bounded.
+    /// </summary>
+    public GraphChain<T> Filter(
+        string id,
+        Func<T, bool> predicate,
+        EdgeOptions? options = null,
+        FailureResponse onError = FailureResponse.Propagate,
+        FrameDomainRule? domains = null
+    )
+    {
+        ArgumentNullException.ThrowIfNull(predicate);
+        var node = new OperatorNode<T, T>(
+            id,
+            (item, _) => ValueTask.FromResult(predicate(item) ? item : null),
+            onError,
+            FrameHolding.InFlight,
+            domains
+        );
+        return Then(node, options);
+    }
+
+    /// <summary>
+    /// Observes each item with a non-owning synchronous side effect and forwards it unchanged.
+    /// Declares <see cref="FrameHolding.InFlight"/> so frame budgets stay bounded.
+    /// </summary>
+    public GraphChain<T> Tap(
+        string id,
+        Action<T> observer,
+        EdgeOptions? options = null,
+        FailureResponse onError = FailureResponse.Propagate,
+        FrameDomainRule? domains = null
+    )
+    {
+        ArgumentNullException.ThrowIfNull(observer);
+        var node = new OperatorNode<T, T>(
+            id,
+            (item, _) =>
+            {
+                observer(item);
+                return ValueTask.FromResult<T?>(item);
+            },
+            onError,
+            FrameHolding.InFlight,
+            domains
+        );
+        return Then(node, options);
+    }
+
+    /// <summary>
+    /// Observes each item with a non-owning asynchronous side effect and forwards it unchanged.
+    /// Declares <see cref="FrameHolding.InFlight"/> so frame budgets stay bounded.
+    /// </summary>
+    public GraphChain<T> Tap(
+        string id,
+        Consumer<T> observer,
+        EdgeOptions? options = null,
+        FailureResponse onError = FailureResponse.Propagate,
+        FrameDomainRule? domains = null
+    )
+    {
+        ArgumentNullException.ThrowIfNull(observer);
+        var node = new OperatorNode<T, T>(
+            id,
+            async (item, ct) =>
+            {
+                await observer(item, ct).ConfigureAwait(false);
+                return item;
+            },
+            onError,
+            FrameHolding.InFlight,
+            domains
+        );
+        return Then(node, options);
+    }
+
+    /// <summary>
+    /// Forwards every <paramref name="every"/>-th item (the 1st, (1+N)th, ...) and disposes the rest.
+    /// Resets its counter before each run of the graph so loops behave identically.
+    /// </summary>
+    public GraphChain<T> SampleEvery(
+        string id,
+        int every,
+        EdgeOptions? options = null,
+        FrameDomainRule? domains = null
+    )
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(every, 1);
+        long index = 0;
+        _graph.BeforeEachRun(() => index = 0);
+        var node = new OperatorNode<T, T>(
+            id,
+            (item, _) => ValueTask.FromResult(index++ % every == 0 ? item : null),
+            FailureResponse.Propagate,
+            FrameHolding.InFlight,
+            domains
+        );
+        return Then(node, options);
+    }
+
+    /// <summary>
+    /// Terminates the chain at an inline synchronous sink with <see cref="FrameHolding.InFlight"/>
+    /// declared by default.
+    /// </summary>
+    public void ToSink(
+        string id,
+        Action<T> consumer,
+        EdgeOptions? options = null,
+        FailureResponse onError = FailureResponse.Propagate,
+        FrameHolding? holding = null,
+        FrameDomainRule? domains = null
+    )
+    {
+        ArgumentNullException.ThrowIfNull(consumer);
+        var sink = new SinkNode<T>(
+            id,
+            (item, _) =>
+            {
+                consumer(item);
+                return ValueTask.CompletedTask;
+            },
+            onError,
+            holding ?? FrameHolding.InFlight,
+            domains
+        );
+        To(sink, options);
+    }
+
+    /// <summary>
+    /// Terminates the chain at an inline asynchronous sink with <see cref="FrameHolding.InFlight"/>
+    /// declared by default.
+    /// </summary>
+    public void ToSink(
+        string id,
+        Consumer<T> consumer,
+        EdgeOptions? options = null,
+        FailureResponse onError = FailureResponse.Propagate,
+        FrameHolding? holding = null,
+        FrameDomainRule? domains = null
+    )
+    {
+        ArgumentNullException.ThrowIfNull(consumer);
+        var sink = new SinkNode<T>(
+            id,
+            consumer,
+            onError,
+            holding ?? FrameHolding.InFlight,
+            domains
+        );
+        To(sink, options);
+    }
+
+    /// <summary>
     /// Rejoins <paramref name="secondary"/> onto this chain through a sync join, and continues
     /// the chain over the join's output. This chain is the primary, which sets the join's firing
     /// cadence.
@@ -134,6 +345,18 @@ public readonly struct GraphChain<T>
     )
         where TOut : class, IRefCounted
     {
+        _graph.Connect(_head, next.Input, options);
+        return new GraphChain<TOut>(_graph, next.Output);
+    }
+
+    /// <summary>Chains through a batching operator.</summary>
+    public GraphChain<TOut> Then<TOut>(
+        BatchNode<T, TOut> next,
+        EdgeOptions? options = null
+    )
+        where TOut : class, IRefCounted
+    {
+        ArgumentNullException.ThrowIfNull(next);
         _graph.Connect(_head, next.Input, options);
         return new GraphChain<TOut>(_graph, next.Output);
     }
