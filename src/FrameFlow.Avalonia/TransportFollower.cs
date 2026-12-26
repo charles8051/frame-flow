@@ -107,22 +107,8 @@ internal sealed class TransportFollower
     /// <see cref="ObjectDisposedException"/>. That is not the control's to throw from its attach:
     /// it follows nothing, and shows what it showed, until a transport is bound.
     /// </remarks>
-    public void Attach()
-    {
-        var fault = Apply(_lifecycle.Attach()).Fault;
-        if (fault is null)
-            return;
-
-        var remaining = fault switch
-        {
-            ObjectDisposedException => null,
-            AggregateException aggregate => SurfaceLifecycleShell.CollapseFaults(
-                [.. aggregate.InnerExceptions.Where(ex => ex is not ObjectDisposedException)]
-            ),
-            _ => fault,
-        };
-        SurfaceLifecycleShell.ThrowIfFaulted(remaining);
-    }
+    public void Attach() =>
+        Complete(Apply(_lifecycle.Attach(), ignoreFault: static fault => fault is ObjectDisposedException));
 
     /// <summary>Call when the control leaves the visual tree.</summary>
     public void Detach() => Complete(Apply(_lifecycle.Detach()));
@@ -131,7 +117,11 @@ internal sealed class TransportFollower
     /// Moves to the state the core chose and executes the work in
     /// <see cref="SurfaceLifecycleShell"/>'s shared order. UI thread.
     /// </summary>
-    private SurfaceTransitionResult Apply(SurfaceTransition transition, IMediaTransport? assigned = null)
+    private SurfaceTransitionResult Apply(
+        SurfaceTransition transition,
+        IMediaTransport? assigned = null,
+        Predicate<Exception>? ignoreFault = null
+    )
     {
         Debug.Assert(!transition.Refused, "A chrome control is never disposed, so the core refuses nothing.");
 
@@ -150,7 +140,8 @@ internal sealed class TransportFollower
                 },
                 Bind: StartFollow,
                 StartPresenting: StartRefresh
-            )
+            ),
+            ignoreFault
         );
     }
 

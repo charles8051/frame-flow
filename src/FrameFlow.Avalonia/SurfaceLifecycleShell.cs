@@ -51,7 +51,8 @@ internal static class SurfaceLifecycleShell
     public static SurfaceTransitionResult Apply(
         object owner,
         SurfaceTransition transition,
-        in SurfaceWorkHandlers handlers
+        in SurfaceWorkHandlers handlers,
+        Predicate<Exception>? ignoreFault = null
     )
     {
         ObjectDisposedException.ThrowIf(transition.Refused, owner);
@@ -114,6 +115,9 @@ internal static class SurfaceLifecycleShell
 
         if (work != SurfaceWork.None && handlers.AfterTransition is { } afterTransition)
             Run(() => afterTransition(transition.Next), ref faults);
+
+        if (faults is not null && ignoreFault is not null)
+            faults.RemoveAll(ignoreFault);
 
         return new(teardown, CollapseFaults(faults));
     }

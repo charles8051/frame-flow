@@ -163,6 +163,28 @@ public sealed class SurfaceLifecycleShellTests
     }
 
     [Fact]
+    public void Apply_FiltersIgnoredFaultPerStep_WithoutUnwrappingSingleAggregate()
+    {
+        var singleAggregate = new AggregateException(new ObjectDisposedException("inner"));
+        var transition = new SurfaceTransition(
+            SurfaceLifecycle.Initial with { Phase = SurfacePhase.Live, Target = SurfaceTarget.Borrowed, Binding = 1 },
+            SurfaceWork.PublishState | SurfaceWork.Bind | SurfaceWork.StartPresenting
+        );
+
+        var result = SurfaceLifecycleShell.Apply(
+            this,
+            transition,
+            new SurfaceWorkHandlers(
+                Bind: () => throw singleAggregate,
+                StartPresenting: () => throw new ObjectDisposedException("direct")
+            ),
+            ignoreFault: static ex => ex is ObjectDisposedException
+        );
+
+        Assert.Same(singleAggregate, result.Fault);
+    }
+
+    [Fact]
     public void ClaimOutgoingSink_HandlesNullHeldAndDisposed()
     {
         Assert.Null(SurfaceLifecycleShell.ClaimOutgoingSink(null, "TestSink", "replacer"));
