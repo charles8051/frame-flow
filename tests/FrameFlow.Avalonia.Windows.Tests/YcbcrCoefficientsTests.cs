@@ -1,4 +1,5 @@
 using FrameFlow.Avalonia.Windows.Core;
+using FrameFlow.Media;
 using FrameFlow.Media.Core;
 using Vortice.DXGI;
 
@@ -50,13 +51,21 @@ public sealed class YcbcrCoefficientsTests
     }
 
     [Theory]
-    [InlineData(nameof(YcbcrMatrix.Bt601), ColorSpaceType.YcbcrStudioG22LeftP601)]
-    [InlineData(nameof(YcbcrMatrix.Fcc), ColorSpaceType.YcbcrStudioG22LeftP601)]
-    [InlineData(nameof(YcbcrMatrix.Bt709), ColorSpaceType.YcbcrStudioG22LeftP709)]
-    [InlineData(nameof(YcbcrMatrix.Smpte240M), ColorSpaceType.YcbcrStudioG22LeftP709)]
-    [InlineData(nameof(YcbcrMatrix.Bt2020), ColorSpaceType.YcbcrStudioG22LeftP2020)]
-    public void TheVideoProcessorTakesTheMatrixsColourSpace(string matrixName, ColorSpaceType expected)
+    [InlineData(nameof(YcbcrMatrix.Bt601), ColorRange.Limited, ColorSpaceType.YcbcrStudioG22LeftP601)]
+    [InlineData(nameof(YcbcrMatrix.Bt601), ColorRange.Unspecified, ColorSpaceType.YcbcrStudioG22LeftP601)]
+    [InlineData(nameof(YcbcrMatrix.Bt601), ColorRange.Full, ColorSpaceType.YcbcrFullG22LeftP601)]
+    [InlineData(nameof(YcbcrMatrix.Fcc), ColorRange.Limited, ColorSpaceType.YcbcrStudioG22LeftP601)]
+    [InlineData(nameof(YcbcrMatrix.Fcc), ColorRange.Full, ColorSpaceType.YcbcrFullG22LeftP601)]
+    [InlineData(nameof(YcbcrMatrix.Bt709), ColorRange.Limited, ColorSpaceType.YcbcrStudioG22LeftP709)]
+    [InlineData(nameof(YcbcrMatrix.Bt709), ColorRange.Unspecified, ColorSpaceType.YcbcrStudioG22LeftP709)]
+    [InlineData(nameof(YcbcrMatrix.Bt709), ColorRange.Full, ColorSpaceType.YcbcrFullG22LeftP709)]
+    [InlineData(nameof(YcbcrMatrix.Smpte240M), ColorRange.Limited, ColorSpaceType.YcbcrStudioG22LeftP709)]
+    [InlineData(nameof(YcbcrMatrix.Smpte240M), ColorRange.Full, ColorSpaceType.YcbcrFullG22LeftP709)]
+    [InlineData(nameof(YcbcrMatrix.Bt2020), ColorRange.Limited, ColorSpaceType.YcbcrStudioG22LeftP2020)]
+    [InlineData(nameof(YcbcrMatrix.Bt2020), ColorRange.Unspecified, ColorSpaceType.YcbcrStudioG22LeftP2020)]
+    [InlineData(nameof(YcbcrMatrix.Bt2020), ColorRange.Full, ColorSpaceType.YcbcrFullG22LeftP2020)]
+    public void TheVideoProcessorTakesTheMatrixsAndRangesColourSpace(string matrixName, ColorRange range, ColorSpaceType expected)
     {
-        Assert.Equal(expected, D3D11Nv12SharedConverter.ProcessorColorSpace(Enum.Parse<YcbcrMatrix>(matrixName)));
+        Assert.Equal(expected, D3D11Nv12SharedConverter.ProcessorColorSpace(Enum.Parse<YcbcrMatrix>(matrixName), range));
     }
 }

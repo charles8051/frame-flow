@@ -24,6 +24,9 @@ FrameFlow.Camera.CameraVideoFrame
 FrameFlow.Camera.CameraVideoFrame.AddRef() -> FrameFlow.Media.IVideoFrame!
 FrameFlow.Camera.CameraVideoFrame.AsCpu() -> FrameFlow.Media.CpuFrameData?
 FrameFlow.Camera.CameraVideoFrame.CameraVideoFrame(Periphery.Camera.ICameraFrame! inner) -> void
+FrameFlow.Camera.CameraVideoFrame.CameraVideoFrame(Periphery.Camera.ICameraFrame! inner, FrameFlow.Media.ColorRange colorRange, FrameFlow.Media.ColorMatrix colorMatrix) -> void
+FrameFlow.Camera.CameraVideoFrame.ColorMatrix.get -> FrameFlow.Media.ColorMatrix
+FrameFlow.Camera.CameraVideoFrame.ColorRange.get -> FrameFlow.Media.ColorRange
 FrameFlow.Camera.CameraVideoFrame.Dispose() -> void
 FrameFlow.Camera.CameraVideoFrame.Duration.get -> System.TimeSpan
 FrameFlow.Camera.CameraVideoFrame.Format.get -> FrameFlow.Media.PixelFormat

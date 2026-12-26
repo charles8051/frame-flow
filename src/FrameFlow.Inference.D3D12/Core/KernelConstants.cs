@@ -3,6 +3,7 @@
 
 using System.Runtime.InteropServices;
 using FrameFlow.Inference.Core;
+using FrameFlow.Media;
 
 namespace FrameFlow.Inference.D3D12.Core;
 
@@ -58,7 +59,9 @@ internal struct KernelConstants
         ImageToTensorOptions options,
         YuvSamples samples,
         int frameWidth,
-        int frameHeight)
+        int frameHeight,
+        ColorMatrix frameMatrix = ColorMatrix.Auto,
+        ColorRange frameRange = ColorRange.Unspecified)
     {
         // A code's value as the shader reads the texture's view, and the samples' bit depth.
         var (codeValue, bitDepth) = samples switch
@@ -67,7 +70,8 @@ internal struct KernelConstants
             YuvSamples.P010 => (64.0 / 65535, 10),
             _ => throw new ArgumentOutOfRangeException(nameof(samples), samples, "Undefined sample format."),
         };
-        var colour = YuvToRgb.Create(options.YuvMatrix, options.YuvRange, bitDepth, codeValue);
+        var (matrix, range) = YuvToRgb.Resolve(options, frameMatrix, frameRange, frameHeight);
+        var colour = YuvToRgb.Create(matrix, range, bitDepth, codeValue);
 
         var normalization = options.Normalization;
         float pad = options.PadValue;

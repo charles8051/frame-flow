@@ -1,4 +1,5 @@
 using FrameFlow.Media;
+using FrameFlow.Media.Core;
 using FrameFlow.Video;
 
 namespace FrameFlow.Video.Tests;
@@ -103,6 +104,8 @@ public sealed class SwsPlanTests
             baseline with { DstWidth = baseline.DstWidth + 1 },
             baseline with { DstHeight = baseline.DstHeight + 1 },
             baseline with { DstFormat = PixelFormat.Rgba32 },
+            baseline with { SrcMatrix = YcbcrMatrix.Bt709 },
+            baseline with { SrcRange = ColorRange.Full },
         ];
 
         foreach (var mutated in mutations)
@@ -112,5 +115,21 @@ public sealed class SwsPlanTests
 
         // And the unmutated baseline still reuses, so the rebuilds above are real signal.
         Assert.Equal(SwsPlanDecision.Reuse, SwsPlan.Decide(baseline, baseline));
+    }
+
+    [Fact]
+    public void KeyFor_ResolvesYuvMetadata_AndCanonicalizesRgbSources()
+    {
+        var hdAuto = SwsPlan.KeyFor(1280, 720, PixelFormat.Nv12, ColorMatrix.Auto, ColorRange.Unspecified, 1280, 720, PixelFormat.Bgra32);
+        Assert.Equal(YcbcrMatrix.Bt709, hdAuto.SrcMatrix);
+        Assert.Equal(ColorRange.Limited, hdAuto.SrcRange);
+
+        var sdFull = SwsPlan.KeyFor(640, 480, PixelFormat.Nv12, ColorMatrix.Auto, ColorRange.Full, 640, 480, PixelFormat.Bgra32);
+        Assert.Equal(YcbcrMatrix.Bt601, sdFull.SrcMatrix);
+        Assert.Equal(ColorRange.Full, sdFull.SrcRange);
+
+        var rgbA = SwsPlan.KeyFor(640, 480, PixelFormat.Bgra32, ColorMatrix.Bt601, ColorRange.Limited, 320, 240, PixelFormat.Rgba32);
+        var rgbB = SwsPlan.KeyFor(640, 480, PixelFormat.Bgra32, ColorMatrix.Bt2020, ColorRange.Full, 320, 240, PixelFormat.Rgba32);
+        Assert.Equal(SwsPlanDecision.Reuse, SwsPlan.Decide(rgbA, rgbB));
     }
 }

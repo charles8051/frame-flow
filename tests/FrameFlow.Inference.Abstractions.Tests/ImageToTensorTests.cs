@@ -639,11 +639,11 @@ public sealed class ImageToTensorTests
     }
 
     [Fact]
-    public void Options_DefaultToBt601Limited_AndRefuseAnUndefinedYuvMode()
+    public void Options_DefaultToFrameMetadata_AndRefuseAnUndefinedYuvMode()
     {
         var options = new ImageToTensorOptions(4, 4);
 
-        Assert.Equal((YuvMatrix.Bt601, YuvRange.Limited), (options.YuvMatrix, options.YuvRange));
+        Assert.Equal(((YuvMatrix?)null, (YuvRange?)null), (options.YuvMatrix, options.YuvRange));
         Assert.Throws<ArgumentException>(() => ImageToTensor.ValidateOptions(options with { YuvMatrix = (YuvMatrix)7 }));
         Assert.Throws<ArgumentException>(() => ImageToTensor.ValidateOptions(options with { YuvRange = (YuvRange)7 }));
     }

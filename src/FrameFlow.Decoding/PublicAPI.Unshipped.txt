@@ -107,6 +107,8 @@ FrameFlow.Decoding.GpuVideoFrame
 FrameFlow.Decoding.GpuVideoFrame.AddRef() -> FrameFlow.Media.IVideoFrame!
 FrameFlow.Decoding.GpuVideoFrame.AsCpu() -> FrameFlow.Media.CpuFrameData?
 FrameFlow.Decoding.GpuVideoFrame.Backend.get -> FrameFlow.Media.HardwareDecodeBackendKind
+FrameFlow.Decoding.GpuVideoFrame.ColorMatrix.get -> FrameFlow.Media.ColorMatrix
+FrameFlow.Decoding.GpuVideoFrame.ColorRange.get -> FrameFlow.Media.ColorRange
 FrameFlow.Decoding.GpuVideoFrame.Dispose() -> void
 FrameFlow.Decoding.GpuVideoFrame.Duration.get -> System.TimeSpan
 FrameFlow.Decoding.GpuVideoFrame.Format.get -> FrameFlow.Media.PixelFormat

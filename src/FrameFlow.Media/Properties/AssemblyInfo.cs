@@ -36,3 +36,11 @@ using System.Runtime.CompilerServices;
 // The decoder's and the presenters' tests check the matrix each converts with (#841).
 [assembly: InternalsVisibleTo("FrameFlow.Decoding.Tests")]
 [assembly: InternalsVisibleTo("FrameFlow.Avalonia.Windows.Tests")]
+
+// Inference, encoding, and video conversion share YcbcrMatrices and YuvConversion (#388).
+[assembly: InternalsVisibleTo("FrameFlow.Inference.Abstractions")]
+[assembly: InternalsVisibleTo("FrameFlow.Inference.D3D12")]
+[assembly: InternalsVisibleTo("FrameFlow.Inference.Abstractions.Tests")]
+[assembly: InternalsVisibleTo("FrameFlow.Inference.D3D12.Tests")]
+[assembly: InternalsVisibleTo("FrameFlow.Encoding.Tests")]
+[assembly: InternalsVisibleTo("FrameFlow.Video.Tests")]

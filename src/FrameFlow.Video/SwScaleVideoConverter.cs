@@ -1,6 +1,7 @@
 // Copyright 2026 Charles Lee
 // SPDX-License-Identifier: AGPL-3.0-only
 
+using FrameFlow.Decoding.Core;
 using FrameFlow.Media;
 using FrameFlow.Media.Core;
 using FrameFlow.Media.Diagnostics;
@@ -81,11 +82,14 @@ internal sealed unsafe class SwScaleVideoConverter : IVideoConverter
                 cpuData,
                 static (planes, src) => CopyPackedIdentity(planes, src),
                 sampleAspectRatio: source.SampleAspectRatio,
-                rotation: source.Rotation
+                rotation: source.Rotation,
+                colorRange: source.ColorRange,
+                colorMatrix: source.ColorMatrix
             );
         }
 
-        EnsureSwsContext(srcWidth, srcHeight, srcFormat, dstWidth, dstHeight, dstFormat);
+        EnsureSwsContext(
+            srcWidth, srcHeight, srcFormat, source.ColorMatrix, source.ColorRange, dstWidth, dstHeight, dstFormat);
 
         // The output is a single packed plane, 4 bpp for both Bgra32 and
         // Rgba32, tightly packed: the factory's layout, which avoids
@@ -196,15 +200,19 @@ internal sealed unsafe class SwScaleVideoConverter : IVideoConverter
         int srcWidth,
         int srcHeight,
         PixelFormat srcFormat,
+        ColorMatrix srcMatrix,
+        ColorRange srcRange,
         int dstWidth,
         int dstHeight,
         PixelFormat dstFormat
     )
     {
-        var requested = new SwsConfigKey(
+        var requested = SwsPlan.KeyFor(
             srcWidth,
             srcHeight,
             srcFormat,
+            srcMatrix,
+            srcRange,
             dstWidth,
             dstHeight,
             dstFormat
@@ -248,15 +256,13 @@ internal sealed unsafe class SwScaleVideoConverter : IVideoConverter
             );
         }
 
-        if (IsYuvFormat(srcFormat) && (dstFormat is PixelFormat.Bgra32 or PixelFormat.Rgba32))
+        if (SwsPlan.IsYuvFormat(srcFormat) && (dstFormat is PixelFormat.Bgra32 or PixelFormat.Rgba32))
         {
-            var ycbcr = YcbcrMatrices.Unsignalled(srcHeight);
-            int swsCs = ycbcr == YcbcrMatrix.Bt709 ? 1 /* SWS_CS_ITU709 */ : 5 /* SWS_CS_ITU601 */;
-            nint coefficients = FFSwScale.sws_getCoefficients(swsCs);
+            nint coefficients = FFSwScale.sws_getCoefficients(BgraConversionInput.SwsMatrix(requested.SrcMatrix));
             int rc = FFSwScale.sws_setColorspaceDetails(
                 ctx,
                 coefficients,
-                0,
+                ColorRanges.IsFull(requested.SrcRange) ? 1 : 0,
                 FFSwScale.sws_getCoefficients(FFSwScale.SwsCsDefault),
                 0,
                 0,
@@ -275,9 +281,6 @@ internal sealed unsafe class SwScaleVideoConverter : IVideoConverter
         _sws = new SwsContextHandle(ctx);
         _configKey = requested;
     }
-
-    private static bool IsYuvFormat(PixelFormat format) =>
-        format is PixelFormat.Yuv420P or PixelFormat.Nv12 or PixelFormat.Yuyv422 or PixelFormat.Uyvy422;
 
     private static int MapToAvPixelFormat(PixelFormat format) =>
         format switch

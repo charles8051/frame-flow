@@ -27,7 +27,9 @@ public sealed class CloneCpuTests
                 Pattern(planes.Y, 1);
                 Pattern(planes.U, 101);
                 Pattern(planes.V, 201);
-            }
+            },
+            colorRange: ColorRange.Full,
+            colorMatrix: ColorMatrix.Bt709
         );
 
         using var clone = source.CloneCpu();
@@ -38,6 +40,8 @@ public sealed class CloneCpuTests
         Assert.Equal(height, clone.Height);
         Assert.Equal(source.Pts, clone.Pts);
         Assert.Equal(source.Duration, clone.Duration);
+        Assert.Equal(ColorRange.Full, clone.ColorRange);
+        Assert.Equal(ColorMatrix.Bt709, clone.ColorMatrix);
 
         var expected = source.ToCpu();
         var actual = clone.ToCpu();

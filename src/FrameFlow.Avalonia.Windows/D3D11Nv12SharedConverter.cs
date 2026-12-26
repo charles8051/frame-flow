@@ -215,7 +215,7 @@ internal sealed class D3D11Nv12SharedConverter : IViewSizedRing, IDisposable
             float  yX     = Read(LumaTex, centre).r;
             float2 cbcr   = Read(ChromaTex, centre).rg;
 
-            // Studio (limited) range bias + scale for the texture's sample format (YuvLevels).
+            // Luma/chroma bias + scale for the texture's sample format and range (YuvLevels).
             float Y = (yX     - YOffset) * YScale;
             float U = (cbcr.x - COffset) * CScale;
             float V = (cbcr.y - COffset) * CScale;
@@ -266,7 +266,7 @@ internal sealed class D3D11Nv12SharedConverter : IViewSizedRing, IDisposable
     private readonly ID3D11SamplerState _sampler;
     private readonly ID3D11RasterizerState _rasterizer;
     private readonly ID3D11Buffer _constants; // the shader's YuvLevels, ShaderSampling and YcbcrCoefficients (ConvertConstants)
-    private readonly YuvLevels _yuvLevels; // for the texture's sample format
+    private readonly YuvSampleFormat _sampleFormat; // the texture's sample format
 
     // ── Sized by the frame — replaced together by TryResize ──
     private Staging _staging; // SHAREABLE shader-readable copy target for the decode slice
@@ -303,11 +303,11 @@ internal sealed class D3D11Nv12SharedConverter : IViewSizedRing, IDisposable
     /// </summary>
     public SourceRect Source { get; private set; }
 
-    /// <summary>
-    /// The matrix the frame converts with (#841): <see cref="FrameFlow.Decoding.GpuVideoFrame"/>'s, which the
-    /// CPU path converts the same frame with. BT.709 until <see cref="SetMatrix"/> sets another.
-    /// </summary>
+    /// <summary>The matrix the frame converts with (#841): BT.709 until <see cref="SetColorSpace"/> sets another.</summary>
     public YcbcrMatrix Matrix { get; private set; } = YcbcrMatrix.Bt709;
+
+    /// <summary>The sample range the frame converts with (#388): limited until <see cref="SetColorSpace"/> sets another.</summary>
+    public FrameFlow.Media.ColorRange Range { get; private set; } = FrameFlow.Media.ColorRange.Limited;
 
     /// <summary>The decode texture's format, NV12 or P010, which the staging texture and views are built for.</summary>
     public FrameFlow.Media.PixelFormat InputFormat { get; }
@@ -517,7 +517,7 @@ internal sealed class D3D11Nv12SharedConverter : IViewSizedRing, IDisposable
         // when that mode was asked for; the shader mode keeps the binding it always had.
         _staging = CreateStaging(width, height, srcFormat, videoProcessorInput: output.SuperResolution);
 
-        _yuvLevels = YuvLevels.For(samples);
+        _sampleFormat = samples;
         _constants = CreateConstantsBuffer(_device, Constants(new RingSize(output.Width, output.Height)));
         _deferred = _device.CreateDeferredContext();
 
@@ -725,34 +725,24 @@ internal sealed class D3D11Nv12SharedConverter : IViewSizedRing, IDisposable
             _videoContext!.VideoProcessorSetStreamSourceRect(_videoProcessor, 0, true, ProcessorSourceRect());
     }
 
-    /// <summary>
-    /// Sets the matrix the frame converts to RGB with (#841). The shader reads it from its constants,
-    /// and the video processor mode as its stream's colour space. Takes effect from the next
-    /// <see cref="ConvertInto"/>.
-    /// </summary>
-    public void SetMatrix(YcbcrMatrix matrix)
+    /// <summary>Sets the matrix and sample range the frame converts to RGB with (#388, #841).</summary>
+    public void SetColorSpace(YcbcrMatrix matrix, FrameFlow.Media.ColorRange range)
     {
-        if (_disposed || matrix == Matrix)
+        var resolved = ColorRanges.Resolve(range);
+        if (_disposed || (matrix == Matrix && resolved == Range))
             return;
-
         Matrix = matrix;
+        Range = resolved;
         UpdateConstants();
         if (_videoProcessor is not null)
-            _videoContext!.VideoProcessorSetStreamColorSpace1(_videoProcessor, 0, ProcessorColorSpace(matrix));
+            _videoContext!.VideoProcessorSetStreamColorSpace1(_videoProcessor, 0, ProcessorColorSpace(matrix, resolved));
     }
 
-    /// <summary>
-    /// The video processor's stream colour space for <paramref name="matrix"/>: studio range, G22, with
-    /// the matrix's primaries. DXGI names no FCC or SMPTE 240M space, so those take the nearest of
-    /// BT.601 and BT.709 by their luma weights.
-    /// </summary>
-    internal static ColorSpaceType ProcessorColorSpace(YcbcrMatrix matrix) =>
-        matrix switch
-        {
-            YcbcrMatrix.Bt601 or YcbcrMatrix.Fcc => ColorSpaceType.YcbcrStudioG22LeftP601,
-            YcbcrMatrix.Bt2020 => ColorSpaceType.YcbcrStudioG22LeftP2020,
-            _ => ColorSpaceType.YcbcrStudioG22LeftP709,
-        };
+    /// <summary>Sets the matrix the frame converts to RGB with (#841), preserving the current sample range.</summary>
+    public void SetMatrix(YcbcrMatrix matrix) => SetColorSpace(matrix, Range);
+
+    internal static ColorSpaceType ProcessorColorSpace(YcbcrMatrix matrix, FrameFlow.Media.ColorRange range = FrameFlow.Media.ColorRange.Limited) =>
+        DxgiColorSpaces.For(matrix, range);
 
     /// <summary>The video processor's source rectangle for <see cref="Source"/>: whole pixels, inside the frame.</summary>
     private Vortice.RawRect ProcessorSourceRect()
@@ -765,7 +755,7 @@ internal sealed class D3D11Nv12SharedConverter : IViewSizedRing, IDisposable
     }
 
     private ConvertConstants Constants(RingSize ring) =>
-        new(_yuvLevels, ShaderSampling.For(Source, Width, Height, ring), YcbcrCoefficients.For(Matrix));
+        new(YuvLevels.For(_sampleFormat, Range), ShaderSampling.For(Source, Width, Height, ring), YcbcrCoefficients.For(Matrix));
 
     /// <summary>
     /// Writes the shader's constants for the frame's size, the source part and the ring. The command
@@ -858,7 +848,7 @@ internal sealed class D3D11Nv12SharedConverter : IViewSizedRing, IDisposable
             // full-range RGB, both G22. For BT.709 the only difference between the modes is the
             // scaler; for another matrix the driver may also map the stream's primaries to BT.709.
             var processor = _videoProcessor!;
-            _videoContext.VideoProcessorSetStreamColorSpace1(processor, 0, ProcessorColorSpace(Matrix));
+            _videoContext.VideoProcessorSetStreamColorSpace1(processor, 0, ProcessorColorSpace(Matrix, Range));
             _videoContext.VideoProcessorSetOutputColorSpace1(processor, ColorSpaceType.RgbFullG22NoneP709);
             _videoContext.VideoProcessorSetStreamFrameFormat(processor, 0, VideoFrameFormat.Progressive);
             _videoContext.VideoProcessorSetStreamAutoProcessingMode(processor, 0, false);

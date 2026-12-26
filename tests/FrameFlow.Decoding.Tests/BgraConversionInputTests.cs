@@ -45,6 +45,37 @@ public sealed class BgraConversionInputTests
         Assert.Equal(fullRange, BgraConversionInput.For((int)AVPixelFormat.AV_PIX_FMT_YUV420P, (int)range, YcbcrMatrix.Bt709).FullRange);
     }
 
+    [Theory]
+    [InlineData(AVColorRange.AVCOL_RANGE_JPEG, ColorRange.Full)]
+    [InlineData(AVColorRange.AVCOL_RANGE_MPEG, ColorRange.Limited)]
+    [InlineData(AVColorRange.AVCOL_RANGE_UNSPECIFIED, ColorRange.Unspecified)]
+    [InlineData((AVColorRange)99, ColorRange.Unspecified)]
+    public void RangeFor_MapsAvColorRange(AVColorRange avRange, ColorRange expected)
+    {
+        Assert.Equal(expected, BgraConversionInput.RangeFor((int)avRange));
+    }
+
+    [Fact]
+    public void UploadTagsFor_UsesBt601LimitedForRgb_AndResolvedMetadataForYuv()
+    {
+        Assert.Equal(
+            (AVColorSpace.AVCOL_SPC_SMPTE170M, AVColorRange.AVCOL_RANGE_MPEG),
+            BgraConversionInput.UploadTagsFor(PixelFormat.Bgra32, ColorMatrix.Bt2020, ColorRange.Full, 1080));
+        Assert.Equal(
+            (AVColorSpace.AVCOL_SPC_SMPTE170M, AVColorRange.AVCOL_RANGE_MPEG),
+            BgraConversionInput.UploadTagsFor(PixelFormat.Rgba32, ColorMatrix.Bt709, ColorRange.Full, 720));
+
+        Assert.Equal(
+            (AVColorSpace.AVCOL_SPC_BT2020_NCL, AVColorRange.AVCOL_RANGE_JPEG),
+            BgraConversionInput.UploadTagsFor(PixelFormat.Nv12, ColorMatrix.Bt2020, ColorRange.Full, 480));
+        Assert.Equal(
+            (AVColorSpace.AVCOL_SPC_BT709, AVColorRange.AVCOL_RANGE_MPEG),
+            BgraConversionInput.UploadTagsFor(PixelFormat.Yuv420P, ColorMatrix.Auto, ColorRange.Unspecified, 1080));
+        Assert.Equal(
+            (AVColorSpace.AVCOL_SPC_SMPTE170M, AVColorRange.AVCOL_RANGE_MPEG),
+            BgraConversionInput.UploadTagsFor(PixelFormat.Yuv420P, ColorMatrix.Auto, ColorRange.Limited, 480));
+    }
+
     /// <summary>
     /// The matrix each <c>AVColorSpace</c> signals, or none. Every member of the enum is here, and
     /// <see cref="EveryColorSpaceHasARow"/> fails when FFmpeg adds one, so a new value is a

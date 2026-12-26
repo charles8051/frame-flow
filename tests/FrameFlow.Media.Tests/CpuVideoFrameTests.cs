@@ -51,6 +51,30 @@ public sealed class CpuVideoFrameTests
         Assert.Equal(TimeSpan.FromSeconds(3.5), frame.Pts);
         Assert.Equal(TimeSpan.FromMilliseconds(40), frame.Duration);
         Assert.Equal(24, frame.Stride);
+        Assert.Equal(ColorRange.Unspecified, frame.ColorRange);
+        Assert.Equal(ColorMatrix.Auto, frame.ColorMatrix);
+    }
+
+    [Fact]
+    public void Create_AndOnTimeline_CarryColorMetadata()
+    {
+        using var frame = CpuVideoFrame.Create(
+            PixelFormat.Nv12,
+            4,
+            2,
+            TimeSpan.Zero,
+            TimeSpan.Zero,
+            0,
+            static (_, _) => { },
+            colorRange: ColorRange.Full,
+            colorMatrix: ColorMatrix.Bt2020
+        );
+        using var reTimed = frame.OnTimeline(FrameFlow.Graph.TimelineId.Next());
+
+        Assert.Equal(ColorRange.Full, frame.ColorRange);
+        Assert.Equal(ColorMatrix.Bt2020, frame.ColorMatrix);
+        Assert.Equal(ColorRange.Full, reTimed.ColorRange);
+        Assert.Equal(ColorMatrix.Bt2020, reTimed.ColorMatrix);
     }
 
     [Fact]

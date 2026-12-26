@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 using System.Collections.ObjectModel;
+using FrameFlow.Media;
 
 namespace FrameFlow.Encoding;
 
@@ -73,6 +74,20 @@ public sealed record H264EncoderOptions
     /// (≈ one keyframe per second at 30&#160;fps).
     /// </summary>
     public int GopSize { get; init; } = 30;
+
+    /// <summary>
+    /// Output YCbCr matrix (#388). Defaults to <see cref="ColorMatrix.Bt709"/>. Set to
+    /// <see cref="ColorMatrix.Auto"/> to inherit from the first frame (falling back to the height
+    /// size rule).
+    /// </summary>
+    public ColorMatrix ColorMatrix { get; init; } = ColorMatrix.Bt709;
+
+    /// <summary>
+    /// Output YUV sample range (#388). Defaults to <see cref="ColorRange.Limited"/>. Set to
+    /// <see cref="ColorRange.Unspecified"/> to inherit from the first frame (falling back to
+    /// limited).
+    /// </summary>
+    public ColorRange ColorRange { get; init; } = ColorRange.Limited;
 
     /// <summary>
     /// Pins the FFmpeg encoder by name. Leave <see langword="null"/> (the default) to

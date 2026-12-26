@@ -46,7 +46,7 @@ public sealed class D3D11CpuConversionAgreementTests(ITestOutputHelper output)
             using var compositor = new D3D11CompositorSide(texture);
 
             // As the presenter does for every frame.
-            converter.SetMatrix(frame.Matrix);
+            converter.SetColorSpace(frame.Matrix, frame.ColorRange);
             Assert.True(converter.ConvertInto(0, texture, slice));
             var shader = compositor.Read(converter.GetSharedHandle(0), frame.Width, frame.Height);
 

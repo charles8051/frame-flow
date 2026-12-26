@@ -1,4 +1,6 @@
 using FrameFlow.Inference.Core;
+using FrameFlow.Media;
+using FrameFlow.Media.Core;
 using Xunit;
 
 namespace FrameFlow.Inference.Abstractions.Tests;
@@ -15,6 +17,7 @@ public sealed class YuvToRgbTests
     [Theory]
     [InlineData(YuvMatrix.Bt601, 1.402, 0.344136, 0.714136, 1.772)]
     [InlineData(YuvMatrix.Bt709, 1.5748, 0.187324, 0.468124, 1.8556)]
+    [InlineData(YuvMatrix.Bt2020, 1.4746, 0.164553, 0.571353, 1.8814)]
     public void TheMatrix_HasItsStandardsCoefficients(
         YuvMatrix matrix, double redFromCr, double greenFromCb, double greenFromCr, double blueFromCb)
     {
@@ -67,6 +70,30 @@ public sealed class YuvToRgbTests
         Assert.Equal(0, Luma(c, 0), 1e-9);
         Assert.Equal(1, Luma(c, 1023 * P010Code), 1e-9);
         Assert.Equal(0, Chroma(c, 512 * P010Code), 1e-9);
+    }
+
+    [Fact]
+    public void Resolve_UsesFrameMetadataAndHeightRule_UnlessOptionsOverride()
+    {
+        var defaults = new ImageToTensorOptions(8, 8);
+
+        Assert.Equal(
+            (YcbcrMatrix.Bt601, ColorRange.Limited),
+            YuvToRgb.Resolve(defaults, ColorMatrix.Auto, ColorRange.Unspecified, 480));
+        Assert.Equal(
+            (YcbcrMatrix.Bt709, ColorRange.Full),
+            YuvToRgb.Resolve(defaults, ColorMatrix.Auto, ColorRange.Full, 1080));
+        Assert.Equal(
+            (YcbcrMatrix.Bt2020, ColorRange.Full),
+            YuvToRgb.Resolve(defaults, ColorMatrix.Bt2020, ColorRange.Full, 480));
+        Assert.Equal(
+            (YcbcrMatrix.Fcc, ColorRange.Limited),
+            YuvToRgb.Resolve(defaults, ColorMatrix.Fcc, ColorRange.Limited, 720));
+
+        var pinned = defaults with { YuvMatrix = YuvMatrix.Bt601, YuvRange = YuvRange.Limited };
+        Assert.Equal(
+            (YcbcrMatrix.Bt601, ColorRange.Limited),
+            YuvToRgb.Resolve(pinned, ColorMatrix.Bt2020, ColorRange.Full, 1080));
     }
 
     [Fact]

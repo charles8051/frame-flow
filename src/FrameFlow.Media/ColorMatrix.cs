@@ -29,4 +29,10 @@ public enum ColorMatrix
 
     /// <summary>ITU-R BT.2020 non-constant luminance, whatever the stream signals.</summary>
     Bt2020,
+
+    /// <summary>The FCC 1953 NTSC matrix, whatever the stream signals.</summary>
+    Fcc,
+
+    /// <summary>SMPTE 240M, whatever the stream signals.</summary>
+    Smpte240M,
 }

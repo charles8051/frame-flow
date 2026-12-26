@@ -163,3 +163,22 @@ tens of levels on saturated colour.
   shader does not do.
 - Unchanged: limited range and SDR for every frame. Full range and HDR transfer are still separate
   work (#388, #548).
+
+## Amended: colour range on frames and presenters (#388)
+
+**Colour range is carried on `IVideoFrame` / `GpuVideoFrame` and applied by both presenters.**
+The presenters no longer assume limited/studio range for every frame.
+
+- `FrameFlow.Media.ColorRange` (`Unspecified`, `Limited`, `Full`) and the expanded
+  `FrameFlow.Media.ColorMatrix` (`Fcc`, `Smpte240M`) sit on `IVideoFrame` (defaulting to
+  `Unspecified` and `Auto`), carried by `CpuVideoFrame`, `GpuVideoFrame`, and `CameraVideoFrame`.
+- `FrameFlow.Media.Core.YuvConversion` and `ColorRanges` hold the single pure conversion formula
+  shared by `YuvLevels`, `YcbcrCoefficients`, and `FrameFlow.Inference.Core.YuvToRgb`.
+- `D3D11Nv12SharedConverter.SetColorSpace(matrix, range)` and `D3D12YuvSharedConverter.ConvertInto`
+  apply both matrix and range in the shaders, and `DxgiColorSpaces.For(matrix, range)` selects the
+  matching full-range or studio-range `ColorSpaceType` for the D3D11 video processor.
+- `ImageToTensorOptions.YuvMatrix` and `YuvRange` default to `null` so device-side tensor stages
+  follow each frame's metadata (and height size rule) unless overridden.
+- `H264EncoderOptions` keeps `Bt709` / `Limited` defaults via `EncoderColorSpec`, and setting
+  `Auto` / `Unspecified` inherits the first frame's metadata.
+- Unchanged: HDR transfer functions are still converted as SDR (#548).

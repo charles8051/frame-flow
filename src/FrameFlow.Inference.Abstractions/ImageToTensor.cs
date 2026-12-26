@@ -202,7 +202,8 @@ public static class ImageToTensor
 
         if (!Enum.IsDefined(options.Fit) || !Enum.IsDefined(options.Sampling)
             || !Enum.IsDefined(options.Layout) || !Enum.IsDefined(options.ChannelOrder)
-            || !Enum.IsDefined(options.YuvMatrix) || !Enum.IsDefined(options.YuvRange)
+            || (options.YuvMatrix is { } yuvMatrix && !Enum.IsDefined(yuvMatrix))
+            || (options.YuvRange is { } yuvRange && !Enum.IsDefined(yuvRange))
             || !Enum.IsDefined(options.Border))
         {
             throw new ArgumentException($"The options name an undefined mode: {options}.", nameof(options));

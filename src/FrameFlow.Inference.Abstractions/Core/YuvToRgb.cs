@@ -1,12 +1,15 @@
 // Copyright 2026 Charles Lee
 // SPDX-License-Identifier: AGPL-3.0-only
 
+using FrameFlow.Media;
+using FrameFlow.Media.Core;
+
 namespace FrameFlow.Inference.Core;
 
 /// <summary>
 /// How a stage that reads YUV samples turns them into RGB: the levels its range sets at its bit
-/// depth, and its matrix's coefficients. Pure: a matrix, a range and how the stage reads a sample
-/// in, eight numbers out. Shared by every device-side stage, whatever its GPU API.
+/// depth, and its matrix's coefficients. Pure: delegates to <see cref="YuvConversion"/> so every
+/// presenter and device-side stage shares one formula (#388).
 /// </summary>
 /// <remarks>
 /// With <c>s</c> a sample as the stage reads it, <c>Y' = (s - YOffset) · YScale</c> runs 0 to 1 and
@@ -23,6 +26,41 @@ internal readonly record struct YuvToRgb(
     double GreenFromCr,
     double BlueFromCb)
 {
+    /// <summary>
+    /// Resolves the matrix and range a YUV stage uses: explicit <paramref name="options"/> override
+    /// frame metadata; otherwise the frame's <paramref name="frameMatrix"/> (with the height rule)
+    /// and <paramref name="frameRange"/> (treating unspecified as limited) apply (#388).
+    /// </summary>
+    public static (YcbcrMatrix Matrix, ColorRange Range) Resolve(
+        ImageToTensorOptions options, ColorMatrix frameMatrix, ColorRange frameRange, int frameHeight)
+    {
+        var matrix = options.YuvMatrix switch
+        {
+            null => YcbcrMatrices.Resolve(frameMatrix, frameHeight),
+            YuvMatrix.Bt601 => YcbcrMatrix.Bt601,
+            YuvMatrix.Bt709 => YcbcrMatrix.Bt709,
+            YuvMatrix.Bt2020 => YcbcrMatrix.Bt2020,
+            var other => throw new ArgumentOutOfRangeException(nameof(options), other, "Undefined YUV matrix."),
+        };
+        var range = options.YuvRange switch
+        {
+            null => ColorRanges.Resolve(frameRange),
+            YuvRange.Limited => ColorRange.Limited,
+            YuvRange.Full => ColorRange.Full,
+            var other => throw new ArgumentOutOfRangeException(nameof(options), other, "Undefined YUV range."),
+        };
+        return (matrix, range);
+    }
+
+    /// <summary>Creates coefficients directly from canonical frame colour types.</summary>
+    public static YuvToRgb Create(YcbcrMatrix matrix, ColorRange range, int bitDepth, double codeValue)
+    {
+        var c = YuvConversion.Create(matrix, range, bitDepth, codeValue);
+        return new YuvToRgb(
+            c.YOffset, c.YScale, c.COffset, c.CScale,
+            c.RedFromCr, c.GreenFromCb, c.GreenFromCr, c.BlueFromCb);
+    }
+
     /// <param name="matrix">The matrix.</param>
     /// <param name="range">The range, whose levels scale with <paramref name="bitDepth"/>.</param>
     /// <param name="bitDepth">The samples' bit depth, 8 to 16.</param>
@@ -32,37 +70,19 @@ internal readonly record struct YuvToRgb(
     /// </param>
     public static YuvToRgb Create(YuvMatrix matrix, YuvRange range, int bitDepth, double codeValue)
     {
-        var (kr, kb) = matrix switch
+        var ycbcr = matrix switch
         {
-            YuvMatrix.Bt601 => (0.299, 0.114),
-            YuvMatrix.Bt709 => (0.2126, 0.0722),
+            YuvMatrix.Bt601 => YcbcrMatrix.Bt601,
+            YuvMatrix.Bt709 => YcbcrMatrix.Bt709,
+            YuvMatrix.Bt2020 => YcbcrMatrix.Bt2020,
             _ => throw new ArgumentOutOfRangeException(nameof(matrix), matrix, "Undefined YUV matrix."),
         };
-        bool limited = range switch
+        var colorRange = range switch
         {
-            YuvRange.Limited => true,
-            YuvRange.Full => false,
+            YuvRange.Limited => ColorRange.Limited,
+            YuvRange.Full => ColorRange.Full,
             _ => throw new ArgumentOutOfRangeException(nameof(range), range, "Undefined YUV range."),
         };
-        if (bitDepth is < 8 or > 16)
-            throw new ArgumentOutOfRangeException(nameof(bitDepth), bitDepth, "The bit depth must be 8 to 16.");
-        if (!double.IsFinite(codeValue) || codeValue <= 0)
-            throw new ArgumentOutOfRangeException(nameof(codeValue), codeValue, "A code's value must be positive.");
-
-        // Limited range is 16 to 235 (chroma 16 to 240) at 8 bits; each extra bit doubles the codes.
-        double step = 1 << (bitDepth - 8);
-        double max = (1 << bitDepth) - 1;
-        double chromaZero = 1 << (bitDepth - 1);
-        double kg = 1 - kr - kb;
-
-        return new YuvToRgb(
-            YOffset: limited ? 16 * step * codeValue : 0,
-            YScale: 1 / ((limited ? 219 * step : max) * codeValue),
-            COffset: chromaZero * codeValue,
-            CScale: 1 / ((limited ? 224 * step : max) * codeValue),
-            RedFromCr: 2 * (1 - kr),
-            GreenFromCb: 2 * kb * (1 - kb) / kg,
-            GreenFromCr: 2 * kr * (1 - kr) / kg,
-            BlueFromCb: 2 * (1 - kb));
+        return Create(ycbcr, colorRange, bitDepth, codeValue);
     }
 }

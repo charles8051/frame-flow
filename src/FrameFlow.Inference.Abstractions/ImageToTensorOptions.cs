@@ -84,16 +84,19 @@ public sealed record ImageToTensorOptions
 
     /// <summary>
     /// The matrix a YUV frame's samples are converted to RGB with. Defaults to
-    /// <see cref="YuvMatrix.Bt601"/>. Read by stages that take YUV frames; <see cref="ImageToTensor"/>
-    /// takes RGB frames and does not use it.
+    /// <see langword="null"/>, which uses the frame's <see cref="Media.IVideoFrame.ColorMatrix"/>
+    /// (falling back to BT.709 at 720 rows or more and BT.601 below) (#388). Read by stages that
+    /// take YUV frames; <see cref="ImageToTensor"/> takes RGB frames and does not use it.
     /// </summary>
-    public YuvMatrix YuvMatrix { get; init; } = YuvMatrix.Bt601;
+    public YuvMatrix? YuvMatrix { get; init; }
 
     /// <summary>
-    /// The range a YUV frame's samples cover. Defaults to <see cref="YuvRange.Limited"/>. Read by
-    /// stages that take YUV frames; <see cref="ImageToTensor"/> takes RGB frames and does not use it.
+    /// The range a YUV frame's samples cover. Defaults to <see langword="null"/>, which uses the
+    /// frame's <see cref="Media.IVideoFrame.ColorRange"/> (treating unspecified as limited) (#388).
+    /// Read by stages that take YUV frames; <see cref="ImageToTensor"/> takes RGB frames and does
+    /// not use it.
     /// </summary>
-    public YuvRange YuvRange { get; init; } = YuvRange.Limited;
+    public YuvRange? YuvRange { get; init; }
 
     /// <summary>The number of elements the tensor holds: <c>3 · Width · Height</c>.</summary>
     public int ElementCount => 3 * Width * Height;

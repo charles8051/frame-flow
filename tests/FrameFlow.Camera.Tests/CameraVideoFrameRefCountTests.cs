@@ -43,4 +43,19 @@ public sealed class CameraVideoFrameRefCountTests
         Assert.Equal(0, lease.RefCount);
         Assert.Throws<ObjectDisposedException>(() => second.Width);
     }
+
+    [Fact]
+    public void ColorMetadata_DefaultsToUnspecifiedAndAuto_AndAcceptsExplicitValues()
+    {
+        using var defaultFrame = new CameraVideoFrame(new FakeCameraFrame());
+        Assert.Equal(FrameFlow.Media.ColorRange.Unspecified, defaultFrame.ColorRange);
+        Assert.Equal(FrameFlow.Media.ColorMatrix.Auto, defaultFrame.ColorMatrix);
+
+        using var taggedFrame = new CameraVideoFrame(
+            new FakeCameraFrame(),
+            FrameFlow.Media.ColorRange.Full,
+            FrameFlow.Media.ColorMatrix.Bt601);
+        Assert.Equal(FrameFlow.Media.ColorRange.Full, taggedFrame.ColorRange);
+        Assert.Equal(FrameFlow.Media.ColorMatrix.Bt601, taggedFrame.ColorMatrix);
+    }
 }

@@ -45,15 +45,41 @@ public sealed class YcbcrMatricesTests
     [InlineData(ColorMatrix.Bt601, nameof(YcbcrMatrix.Bt601))]
     [InlineData(ColorMatrix.Bt709, nameof(YcbcrMatrix.Bt709))]
     [InlineData(ColorMatrix.Bt2020, nameof(YcbcrMatrix.Bt2020))]
+    [InlineData(ColorMatrix.Fcc, nameof(YcbcrMatrix.Fcc))]
+    [InlineData(ColorMatrix.Smpte240M, nameof(YcbcrMatrix.Smpte240M))]
     public void AFixedChoiceReplacesTheTagAndTheSizeRule(ColorMatrix choice, string expectedName)
     {
         var expected = Enum.Parse<YcbcrMatrix>(expectedName);
         foreach (int height in new[] { 480, 1080 })
         {
             Assert.Equal(expected, YcbcrMatrices.Resolve(choice, signalled: null, height));
+            Assert.Equal(expected, YcbcrMatrices.Resolve(choice, height));
             foreach (var signalled in Enum.GetValues<YcbcrMatrix>())
                 Assert.Equal(expected, YcbcrMatrices.Resolve(choice, signalled, height));
         }
+    }
+
+    [Fact]
+    public void ToColorMatrix_RoundTripsEveryYcbcrMatrix()
+    {
+        foreach (var matrix in Enum.GetValues<YcbcrMatrix>())
+        {
+            var publicMatrix = YcbcrMatrices.ToColorMatrix(matrix);
+            Assert.Equal(matrix, YcbcrMatrices.Resolve(publicMatrix, 480));
+            Assert.Equal(matrix, YcbcrMatrices.Resolve(publicMatrix, 1080));
+        }
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => YcbcrMatrices.ToColorMatrix((YcbcrMatrix)99));
+    }
+
+    [Theory]
+    [InlineData(ColorRange.Unspecified, false, ColorRange.Limited)]
+    [InlineData(ColorRange.Limited, false, ColorRange.Limited)]
+    [InlineData(ColorRange.Full, true, ColorRange.Full)]
+    public void ColorRanges_ResolvesUnspecifiedToLimited(ColorRange input, bool isFull, ColorRange resolved)
+    {
+        Assert.Equal(isFull, ColorRanges.IsFull(input));
+        Assert.Equal(resolved, ColorRanges.Resolve(input));
     }
 
     /// <summary>

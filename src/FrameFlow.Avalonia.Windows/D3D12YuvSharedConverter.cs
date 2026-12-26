@@ -523,7 +523,7 @@ internal sealed class D3D12YuvSharedConverter : IViewSizedRing, IDisposable, IAs
         if (subresource != 0)
             throw new NotSupportedException("A frame in a texture array is not supported.");
 
-        return ConvertInto(index, textureHandle, fenceHandle, fenceValue, frame.AddRef, frame.Matrix);
+        return ConvertInto(index, textureHandle, fenceHandle, fenceValue, frame.AddRef, frame.Matrix, frame.ColorRange);
     }
 
     /// <summary>
@@ -535,7 +535,7 @@ internal sealed class D3D12YuvSharedConverter : IViewSizedRing, IDisposable, IAs
     /// </summary>
     internal unsafe bool ConvertInto(
         int index, nint textureHandle, nint fenceHandle, ulong fenceValue, Func<IDisposable> hold,
-        YcbcrMatrix matrix = YcbcrMatrix.Bt709)
+        YcbcrMatrix matrix = YcbcrMatrix.Bt709, ColorRange range = ColorRange.Limited)
     {
         if (_deviceLost || IsDisposed)
             return false;
@@ -553,7 +553,7 @@ internal sealed class D3D12YuvSharedConverter : IViewSizedRing, IDisposable, IAs
         var description = texture.Description;
         var (samples, lumaFormat, chromaFormat) = YuvTextureFormats.For(description.Format);
         var constants = D3D12PresentConstants.Create(
-            samples, (int)description.Width, (int)description.Height, Width, Height, Source, Ring, matrix);
+            samples, (int)description.Width, (int)description.Height, Width, Height, Source, Ring, matrix, range);
         var sized = _sized;
 
         int descriptorOffset = slot.FirstDescriptor * (int)_srvSize;

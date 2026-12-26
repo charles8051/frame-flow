@@ -156,4 +156,42 @@ internal readonly record struct BgraConversionInput(int SourceFormat, bool Split
             YcbcrMatrix.Smpte240M => Smpte240M,
             _ => throw new ArgumentOutOfRangeException(nameof(matrix), matrix, "Undefined matrix."),
         };
+
+    /// <summary>Maps an FFmpeg <c>AVColorRange</c> integer to <see cref="ColorRange"/>.</summary>
+    public static ColorRange RangeFor(int colorRange) =>
+        (AVColorRange)colorRange switch
+        {
+            AVColorRange.AVCOL_RANGE_JPEG => ColorRange.Full,
+            AVColorRange.AVCOL_RANGE_MPEG => ColorRange.Limited,
+            _ => ColorRange.Unspecified,
+        };
+
+    /// <summary>The <c>AVColorSpace</c> tag matching <paramref name="matrix"/>.</summary>
+    public static AVColorSpace AvColorSpace(YcbcrMatrix matrix) =>
+        matrix switch
+        {
+            YcbcrMatrix.Bt601 => AVColorSpace.AVCOL_SPC_SMPTE170M,
+            YcbcrMatrix.Bt709 => AVColorSpace.AVCOL_SPC_BT709,
+            YcbcrMatrix.Bt2020 => AVColorSpace.AVCOL_SPC_BT2020_NCL,
+            YcbcrMatrix.Fcc => AVColorSpace.AVCOL_SPC_FCC,
+            YcbcrMatrix.Smpte240M => AVColorSpace.AVCOL_SPC_SMPTE240M,
+            _ => throw new ArgumentOutOfRangeException(nameof(matrix), matrix, "Undefined matrix."),
+        };
+
+    /// <summary>
+    /// The <c>AVColorSpace</c> and <c>AVColorRange</c> tags to stamp on an uploaded NV12 surface
+    /// for a CPU frame in <paramref name="sourceFormat"/> carrying <paramref name="frameMatrix"/>
+    /// and <paramref name="frameRange"/> (#388).
+    /// </summary>
+    public static (AVColorSpace ColorSpace, AVColorRange ColorRange) UploadTagsFor(
+        PixelFormat sourceFormat, ColorMatrix frameMatrix, ColorRange frameRange, int height)
+    {
+        bool isYuv = sourceFormat is PixelFormat.Yuv420P or PixelFormat.Nv12 or PixelFormat.Yuyv422 or PixelFormat.Uyvy422;
+        if (!isYuv)
+            return (AVColorSpace.AVCOL_SPC_SMPTE170M, AVColorRange.AVCOL_RANGE_MPEG);
+
+        var matrix = YcbcrMatrices.Resolve(frameMatrix, height);
+        var range = ColorRanges.IsFull(frameRange) ? AVColorRange.AVCOL_RANGE_JPEG : AVColorRange.AVCOL_RANGE_MPEG;
+        return (AvColorSpace(matrix), range);
+    }
 }

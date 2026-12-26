@@ -50,6 +50,13 @@ internal static class YcbcrMatrices
         height >= HdRows ? YcbcrMatrix.Bt709 : YcbcrMatrix.Bt601;
 
     /// <summary>
+    /// The matrix a frame <paramref name="height"/> rows tall converts with when it carries
+    /// <paramref name="frameMatrix"/> and no separate signalled tag.
+    /// </summary>
+    public static YcbcrMatrix Resolve(ColorMatrix frameMatrix, int height) =>
+        Resolve(frameMatrix, signalled: null, height);
+
+    /// <summary>
     /// The matrix a frame <paramref name="height"/> rows tall converts with, when it signals
     /// <paramref name="signalled"/> (<see langword="null"/> for none) and the caller chose
     /// <paramref name="choice"/>.
@@ -60,7 +67,21 @@ internal static class YcbcrMatrices
             ColorMatrix.Bt601 => YcbcrMatrix.Bt601,
             ColorMatrix.Bt709 => YcbcrMatrix.Bt709,
             ColorMatrix.Bt2020 => YcbcrMatrix.Bt2020,
+            ColorMatrix.Fcc => YcbcrMatrix.Fcc,
+            ColorMatrix.Smpte240M => YcbcrMatrix.Smpte240M,
             _ => signalled ?? Unsignalled(height),
+        };
+
+    /// <summary>The public <see cref="ColorMatrix"/> value matching <paramref name="matrix"/>.</summary>
+    public static ColorMatrix ToColorMatrix(YcbcrMatrix matrix) =>
+        matrix switch
+        {
+            YcbcrMatrix.Bt601 => ColorMatrix.Bt601,
+            YcbcrMatrix.Bt709 => ColorMatrix.Bt709,
+            YcbcrMatrix.Bt2020 => ColorMatrix.Bt2020,
+            YcbcrMatrix.Fcc => ColorMatrix.Fcc,
+            YcbcrMatrix.Smpte240M => ColorMatrix.Smpte240M,
+            _ => throw new ArgumentOutOfRangeException(nameof(matrix), matrix, "Undefined matrix."),
         };
 
     /// <summary>

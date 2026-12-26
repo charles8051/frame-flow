@@ -153,6 +153,12 @@ public sealed class GpuVideoFrame : IVideoFrame
     public VideoRotation Rotation { get; }
 
     /// <inheritdoc />
+    public ColorRange ColorRange { get; }
+
+    /// <inheritdoc />
+    public ColorMatrix ColorMatrix => YcbcrMatrices.ToColorMatrix(Matrix);
+
+    /// <inheritdoc />
     public TimelineId Timeline { get; }
 
     /// <summary>
@@ -205,7 +211,8 @@ public sealed class GpuVideoFrame : IVideoFrame
         SampleAspectRatio sampleAspectRatio,
         VideoRotation rotation,
         TimelineId timeline,
-        YcbcrMatrix matrix
+        YcbcrMatrix matrix,
+        ColorRange colorRange
     )
     {
         // One hwframe-pool slice is now pinned by this frame (perf survey §A1
@@ -213,6 +220,7 @@ public sealed class GpuVideoFrame : IVideoFrame
         _countsAsLease = true;
         DecodePoolMetrics.OnLeaseAcquired();
         Matrix = matrix;
+        ColorRange = colorRange;
         SampleAspectRatio = sampleAspectRatio.IsKnown ? sampleAspectRatio : SampleAspectRatio.Square;
         Rotation = rotation;
         Timeline = timeline;
@@ -233,6 +241,7 @@ public sealed class GpuVideoFrame : IVideoFrame
         _handle = handle;
         _owner = owner;
         Matrix = like.Matrix;
+        ColorRange = like.ColorRange;
         SampleAspectRatio = like.SampleAspectRatio;
         Rotation = like.Rotation;
         Timeline = timeline;
@@ -361,10 +370,13 @@ public sealed class GpuVideoFrame : IVideoFrame
         ColorMatrix colorMatrix = ColorMatrix.Auto
     )
     {
-        var matrix = BgraConversionInput.MatrixFor(new AvFrameAccessor(ownedAvFrame).ColorSpace, height, colorMatrix);
+        var accessor = new AvFrameAccessor(ownedAvFrame);
+        var matrix = BgraConversionInput.MatrixFor(accessor.ColorSpace, height, colorMatrix);
+        var range = BgraConversionInput.RangeFor(accessor.ColorRange);
         var handle = new FrameHandle(ownedAvFrame);
         return new GpuVideoFrame(
-            handle, width, height, softwareFormat, pts, duration, backend, sampleAspectRatio, rotation, timeline, matrix);
+            handle, width, height, softwareFormat, pts, duration, backend, sampleAspectRatio, rotation, timeline, matrix,
+            range);
     }
 
     /// <inheritdoc/>

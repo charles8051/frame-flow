@@ -140,7 +140,7 @@ internal sealed class H264VideoEncoder : IVideoEncoder, INativeVideoEncoder, IEn
             );
 
         if (!_opened)
-            Open(cpu.Width, cpu.Height);
+            Open(cpu.Width, cpu.Height, frame.ColorMatrix, frame.ColorRange);
 
         if (cpu.Width != _sourceWidth || cpu.Height != _sourceHeight)
         {
@@ -177,7 +177,7 @@ internal sealed class H264VideoEncoder : IVideoEncoder, INativeVideoEncoder, IEn
     // Open
     // ─────────────────────────────────────────────────────────────────
 
-    private void Open(int sourceWidth, int sourceHeight)
+    private void Open(int sourceWidth, int sourceHeight, ColorMatrix frameMatrix, ColorRange frameRange)
     {
         if (sourceWidth <= 0 || sourceHeight <= 0)
             throw new InvalidOperationException(
@@ -213,12 +213,12 @@ internal sealed class H264VideoEncoder : IVideoEncoder, INativeVideoEncoder, IEn
         writer.BitRate = _options.BitRate;
         writer.GopSize = _options.GopSize;
         writer.MaxBFrames = 0; // libopenh264 has no B-frame support.
-        writer.ColorRange = 1; // AVCOL_RANGE_MPEG — matches swscale's limited-range YUV default.
-        // BT.709, as the conversion below writes it. A stream that signals nothing decodes as
-        // BT.709 too (#796), but a tag reaches players that guess otherwise.
-        writer.ColorSpace = 1; // AVCOL_SPC_BT709
-        writer.ColorPrimaries = 1; // AVCOL_PRI_BT709
-        writer.ColorTransfer = 1; // AVCOL_TRC_BT709
+        var color = EncoderColorSpec.Resolve(
+            _options.ColorMatrix, _options.ColorRange, frameMatrix, frameRange, _codedHeight);
+        writer.ColorRange = color.AvColorRange;
+        writer.ColorSpace = color.AvColorSpace;
+        writer.ColorPrimaries = color.AvColorPrimaries;
+        writer.ColorTransfer = color.AvColorTransfer;
         writer.SetTimeBase(_options.FrameRateDenominator, _options.FrameRateNumerator);
         writer.SetFrameRate(_options.FrameRateNumerator, _options.FrameRateDenominator);
         // MP4 requires global headers (SPS/PPS in extradata, not in-band).
@@ -270,23 +270,21 @@ internal sealed class H264VideoEncoder : IVideoEncoder, INativeVideoEncoder, IEn
             throw new InvalidOperationException("sws_getContext (BGRA→YUV420P) failed.");
         _sws = new SwsContextHandle(swsPtr);
 
-        // BT.709 into limited range, in place of the BT.601 sws_getContext starts with. The
-        // stream is tagged BT.709 below, and the decoder and the GPU presenters convert a tagged
-        // frame with its tag, so a recording decodes as written at any size. The source table is
-        // unused: the input is RGB.
+        // Convert into the resolved matrix and range, matching the stream tags above (#388).
+        // The source table is unused: the input is RGB.
         int csRc = FFSwScale.sws_setColorspaceDetails(
             swsPtr,
             FFSwScale.sws_getCoefficients(FFSwScale.SwsCsDefault),
             0,
-            FFSwScale.sws_getCoefficients(FFSwScale.SwsCsItu709),
-            0,
+            FFSwScale.sws_getCoefficients(color.SwsColorSpace),
+            color.FullRange ? 1 : 0,
             0,
             1 << 16,
             1 << 16
         );
         if (csRc < 0)
             throw new InvalidOperationException(
-                $"sws_setColorspaceDetails (BGRA→YUV420P, BT.709) failed: {DescribeError(csRc)}"
+                $"sws_setColorspaceDetails (BGRA→YUV420P, {color.Matrix}/{color.Range}) failed: {DescribeError(csRc)}"
             );
 
         _opened = true;

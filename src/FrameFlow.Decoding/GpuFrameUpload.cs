@@ -3,6 +3,7 @@
 
 using System.Runtime.CompilerServices;
 using FFmpeg.AutoGen.Abstractions;
+using FrameFlow.Decoding.Core;
 using FrameFlow.Media;
 using FrameFlow.Media.Diagnostics;
 using FrameFlow.Native.Interop;
@@ -26,11 +27,10 @@ namespace FrameFlow.Decoding;
 /// disposes none of its operators. An uploaded frame holds its own reference to the pool.
 /// </para>
 /// <para>
-/// The conversion is BT.601 studio range, swscale's default for an RGB source, and the uploaded
-/// frame is tagged so. <see cref="GpuVideoFrame.ReadbackToCpuBgra32"/> reads the tag and converts
-/// back with BT.601 (#796), and <c>ImageToTensorOptions</c> defaults to BT.601 limited range. The
-/// presenters assume BT.709. <c>IVideoFrame</c> carries no colour metadata to choose between them
-/// (#388).
+/// RGB uploads convert with BT.601 studio range (swscale's default) and are tagged SMPTE 170M
+/// limited; YUV uploads carry the source frame's resolved matrix and range tags (#388).
+/// <see cref="GpuVideoFrame.ReadbackToCpuBgra32"/>, the D3D11/D3D12 presenters, and the D3D12
+/// tensor stage all read the tagged metadata so the paths agree.
 /// </para>
 /// <para>Not thread-safe: one upload at a time, as an operator node calls it.</para>
 /// </remarks>
@@ -85,11 +85,12 @@ internal sealed unsafe class GpuFrameUpload
             CheckDevice(FFAvUtil.av_hwframe_transfer_data(hardware, software, 0), "av_hwframe_transfer_data");
             FrameCopyMetrics.Record(FrameCopySite.Upload);
 
-            // Tag the surface with what ConvertToNv12 wrote. An untagged frame converts by its size
-            // (#841), BT.709 from 720 rows, so an untagged upload would not read back as the frame it was.
+            // Tag the surface with what ConvertToNv12 wrote (#388, #841).
+            var (colorSpace, colorRange) = BgraConversionInput.UploadTagsFor(
+                frame.Format, frame.ColorMatrix, frame.ColorRange, height);
             ref AVFrame uploadedFrame = ref Unsafe.AsRef<AVFrame>((void*)hardware);
-            uploadedFrame.colorspace = AVColorSpace.AVCOL_SPC_SMPTE170M;
-            uploadedFrame.color_range = AVColorRange.AVCOL_RANGE_MPEG;
+            uploadedFrame.colorspace = colorSpace;
+            uploadedFrame.color_range = colorRange;
             var uploaded = GpuVideoFrame.FromOwnedAvFrame(
                 hardware, width, height, PixelFormat.Nv12, frame.Pts, frame.Duration, _device.Backend,
                 frame.SampleAspectRatio, frame.Rotation, frame.Timeline);
