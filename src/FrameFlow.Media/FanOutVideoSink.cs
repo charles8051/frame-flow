@@ -73,7 +73,6 @@ public sealed partial class FanOutVideoSink : IVideoSink, IClaimForwardingSink, 
 
     private readonly FanOutTarget[] _targets;
     private readonly IReadOnlyList<IClaimableSink> _claimTargets;
-    private readonly long _claimOrder = SinkClaimGate.NextClaimOrder();
     private readonly VideoSinkTelemetry _telemetry = new(Meters);
     private int _disposed;
 
@@ -349,10 +348,6 @@ public sealed partial class FanOutVideoSink : IVideoSink, IClaimForwardingSink, 
             .FirstOrDefault(static claimant => claimant is not null);
 
     /// <inheritdoc />
-    /// <remarks>Its own, which a build never uses: a build claims the sinks beneath it instead.</remarks>
-    long IClaimableSink.ClaimOrder => _claimOrder;
-
-    /// <inheritdoc />
     IReadOnlyList<IClaimableSink> IClaimForwardingSink.ClaimTargets => _claimTargets;
 
     /// <inheritdoc />
@@ -432,8 +427,6 @@ public sealed partial class FanOutVideoSink : IVideoSink, IClaimForwardingSink, 
         }
 
         public string? Claimant => null;
-
-        public long ClaimOrder { get; } = SinkClaimGate.NextClaimOrder();
     }
 
     /// <summary>A lease on nothing.</summary>

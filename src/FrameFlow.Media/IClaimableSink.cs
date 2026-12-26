@@ -30,10 +30,8 @@ namespace FrameFlow.Media;
 /// <see cref="IVideoSink"/> or <see cref="IAudioSink"/>.
 /// </para>
 /// <para>
-/// <b>Implementing it.</b> Compose a <see cref="SinkClaimGate"/>, forward the three members to it,
-/// and call <see cref="SinkClaimGate.Close"/> from the sink's <c>DisposeAsync</c>. A sink that
-/// presents to exactly one other sink can forward all three to that sink instead, so a claim on the
-/// one is a claim on both.
+/// <b>Implementing it.</b> Compose a <see cref="SinkClaimGate"/>, forward the two members to it,
+/// and call <see cref="SinkClaimGate.Close"/> from the sink's <c>DisposeAsync</c>.
 /// </para>
 /// </remarks>
 public interface IClaimableSink
@@ -57,29 +55,4 @@ public interface IClaimableSink
     /// does. For error messages: the claim may have been released by the time it is read.
     /// </summary>
     string? Claimant { get; }
-
-    /// <summary>
-    /// The sink's place in the one order every claim on several sinks takes them in, unique in the
-    /// process. Two sinks report the same value only when one forwards its claim to the other.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// A claim on several sinks tries each without waiting, in this order, and releases the ones
-    /// it took when one is held. Two claimants racing for overlapping sets then cannot both fail:
-    /// each would hold the sink the other failed on, taken before the one it failed on itself, so
-    /// each of those two sinks would come before the other. <see cref="SinkClaimGate.ClaimOrder"/>
-    /// supplies it.
-    /// </para>
-    /// <para>
-    /// <b>A sink that presents to several.</b> The order is over the sinks that hold state, not
-    /// over the sinks that forward to them. <see cref="FanOutVideoSink"/>, which presents to several
-    /// targets, is replaced by its targets, flattened through nested ones, before a build's sinks
-    /// are put in order; otherwise a build of a fan-out over two views and an audio sink, and
-    /// another over an overlapping pair and the same audio sink, could take the shared sinks in
-    /// opposite orders and both fail. It reports an order of its own, which a build never uses. A
-    /// sink of your own that presents to several claimable sinks is not flattened: forward a claim
-    /// to exactly one sink, or present to several through <see cref="FanOutVideoSink"/>.
-    /// </para>
-    /// </remarks>
-    long ClaimOrder { get; }
 }

@@ -212,7 +212,6 @@ public sealed class SurfaceLifecycleShellTests
         private readonly SinkClaimGate _gate = new(typeof(FakeClaimableSink));
 
         public string? Claimant => _gate.Claimant;
-        public long ClaimOrder => _gate.ClaimOrder;
         public IDisposable? TryClaim(string claimant) => _gate.TryClaim(claimant);
         public void Close() => _gate.Close();
     }

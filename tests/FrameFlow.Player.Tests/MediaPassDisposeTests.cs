@@ -478,7 +478,6 @@ public sealed class MediaPassDisposeTests
 
         public string? Claimant => _claims.Claimant;
 
-        public long ClaimOrder => _claims.ClaimOrder;
 
         public async ValueTask PresentAsync(IVideoFrame frame, CancellationToken ct)
         {

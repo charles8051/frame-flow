@@ -77,10 +77,10 @@ public sealed class SinkClaimGate
     internal static long NextClaimOrder() => Interlocked.Increment(ref s_lastClaimOrder);
 
     /// <summary>
-    /// The sink's place in the claim order, unique in the process: gates made later have larger
-    /// values. A sink reports it as <see cref="IClaimableSink.ClaimOrder"/>.
+    /// The gate's creation sequence number, unique in the process: gates made later have larger
+    /// values. Internal (#803): <see cref="SinkClaimSet"/> assigns claim order by sink identity.
     /// </summary>
-    public long ClaimOrder { get; }
+    internal long ClaimOrder { get; }
 
     /// <summary>
     /// Who holds the sink, as their claim described them, or <see langword="null"/> when nobody
