@@ -65,8 +65,11 @@ public sealed class LoopRestartTests : IClassFixture<FfmpegBootstrapFixture>
             // land before unloading — otherwise the unload races the in-flight activate
             // and ActivateCount reads 2 instead of 3 (the loops themselves are fine; this
             // is purely an async-side-effect ordering window).
-            while (audioSink.ActivateCount < 3 && !cts.IsCancellationRequested)
-                await Task.Delay(25, cts.Token);
+            await IntegrationTestHelper.WaitForConditionAsync(
+                () => audioSink.ActivateCount >= 3,
+                TimeSpan.FromSeconds(30),
+                () => $"Expected >=3 activations; got {audioSink.ActivateCount}."
+            );
 
             // Unload to halt the in-flight 3rd pass cleanly.
             var unload = await controller.UnloadAsync();

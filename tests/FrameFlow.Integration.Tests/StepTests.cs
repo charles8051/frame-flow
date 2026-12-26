@@ -6,6 +6,7 @@ using FrameFlow.Media;
 using FrameFlow.Playback;
 using FrameFlow.Playback.Diagnostics;
 using FrameFlow.Player;
+using Microsoft.Extensions.Time.Testing;
 
 namespace FrameFlow.Integration.Tests;
 
@@ -380,7 +381,7 @@ public sealed class StepTests : IClassFixture<FfmpegBootstrapFixture>
 
         // The recording sink takes the sound at once and has none to play out, so the item would end with
         // its last frame.
-        var time = new DrivenTime();
+        var time = new FakeTimeProvider();
         await using var player =
             file == AudioTail
                 ? await BuildAsync(file, video, new PlaysOutAudioSink(time), clock: new PlaybackClock(time))
@@ -596,24 +597,14 @@ public sealed class StepTests : IClassFixture<FfmpegBootstrapFixture>
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
-    /// <summary>Time that stands still until a test moves it on.</summary>
-    private sealed class DrivenTime : TimeProvider
-    {
-        private long _ticks;
-
-        public void MoveTo(TimeSpan elapsed) => Interlocked.Exchange(ref _ticks, elapsed.Ticks);
-
-        public override DateTimeOffset GetUtcNow() =>
-            DateTimeOffset.UnixEpoch + TimeSpan.FromTicks(Interlocked.Read(ref _ticks));
-    }
-
     /// <summary>
     /// Holds all the sound it is given, as a device with a large buffer would, and plays it out when it is
     /// drained: <paramref name="time"/> then stands where the sound ends.
     /// </summary>
-    private sealed class PlaysOutAudioSink(DrivenTime time) : IAudioSink
+    private sealed class PlaysOutAudioSink(FakeTimeProvider time) : IAudioSink
     {
         private long _endTicks;
+        private long _advancedTicks;
 
         public ValueTask PresentAsync(IAudioBuffer buffer, CancellationToken ct)
         {
@@ -625,7 +616,10 @@ public sealed class StepTests : IClassFixture<FfmpegBootstrapFixture>
 
         public ValueTask DrainAsync(CancellationToken cancellationToken = default)
         {
-            time.MoveTo(TimeSpan.FromTicks(Interlocked.Read(ref _endTicks)));
+            var end = Interlocked.Read(ref _endTicks);
+            var prev = Interlocked.Exchange(ref _advancedTicks, Math.Max(end, Interlocked.Read(ref _advancedTicks)));
+            if (end > prev)
+                time.Advance(TimeSpan.FromTicks(end - prev));
             return ValueTask.CompletedTask;
         }
 

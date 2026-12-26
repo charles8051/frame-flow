@@ -181,16 +181,7 @@ internal sealed partial class WorkerBinding<TWorker>
         }
 
         LogWorkerStopped(_logger);
-        switch (failures)
-        {
-            case []:
-                break;
-            case [var one]:
-                ExceptionDispatchInfo.Throw(one);
-                break;
-            default:
-                throw new AggregateException(failures);
-        }
+        FrameFlow.Media.WorkScope.ThrowIfAny(failures);
     }
 
     /// <summary>

@@ -55,12 +55,12 @@ public sealed class HardwareDeviceSharingTests : IClassFixture<FfmpegBootstrapFi
     }
 
     [RequiresHardwareDecodeFact(H264)]
-    public async Task AnItemThatFaults_KeepsTheSharedDevice_AndTheNextItemDecodesOnIt()
+    public async Task AnItemWithAnUnrelatedFault_KeepsTheSharedDevice_AndTheNextItemDecodesOnIt()
     {
-        // Only a lost device is dropped at a fault, and this fault is not a loss (ADR-0089, amended
-        // 2026-10-17). The sink holds the first item's first frame until it is disposed, which keeps
-        // that item's device context allocated, so a new device's cannot land at its address and
-        // pass for it.
+        // ADR-0089 Amendment 2026-10-17: only a lost device is evicted on a fault; a healthy
+        // shared device stays in the cache across an unrelated fault. The sink holds the first
+        // item's first frame until it is disposed, which keeps that item's device context
+        // allocated, so a new device's cannot land at its address and pass for it.
         await using var sink = new DeviceRecordingSink(holdFirst: true);
 
         // Every chain built before the first frame is presented is the first item's: its probe

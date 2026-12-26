@@ -1,3 +1,6 @@
+// Exempt from the wall-clock ratchet (ADR-0072, rule 6). Measures real elapsed wall-clock latency jumping to a prepared media clip.
+#pragma warning disable RS0030
+
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using FrameFlow.Graph;

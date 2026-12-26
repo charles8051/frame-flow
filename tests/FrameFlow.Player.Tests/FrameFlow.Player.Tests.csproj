@@ -8,6 +8,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="CsCheck" Version="5.*" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.*" />
     <PackageReference Include="xunit" Version="2.*" />
     <PackageReference Include="xunit.runner.visualstudio" Version="2.*">
@@ -37,5 +38,6 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="..\Shared\StalledHttpSource.cs" Link="Shared\StalledHttpSource.cs" />
+    <Compile Include="..\Shared\FrozenTimeProvider.cs" Link="Shared\FrozenTimeProvider.cs" />
   </ItemGroup>
 </Project>

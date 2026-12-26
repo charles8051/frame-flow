@@ -521,17 +521,18 @@ internal sealed class PassBuilder : IPassBuilder
             audioDecoder = null;
             return session;
         }
-        catch
+        catch (Exception openFailure)
         {
-            // Dispose anything we managed to construct before failing.
+            List<Exception>? cleanupFailures = null;
             if (videoDecoder is not null)
             {
                 try
                 {
                     await videoDecoder.DisposeAsync().ConfigureAwait(false);
                 }
-                catch
-                { /* swallow during cleanup */
+                catch (Exception ex)
+                {
+                    (cleanupFailures ??= []).Add(ex);
                 }
             }
             if (audioDecoder is not null)
@@ -540,8 +541,9 @@ internal sealed class PassBuilder : IPassBuilder
                 {
                     await audioDecoder.DisposeAsync().ConfigureAwait(false);
                 }
-                catch
-                { /* swallow during cleanup */
+                catch (Exception ex)
+                {
+                    (cleanupFailures ??= []).Add(ex);
                 }
             }
             if (demux is not null)
@@ -550,9 +552,15 @@ internal sealed class PassBuilder : IPassBuilder
                 {
                     await demux.DisposeAsync().ConfigureAwait(false);
                 }
-                catch
-                { /* swallow during cleanup */
+                catch (Exception ex)
+                {
+                    (cleanupFailures ??= []).Add(ex);
                 }
+            }
+            if (cleanupFailures is not null)
+            {
+                cleanupFailures.Insert(0, openFailure);
+                throw new AggregateException("Opening the pass failed, and so did freeing what it had opened.", cleanupFailures);
             }
             throw;
         }

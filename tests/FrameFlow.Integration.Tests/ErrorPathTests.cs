@@ -148,7 +148,7 @@ public sealed class ErrorPathTests : IClassFixture<FfmpegBootstrapFixture>
                 $"{rowId}: Fresh-controller recovery PlayAsync should have succeeded, but returned {FormatResult(playResult)}."
             );
 
-            await WaitForConditionAsync(
+            await IntegrationTestHelper.WaitForConditionAsync(
                 () => controller.State == PlaybackState.Playing && videoSink.FrameCount > 0,
                 timeoutMilliseconds: 15000,
                 failureMessage: $"{rowId}: Expected fresh controller to reach Playing with video frames; state={controller.State}, frames={videoSink.FrameCount}."
@@ -212,27 +212,6 @@ public sealed class ErrorPathTests : IClassFixture<FfmpegBootstrapFixture>
         Assert.Equal(PlaybackState.Error, controller.State);
         Assert.Equal(category, playbackError.Category);
         return playbackError;
-    }
-
-    private static async Task WaitForConditionAsync(
-        Func<bool> predicate,
-        int timeoutMilliseconds,
-        string failureMessage
-    )
-    {
-        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(timeoutMilliseconds));
-
-        while (!predicate())
-        {
-            try
-            {
-                await Task.Delay(25, cts.Token);
-            }
-            catch (OperationCanceledException) when (cts.IsCancellationRequested)
-            {
-                throw new TimeoutException(failureMessage);
-            }
-        }
     }
 
     private static string FormatResult(Result result) =>

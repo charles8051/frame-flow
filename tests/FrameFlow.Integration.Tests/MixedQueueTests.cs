@@ -1,3 +1,6 @@
+// Exempt from the wall-clock ratchet (ADR-0072, rule 6). Measures real still-image dwell and clip pacing durations and polls OpenAL backpressure.
+#pragma warning disable RS0030
+
 using System.Diagnostics;
 using FrameFlow.Audio.TestKit;
 using FrameFlow.Integration.Tests.Harness;

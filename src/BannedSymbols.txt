@@ -1,0 +1,45 @@
+// Ambient-state, clock, threading, IO, and randomness APIs banned in functional cores (src/**/Core/**/*.cs).
+// Enabled as RS0030 errors scoped to Core files via .editorconfig.
+//
+// Pass clocks, randomness, IO results, and cancellation ownership in from the imperative shell.
+
+// Ambient clocks
+P:System.DateTime.Now;Pure cores must not read the wall clock. Pass timestamps or a TimeProvider result from the shell.
+P:System.DateTime.UtcNow;Pure cores must not read the wall clock. Pass timestamps or a TimeProvider result from the shell.
+P:System.DateTimeOffset.Now;Pure cores must not read the wall clock. Pass timestamps or a TimeProvider result from the shell.
+P:System.DateTimeOffset.UtcNow;Pure cores must not read the wall clock. Pass timestamps or a TimeProvider result from the shell.
+M:System.Diagnostics.Stopwatch.#ctor;Pure cores must not start stopwatches. Pass elapsed durations from the shell.
+M:System.Diagnostics.Stopwatch.StartNew;Pure cores must not start stopwatches. Pass elapsed durations from the shell.
+M:System.Diagnostics.Stopwatch.GetTimestamp;Pure cores must not read timestamps. Pass timestamps from the shell.
+M:System.Diagnostics.Stopwatch.GetElapsedTime(System.Int64);Pure cores must not read elapsed time. Pass elapsed durations from the shell.
+M:System.Diagnostics.Stopwatch.GetElapsedTime(System.Int64,System.Int64);Pure cores must not read elapsed time. Pass elapsed durations from the shell.
+P:System.Environment.TickCount;Pure cores must not read the tick count. Pass timestamps from the shell.
+P:System.Environment.TickCount64;Pure cores must not read the tick count. Pass timestamps from the shell.
+
+// Unseeded randomness and non-deterministic IDs
+P:System.Random.Shared;Pure cores must not use ambient randomness. Pass a seed or value from the shell.
+M:System.Random.#ctor;Pure cores must not construct ambient Random instances. Pass a seeded Random(int) or value from the shell.
+M:System.Guid.NewGuid;Pure cores must not mint random IDs. Pass IDs from the shell.
+
+// Blocking, delays, and ambient timers
+M:System.Threading.Thread.Sleep(System.Int32);Pure cores must not sleep. Return wait durations or commands for the shell.
+M:System.Threading.Thread.Sleep(System.TimeSpan);Pure cores must not sleep. Return wait durations or commands for the shell.
+M:System.Threading.Tasks.Task.Delay(System.Int32);Pure cores must not delay. Return wait durations or commands for the shell.
+M:System.Threading.Tasks.Task.Delay(System.TimeSpan);Pure cores must not delay. Return wait durations or commands for the shell.
+M:System.Threading.Tasks.Task.Delay(System.Int32,System.Threading.CancellationToken);Pure cores must not delay. Return wait durations or commands for the shell.
+M:System.Threading.Tasks.Task.Delay(System.TimeSpan,System.Threading.CancellationToken);Pure cores must not delay. Return wait durations or commands for the shell.
+M:System.Threading.Timer.#ctor(System.Threading.TimerCallback);Pure cores must not create timers. Return deadlines or actions for the shell.
+M:System.Threading.Timer.#ctor(System.Threading.TimerCallback,System.Object,System.Int32,System.Int32);Pure cores must not create timers. Return deadlines or actions for the shell.
+M:System.Threading.Timer.#ctor(System.Threading.TimerCallback,System.Object,System.Int64,System.Int64);Pure cores must not create timers. Return deadlines or actions for the shell.
+M:System.Threading.Timer.#ctor(System.Threading.TimerCallback,System.Object,System.TimeSpan,System.TimeSpan);Pure cores must not create timers. Return deadlines or actions for the shell.
+M:System.Threading.Timer.#ctor(System.Threading.TimerCallback,System.Object,System.UInt32,System.UInt32);Pure cores must not create timers. Return deadlines or actions for the shell.
+M:System.Timers.Timer.#ctor;Pure cores must not create timers. Return deadlines or actions for the shell.
+M:System.Timers.Timer.#ctor(System.Double);Pure cores must not create timers. Return deadlines or actions for the shell.
+M:System.Timers.Timer.#ctor(System.TimeSpan);Pure cores must not create timers. Return deadlines or actions for the shell.
+M:System.Threading.PeriodicTimer.#ctor(System.TimeSpan);Pure cores must not create timers. Return deadlines or actions for the shell.
+
+// Ambient filesystem and environment
+T:System.IO.File;Pure cores must not perform file IO. Perform IO in the shell and pass data in.
+T:System.IO.Directory;Pure cores must not perform directory IO. Perform IO in the shell and pass data in.
+M:System.Environment.GetEnvironmentVariable(System.String);Pure cores must not read environment variables. Pass configuration from the shell.
+M:System.Environment.GetEnvironmentVariable(System.String,System.EnvironmentVariableTarget);Pure cores must not read environment variables. Pass configuration from the shell.

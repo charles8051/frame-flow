@@ -145,20 +145,21 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
     [MemberData(nameof(Shapes))]
     public void EveryReachableState_KeepsTheRuntimeRules(string shape)
     {
-        var walk = Walk(ShapesByName[shape]);
+        var spec = ShapesByName[shape];
+        var walk = Walk(spec);
         output.WriteLine($"{shape}: {walk.Count} states.");
 
-        foreach (var node in walk.Keys)
+        foreach (var node in walk)
         {
-            Drain(ShapesByName[shape], node, () => PathTo(walk, node));
-            IgnoresWhatIsLate(node.State, () => PathTo(walk, node));
+            Drain(spec, node, () => PathTo(spec, node));
+            IgnoresWhatIsLate(node.State, () => PathTo(spec, node));
         }
     }
 
     [Fact]
     public void TheWalk_ReachesEveryStageAndEveryStatus()
     {
-        var walk = Walk(ShapesByName["audio and video"]).Keys;
+        var walk = Walk(ShapesByName["audio and video"]);
 
         Assert.Equal(
             Enum.GetValues<ItemCommandStage>().Where(s => s != ItemCommandStage.RepositionReadingFrame).Order(), // a step's
@@ -212,8 +213,8 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
     [Fact]
     public void TheWalk_ReachesEveryWayAStepGoes()
     {
-        var walk = Walk(ShapesByName["stepping"]).Keys;
-        var silent = Walk(ShapesByName["stepping without audio"]).Keys;
+        var walk = Walk(ShapesByName["stepping"]);
+        var silent = Walk(ShapesByName["stepping without audio"]);
 
         foreach (var direction in Enum.GetValues<StepDirection>())
             Assert.Contains(walk, n => n.State.Command?.Reposition is { Bound: not null } r && r.Step == direction);
@@ -253,7 +254,7 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
     public void AStillRunOfAPause_StartsPastItsRunsStart_OnlyWhereTheAudioMastersTheClock(string shape, bool expected)
     {
         var starts = Walk(ShapesByName[shape])
-            .Keys.Where(n => n.Model.ForAPause && n.State.Still is not null)
+            .Where(n => n.Model.ForAPause && n.State.Still is not null)
             .Select(n => n.State.Still!.Target)
             .Distinct()
             .ToArray();
@@ -264,7 +265,7 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
 
     [Fact]
     public void AStillRunOfAPause_IsNeverStarted_OnASourceThatCannotSeek() =>
-        Assert.DoesNotContain(Walk(ShapesByName["a source that cannot seek"]).Keys, n => n.Model.ForAPause);
+        Assert.DoesNotContain(Walk(ShapesByName["a source that cannot seek"]), n => n.Model.ForAPause);
 
     // ── The walk ────────────────────────────────────────────────────────────
 
@@ -497,27 +498,90 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
 
     private sealed record Node(ItemRuntimeState State, Model Model);
 
-    // One walk of each shape serves every test that reads it.
-    private static readonly ConcurrentDictionary<string, Lazy<Dictionary<Node, (Node? Parent, Event? Event)>>> Walks = new();
+    // Cached constant events reused across every visited state to avoid per-node allocations.
+    private const int Fresh = 2;
+    private static readonly Event InitZero = new Feed(new Input.Initialize(Fresh, TimeSpan.Zero, null));
+    private static readonly Event InitRange = new Feed(new Input.Initialize(Fresh, Start, End));
+    private static readonly Event WarmUpEv = new Feed(new Input.WarmUp(Fresh, Clock));
+    private static readonly Event PlayRunning = new Feed(new Input.Play(Fresh, Clock, ClockPaused: false));
+    private static readonly Event PlayPaused = new Feed(new Input.Play(Fresh, Clock, ClockPaused: true));
+    private static readonly Event AttachEv = new Feed(new Input.Attach());
+    private static readonly Event DisposeEv = new Feed(new Input.Dispose());
+    private static readonly Event FaultedEv = new Feed(new Input.Faulted(ItemBoom));
+    private static readonly Event FreezeEv = new FreezeClock();
+    private static readonly Event PerformedOk = new Feed(new Input.Performed(ItemActionOutcome.Ok));
+    private static readonly Event PerformedFailed = new Feed(new Input.Performed(ItemActionOutcome.Failed, Boom));
+    private static readonly Event PerformedCancelled = new Feed(new Input.Performed(ItemActionOutcome.Cancelled, Cancellation));
+    private static readonly Event FirstFrameEv = new Feed(new Input.FirstFrameDecoded());
+    private static readonly Event SeekTargetRunning = new Feed(new Input.Seek(Fresh, Target, ClockPaused: false));
+    private static readonly Event SeekTargetPaused = new Feed(new Input.Seek(Fresh, Target, ClockPaused: true));
+    private static readonly Event SeekOtherRunning = new Feed(new Input.Seek(Fresh, OtherTarget, ClockPaused: false));
+    private static readonly Event SeekOtherPaused = new Feed(new Input.Seek(Fresh, OtherTarget, ClockPaused: true));
+    private static readonly Event SeekTargetWantsFrame = new Feed(new Input.Seek(Fresh, Target, ClockPaused: false, WantsFrame: true));
+    private static readonly Event RewindEndRunning = new Feed(new Input.Rewind(Fresh, TimeSpan.Zero, End, ClockPaused: false));
+    private static readonly Event RewindEndPaused = new Feed(new Input.Rewind(Fresh, TimeSpan.Zero, End, ClockPaused: true));
+    private static readonly Event RewindOpenRunning = new Feed(new Input.Rewind(Fresh, TimeSpan.Zero, null, ClockPaused: false));
+    private static readonly Event RewindOpenPaused = new Feed(new Input.Rewind(Fresh, TimeSpan.Zero, null, ClockPaused: true));
+    private static readonly Event RewindPastRunning = new Feed(new Input.Rewind(Fresh, PastTheEnd, null, ClockPaused: false));
+    private static readonly Event RewindPastPaused = new Feed(new Input.Rewind(Fresh, PastTheEnd, null, ClockPaused: true));
+    private static readonly Event PauseLast = new Feed(new Input.Pause(Fresh, Progresses[^1]));
+    private static readonly Event PauseFirst = new Feed(new Input.Pause(Fresh, Progresses[0]));
+    private static readonly Event[] AllPauseEvents = [.. Progresses.Select(p => new Feed(new Input.Pause(Fresh, p)))];
+    private static readonly Event[] PauseAudioOkEvents = [.. Progresses.Select(p => new Feed(new Input.Performed(ItemActionOutcome.Ok) { Progress = p }))];
+    private static readonly Event StepFwdNullRunning = new Feed(new Input.Step(Fresh, StepDirection.Forward, Clock, ClockPaused: false) { Window = null });
+    private static readonly Event StepFwdNullPaused = new Feed(new Input.Step(Fresh, StepDirection.Forward, Clock, ClockPaused: true) { Window = null });
+    private static readonly Event StepBwdNullRunning = new Feed(new Input.Step(Fresh, StepDirection.Backward, Clock, ClockPaused: false) { Window = null });
+    private static readonly Event StepBwdNullPaused = new Feed(new Input.Step(Fresh, StepDirection.Backward, Clock, ClockPaused: true) { Window = null });
+    private static readonly Event StepFwdKeptRunning = new Feed(new Input.Step(Fresh, StepDirection.Forward, Clock, ClockPaused: false) { Window = AllKept });
+    private static readonly Event StepFwdKeptPaused = new Feed(new Input.Step(Fresh, StepDirection.Forward, Clock, ClockPaused: true) { Window = AllKept });
+    private static readonly Event StepBwdKeptRunning = new Feed(new Input.Step(Fresh, StepDirection.Backward, Clock, ClockPaused: false) { Window = AllKept });
+    private static readonly Event StepBwdKeptPaused = new Feed(new Input.Step(Fresh, StepDirection.Backward, Clock, ClockPaused: true) { Window = AllKept });
+    private static readonly Event[] ReadShownNullWindow =
+    [
+        new Feed(new Input.Performed(ItemActionOutcome.Ok) { Progress = new ItemRunProgress(Clock, null), Window = null }),
+        new Feed(new Input.Performed(ItemActionOutcome.Ok) { Progress = new ItemRunProgress(Clock, Frames[1]), Window = null }),
+    ];
+    private static readonly Event[] ReadShownAllKept =
+    [
+        new Feed(new Input.Performed(ItemActionOutcome.Ok) { Progress = new ItemRunProgress(Clock, null), Window = AllKept }),
+        new Feed(new Input.Performed(ItemActionOutcome.Ok) { Progress = new ItemRunProgress(Clock, Frames[1]), Window = AllKept }),
+    ];
+    private static readonly ItemWork[] AllWork = [ItemWork.Pump, ItemWork.Graph, ItemWork.Recovery, ItemWork.EmptyEnd];
 
-    private static Dictionary<Node, (Node? Parent, Event? Event)> Walk(Shape shape) =>
-        Walks.GetOrAdd(shape.Name, _ => new(() => WalkOf(shape))).Value;
+    // Shapes read by multiple tests are cached; single-use shapes are walked once and released for GC.
+    private static readonly HashSet<string> CachedShapes =
+    [
+        "audio and video",
+        "video only",
+        "audio masters the video",
+        "a source that cannot seek",
+        "stepping",
+        "stepping without audio",
+    ];
 
-    // Breadth first, each canonical state once, keeping the event that first reached it.
-    private static Dictionary<Node, (Node? Parent, Event? Event)> WalkOf(Shape shape)
+    private static readonly ConcurrentDictionary<string, Lazy<HashSet<Node>>> Walks = new();
+
+    private static HashSet<Node> Walk(Shape shape) =>
+        CachedShapes.Contains(shape.Name)
+            ? Walks.GetOrAdd(shape.Name, _ => new(() => WalkOf(shape))).Value
+            : WalkOf(shape);
+
+    // Breadth first, each canonical state once. Parent/event chains are omitted in the hot set
+    // and reconstructed only on assertion failure via PathTo.
+    private static HashSet<Node> WalkOf(Shape shape)
     {
         var root = new Node(
             ItemRuntimeState.Initial(shape.Attached, shape.LatenessRecovery),
             new Model { Attached = shape.Attached }
         );
-        var seen = new Dictionary<Node, (Node? Parent, Event? Event)> { [root] = (null, null) };
+        var seen = new HashSet<Node> { root };
         var queue = new Queue<Node>([root]);
         while (queue.TryDequeue(out var node))
         {
             foreach (var e in Events(shape, node))
             {
-                var next = Canonical(shape, Apply(shape, node, e, () => PathTo(seen, node)));
-                if (seen.TryAdd(next, (node, e)))
+                var next = Canonical(shape, Apply(shape, node, e, () => PathTo(shape, node)));
+                if (seen.Add(next))
                     queue.Enqueue(next);
             }
         }
@@ -525,13 +589,38 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
         return seen;
     }
 
-    private static string PathTo(Dictionary<Node, (Node? Parent, Event? Event)> seen, Node node)
+    private static string PathTo(Shape shape, Node target)
     {
-        var events = new List<string>();
-        for (var at = node; seen[at] is (Node parent, Event e); at = parent)
-            events.Add(e.ToString());
-        events.Reverse();
-        return $"After [{string.Join(", ", events)}]";
+        var root = new Node(
+            ItemRuntimeState.Initial(shape.Attached, shape.LatenessRecovery),
+            new Model { Attached = shape.Attached }
+        );
+        if (target == root)
+            return "After []";
+
+        var seen = new Dictionary<Node, (Node? Parent, Event? Event)> { [root] = (null, null) };
+        var queue = new Queue<Node>([root]);
+        while (queue.TryDequeue(out var node))
+        {
+            foreach (var e in Events(shape, node))
+            {
+                var next = Canonical(shape, Apply(shape, node, e, static () => "<reconstructing path>"));
+                if (seen.TryAdd(next, (node, e)))
+                {
+                    if (next == target)
+                    {
+                        var events = new List<string>();
+                        for (var at = target; seen[at] is (Node parent, Event ev); at = parent)
+                            events.Add(ev.ToString());
+                        events.Reverse();
+                        return $"After [{string.Join(", ", events)}]";
+                    }
+                    queue.Enqueue(next);
+                }
+            }
+        }
+
+        return "After [<unreachable>]";
     }
 
     // Holds the run numbers relative to the current run and the command's number as 1. Each check
@@ -617,62 +706,66 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
 
         // The in-progress command is 1 in a canonical state, so a new one is 2. The shell reads
         // whether the clock is paused when a command arrives.
-        const int Fresh = 2;
         var paused = model.Clock == ClockModel.Paused;
-        yield return new Feed(new Input.Initialize(Fresh, TimeSpan.Zero, null));
-        yield return new Feed(new Input.Initialize(Fresh, Start, End));
-        yield return new Feed(new Input.WarmUp(Fresh, Clock));
-        yield return new Feed(new Input.Play(Fresh, Clock, paused));
+        yield return InitZero;
+        yield return InitRange;
+        yield return WarmUpEv;
+        yield return paused ? PlayPaused : PlayRunning;
         if (shape.Steps)
         {
             // Over any other run, the window is read again once that run has ended.
-            foreach (var window in state.Status == ItemRunStatus.Idle || state.ReadsWindow ? Windows() : [null])
+            yield return paused ? StepFwdNullPaused : StepFwdNullRunning;
+            yield return paused ? StepBwdNullPaused : StepBwdNullRunning;
+            if (model.Keeps && (state.Status == ItemRunStatus.Idle || state.ReadsWindow))
             {
-                yield return new Feed(new Input.Step(Fresh, StepDirection.Forward, Clock, paused) { Window = window });
-                yield return new Feed(new Input.Step(Fresh, StepDirection.Backward, Clock, paused) { Window = window });
+                yield return paused ? StepFwdKeptPaused : StepFwdKeptRunning;
+                yield return paused ? StepBwdKeptPaused : StepBwdKeptRunning;
             }
         }
         if (shape.OnlySteps)
         {
-            yield return new Feed(new Input.Pause(Fresh, Progresses[^1]));
+            yield return PauseLast;
             yield return new Feed(new Input.Seek(Fresh, BetweenFrames, paused, WantsFrame: !shape.HasAudio && !model.Played));
             if (model.Keeps && (paused || !model.Played))
                 yield return new Feed(new Input.Seek(Fresh, BetweenFrames, paused, WantsFrame: true));
             if (!shape.HasAudio)
-                yield return new Feed(new Input.Seek(Fresh, OtherTarget, paused));
-            yield return new Feed(new Input.Rewind(Fresh, TimeSpan.Zero, null, paused));
+                yield return paused ? SeekOtherPaused : SeekOtherRunning;
+            yield return paused ? RewindOpenPaused : RewindOpenRunning;
         }
         else if (shape.FewOnceAttached && model.Attached)
         {
-            yield return new Feed(new Input.Pause(Fresh, Progresses[0]));
-            yield return new Feed(new Input.Seek(Fresh, Target, paused));
-            yield return new Feed(new Input.Rewind(Fresh, TimeSpan.Zero, End, paused));
+            yield return PauseFirst;
+            yield return paused ? SeekTargetPaused : SeekTargetRunning;
+            yield return paused ? RewindEndPaused : RewindEndRunning;
         }
         else
         {
-            foreach (var progress in shape.HasAudio ? Progresses[..1] : Progresses)
-                yield return new Feed(new Input.Pause(Fresh, progress));
-            yield return new Feed(new Input.Seek(Fresh, Target, paused));
-            yield return new Feed(new Input.Seek(Fresh, OtherTarget, paused));
+            if (shape.HasAudio)
+                yield return PauseFirst;
+            else
+                foreach (var p in AllPauseEvents)
+                    yield return p;
+            yield return paused ? SeekTargetPaused : SeekTargetRunning;
+            yield return paused ? SeekOtherPaused : SeekOtherRunning;
 
             // Every seek that holds asks for its frame, so a caller that waits changes only one that plays on, and
             // whether the frames of one that holds are kept, which the shapes that step cover.
             if (!paused && model.Played)
-                yield return new Feed(new Input.Seek(Fresh, Target, ClockPaused: false, WantsFrame: true));
-            yield return new Feed(new Input.Rewind(Fresh, TimeSpan.Zero, End, paused));
-            yield return new Feed(new Input.Rewind(Fresh, TimeSpan.Zero, null, paused));
-            yield return new Feed(new Input.Rewind(Fresh, PastTheEnd, null, paused));
+                yield return SeekTargetWantsFrame;
+            yield return paused ? RewindEndPaused : RewindEndRunning;
+            yield return paused ? RewindOpenPaused : RewindOpenRunning;
+            yield return paused ? RewindPastPaused : RewindPastRunning;
         }
 
         if (model.Outstanding is { } owed)
             yield return new Feed(new Input.CallerCancelled(owed.Id));
-        yield return new Feed(new Input.Attach());
-        yield return new Feed(new Input.Dispose());
-        yield return new Feed(new Input.Faulted(ItemBoom));
+        yield return AttachEv;
+        yield return DisposeEv;
+        yield return FaultedEv;
 
         // At the end of the stream, between commands.
         if (model.Outstanding is null && model.Clock == ClockModel.Running && model.EndRaised)
-            yield return new FreezeClock();
+            yield return FreezeEv;
 
         switch (model.Awaiting)
         {
@@ -680,38 +773,43 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
                 yield return new Feed(new Input.Opened(shape.Resources, Duration, shape.HasVideo, shape.CanSeek));
                 break;
             case Action.PauseAudio when state.Command is { Stage: ItemCommandStage.PausingAudio }:
-                foreach (var progress in shape.OnlySteps ? Progresses[^1..] : Progresses)
-                    yield return new Feed(new Input.Performed(ItemActionOutcome.Ok) { Progress = progress });
+                if (shape.OnlySteps)
+                    yield return PauseAudioOkEvents[^1];
+                else
+                    foreach (var p in PauseAudioOkEvents)
+                        yield return p;
                 break;
             case Action.ReadShownFrame:
                 // A run that plays may have shown any frame by then, or none.
-                foreach (var window in Windows())
-                {
-                    yield return new Feed(new Input.Performed(ItemActionOutcome.Ok) { Progress = new ItemRunProgress(Clock, null), Window = window });
-                    yield return new Feed(new Input.Performed(ItemActionOutcome.Ok) { Progress = new ItemRunProgress(Clock, Frames[1]), Window = window });
-                }
+                foreach (var e in ReadShownNullWindow)
+                    yield return e;
+                if (model.Keeps)
+                    foreach (var e in ReadShownAllKept)
+                        yield return e;
                 break;
             case not null:
-                yield return new Feed(new Input.Performed(ItemActionOutcome.Ok));
+                yield return PerformedOk;
                 break;
         }
 
         // A start that fails starts nothing, so it cannot fail once a piece of its run has ended.
         if (model.Awaiting is not null && !(model.Awaiting is Action.StartRun start && model.Working != start.Work))
         {
-            yield return new Feed(new Input.Performed(ItemActionOutcome.Failed, Boom));
-            yield return new Feed(new Input.Performed(ItemActionOutcome.Cancelled, Cancellation));
+            yield return PerformedFailed;
+            yield return PerformedCancelled;
         }
 
-        foreach (var work in Pieces(model.Working))
+        foreach (var work in AllWork)
         {
+            if ((model.Working & work) == 0)
+                continue;
             yield return new Feed(new Input.WorkEnded(model.WorkRun, work, ItemWorkEnding.Completed));
             yield return new Feed(new Input.WorkEnded(model.WorkRun, work, ItemWorkEnding.Cancelled));
             yield return new Feed(new Input.WorkEnded(model.WorkRun, work, ItemWorkEnding.Faulted, Boom));
         }
 
         if (!model.FirstFrame && shape.HasVideo && (model.Working & ItemWork.Graph) != 0)
-            yield return new Feed(new Input.FirstFrameDecoded());
+            yield return FirstFrameEv;
 
         // The source says once how its walk ended, before its graph does, and that may be before the
         // start's outcome or after the run was cancelled. One that reads the kept frames has no walk.
@@ -737,8 +835,6 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
             yield return new Feed(new Input.StillFrameAnswered(delivery, StillFrameLanding.None));
             yield return new Feed(new Input.StillFrameAnswered(delivery, StillFrameLanding.Failed(Boom)));
         }
-
-        PausedFrameWindow?[] Windows() => model.Keeps ? [null, AllKept] : [null];
     }
 
     // The frame the still run is asked for: the next after the one shown, once it has shown one.
@@ -792,15 +888,13 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
     // What an earlier still run's source or pacer still had to say changes nothing.
     private static void IgnoresWhatIsLate(ItemRuntimeState state, Func<string> path)
     {
-        Input[] late =
-        [
-            new Input.StillFrameAnswered(state.LastDelivery - 1, StillFrameLanding.Shown(Target)),
-            new Input.StillFrameAnswered(state.LastDelivery - 1, StillFrameLanding.Failed(Boom)),
-            new Input.StillWalkEnded(state.Run - 1, StillFrameOutcome.None, OnlyUntimed: false),
-            new Input.StillWalkEnded(state.Run - 1, StillFrameOutcome.BeganTooLate, OnlyUntimed: false),
-            new Input.AudioBlocks(state.Run - 1),
-        ];
-        foreach (var input in late)
+        CheckLate(state, new Input.StillFrameAnswered(state.LastDelivery - 1, StillFrameLanding.Shown(Target)), path);
+        CheckLate(state, new Input.StillFrameAnswered(state.LastDelivery - 1, StillFrameLanding.Failed(Boom)), path);
+        CheckLate(state, new Input.StillWalkEnded(state.Run - 1, StillFrameOutcome.None, OnlyUntimed: false), path);
+        CheckLate(state, new Input.StillWalkEnded(state.Run - 1, StillFrameOutcome.BeganTooLate, OnlyUntimed: false), path);
+        CheckLate(state, new Input.AudioBlocks(state.Run - 1), path);
+
+        static void CheckLate(ItemRuntimeState state, Input input, Func<string> path)
         {
             var (after, step) = ItemRuntimeProtocol.Step(state, input);
             if (after != state || !step.Actions.IsEmpty || step.Awaited is not null)

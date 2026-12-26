@@ -1,6 +1,10 @@
+// Exempt from the wall-clock ratchet (ADR-0072, rule 6). Measures real loop-boundary inter-frame gaps and polls audio clock progression.
+#pragma warning disable RS0030
+
 using System.Diagnostics;
 using FrameFlow.Decoding;
 using FrameFlow.Graph;
+using FrameFlow.Integration.Tests.Harness;
 using FrameFlow.Media;
 using FrameFlow.Playback;
 using Xunit.Abstractions;
@@ -394,9 +398,11 @@ public sealed class PlaylistIntegrationTests : IClassFixture<FfmpegBootstrapFixt
 
     private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout)
     {
-        var deadline = DateTimeOffset.UtcNow + timeout;
-        while (!condition() && DateTimeOffset.UtcNow < deadline)
-            await Task.Delay(25);
+        try
+        {
+            await IntegrationTestHelper.WaitForConditionAsync(condition, timeout, () => "Timed out.");
+        }
+        catch (TimeoutException) { }
     }
 
 

@@ -337,6 +337,7 @@ internal static class PlaybackProtocol
 
             InternalPlaybackState.Playing => trigger switch
             {
+                PlaybackTrigger.Play => PlaybackDecision.To(InternalPlaybackState.Playing),
                 // End-of-stream: the session has finished. A loop never reaches here — the
                 // session rewinds its item in place and reports the loop instead (the
                 // one-player-type record, decision 5).

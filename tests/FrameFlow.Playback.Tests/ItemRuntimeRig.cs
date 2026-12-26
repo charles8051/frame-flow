@@ -5,6 +5,7 @@ using System.Collections.Concurrent;
 using FrameFlow.Decoding.Diagnostics;
 using FrameFlow.Playback.Core;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
 using Step = FrameFlow.Playback.SubstrateSession.Step;
 
 namespace FrameFlow.Playback.Tests;
@@ -58,7 +59,8 @@ internal sealed class ItemRuntimeRig : IAsyncDisposable
             shape.AudioSeats ? new SeatedClockAudioSink(Log)
             : shape.AudioMasters ? new RecordingClockAudioSink(Log)
             : new RecordingAudioSink(Log);
-        Clock = new RigClock(clockTime);
+        var fakeTime = time is null && clockTime is null ? new FakeTimeProvider() : null;
+        Clock = new RigClock(clockTime ?? time ?? fakeTime!);
         Position = new HoldingPlaybackClock(Clock);
         Session = new SubstrateSession(
             videoSink,
@@ -87,11 +89,11 @@ internal sealed class ItemRuntimeRig : IAsyncDisposable
             ),
             HardwareDecodeMode.Disabled,
             loggerFactory: Warnings,
-            wallclockTime: clockTime
+            wallclockTime: clockTime ?? time ?? fakeTime
         )
         {
             MediaOpener = Opener,
-            TimeProvider = time ?? TimeProvider.System,
+            TimeProvider = time ?? clockTime ?? fakeTime!,
             Detached = detached,
             LatenessRecovery = latenessRecovery ? new LatenessRecoveryOptions { Enabled = true } : null,
             DeviceCache = deviceCache,
@@ -1317,10 +1319,10 @@ internal sealed class SeatedClockAudioSink(RigLog log) : RecordingAudioSink(log)
 }
 
 /// <summary>The position clock, whose position read can be made to throw, as an app's clock may.</summary>
-/// <param name="time">Whose time it reads. Null is the system's.</param>
+/// <param name="time">Whose time it reads. Null uses a fresh <see cref="FakeTimeProvider"/>.</param>
 internal sealed class RigClock(TimeProvider? time = null) : IPlaybackClock
 {
-    private readonly PlaybackClock _inner = new(time ?? TimeProvider.System);
+    private readonly PlaybackClock _inner = new(time ?? new FakeTimeProvider());
 
     /// <summary>Whether reading the position throws.</summary>
     public bool FailPosition { get; set; }

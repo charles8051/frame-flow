@@ -1,3 +1,6 @@
+// Exempt from the wall-clock ratchet (ADR-0072, rule 6). Asserts real wall-clock playback duration from Playing to Ended against file duration.
+#pragma warning disable RS0030
+
 using System.Diagnostics;
 using FrameFlow.Integration.Tests.Harness;
 using FrameFlow.Media;

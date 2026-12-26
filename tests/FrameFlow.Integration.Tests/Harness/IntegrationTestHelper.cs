@@ -1,3 +1,6 @@
+// Exempt from the wall-clock ratchet (ADR-0072, rule 6). Hosts the shared WaitForConditionAsync poll helper for real FFmpeg/OpenAL/SDL integration tests.
+#pragma warning disable RS0030
+
 using System.Text.Json;
 using FrameFlow.Media;
 using FrameFlow.Playback;
@@ -243,7 +246,19 @@ internal static class IntegrationTestHelper
         }
     }
 
-    private static async Task WaitForConditionAsync(
+    internal static Task WaitForConditionAsync(
+        Func<bool> predicate,
+        int timeoutMilliseconds,
+        string failureMessage
+    ) => WaitForConditionAsync(predicate, timeoutMilliseconds, () => failureMessage);
+
+    internal static Task WaitForConditionAsync(
+        Func<bool> predicate,
+        TimeSpan timeout,
+        Func<string> failureMessage
+    ) => WaitForConditionAsync(predicate, (int)timeout.TotalMilliseconds, failureMessage);
+
+    internal static async Task WaitForConditionAsync(
         Func<bool> predicate,
         int timeoutMilliseconds,
         Func<string> failureMessage

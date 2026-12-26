@@ -1,3 +1,6 @@
+// Exempt from the wall-clock ratchet (ADR-0072, rule 6). Measures real elapsed clock settle versus decoded PTS advance after seek.
+#pragma warning disable RS0030
+
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using FrameFlow.Graph;

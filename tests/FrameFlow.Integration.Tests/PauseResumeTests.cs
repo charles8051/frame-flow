@@ -1,3 +1,6 @@
+// Exempt from the wall-clock ratchet (ADR-0072, rule 6). Measures real elapsed playback across pause and resume windows.
+#pragma warning disable RS0030
+
 using System.Diagnostics;
 using FrameFlow.Integration.Tests.Harness;
 using FrameFlow.Media;

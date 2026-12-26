@@ -42,5 +42,7 @@
   <ItemGroup>
     <Compile Include="..\Shared\DerivedItemConformance.cs" Link="Shared\DerivedItemConformance.cs" />
     <Compile Include="..\Shared\HeldTimerDisposeTimeProvider.cs" Link="Shared\HeldTimerDisposeTimeProvider.cs" />
+    <Compile Include="..\Shared\ArmSignallingTimeProvider.cs" Link="Shared\ArmSignallingTimeProvider.cs" />
+    <Compile Include="..\Shared\FrozenTimeProvider.cs" Link="Shared\FrozenTimeProvider.cs" />
   </ItemGroup>
 </Project>

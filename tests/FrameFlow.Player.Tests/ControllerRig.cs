@@ -1,4 +1,5 @@
 using FrameFlow.Playback;
+using FrameFlow.Tests.Shared;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace FrameFlow.Player.Tests;
@@ -25,11 +26,11 @@ internal sealed class ControllerRig : IAsyncDisposable
         Controller = new PlaybackControllerCore(
             NullLogger<PlaybackControllerCore>.Instance,
             Factory,
-            new PlaybackClock(new FrozenTime()),
+            new PlaybackClock(new FrozenTimeProvider()),
             Microsoft.Extensions.Options.Options.Create(
                 new FrameFlowPlaybackOptions { InitialRepeatMode = initialRepeatMode }
             ),
-            new FrozenTime(),
+            new FrozenTimeProvider(),
             sinkClaims
         );
         Player = new PlaylistMediaPlayerCore(
@@ -132,32 +133,5 @@ internal sealed class ControllerRig : IAsyncDisposable
         public Uri? Uri => null;
         public string? FilePath => null;
         public bool IsSeekable => true;
-    }
-
-    /// <summary>
-    /// A clock that reads the same instant forever and whose timers never fire. Nothing here plays,
-    /// so nothing reads the time; this keeps the machine's clock out of the room regardless.
-    /// </summary>
-    private sealed class FrozenTime : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch;
-
-        public override long GetTimestamp() => 0;
-
-        public override ITimer CreateTimer(
-            TimerCallback callback,
-            object? state,
-            TimeSpan dueTime,
-            TimeSpan period
-        ) => new InertTimer();
-
-        private sealed class InertTimer : ITimer
-        {
-            public bool Change(TimeSpan dueTime, TimeSpan period) => true;
-
-            public void Dispose() { }
-
-            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
-        }
     }
 }

@@ -52,13 +52,4 @@ public sealed class HoldingTests
 
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
-
-    /// <summary>A clock that never moves, for tests that present nothing.</summary>
-    private sealed class StoppedClock : IClockSource
-    {
-        public TimeSpan Latest => TimeSpan.Zero;
-
-        public ValueTask WaitUntilAsync(TimeSpan target, CancellationToken cancellationToken = default) =>
-            new(Task.Delay(Timeout.InfiniteTimeSpan, TimeProvider.System, cancellationToken));
-    }
 }

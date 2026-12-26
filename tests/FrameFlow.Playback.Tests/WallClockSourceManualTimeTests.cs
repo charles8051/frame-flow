@@ -1,3 +1,4 @@
+using FrameFlow.Tests.Shared;
 using Microsoft.Extensions.Time.Testing;
 
 namespace FrameFlow.Playback.Tests;
@@ -163,26 +164,4 @@ public sealed class WallClockSourceManualTimeTests
     /// timers on the provider, so the next timer after an advance is the pacing loop's re-arm.
     /// Everything about time itself is still <see cref="FakeTimeProvider"/>'s.
     /// </remarks>
-    private sealed class ArmSignallingTimeProvider : FakeTimeProvider
-    {
-        private TaskCompletionSource _next = NewSignal();
-
-        /// <summary>Completes when the first timer created after this was read is armed.</summary>
-        public Task NextTimerCreated => Volatile.Read(ref _next).Task;
-
-        public override ITimer CreateTimer(
-            TimerCallback callback,
-            object? state,
-            TimeSpan dueTime,
-            TimeSpan period
-        )
-        {
-            var timer = base.CreateTimer(callback, state, dueTime, period);
-            Interlocked.Exchange(ref _next, NewSignal()).TrySetResult();
-            return timer;
-        }
-
-        private static TaskCompletionSource NewSignal() =>
-            new(TaskCreationOptions.RunContinuationsAsynchronously);
-    }
 }

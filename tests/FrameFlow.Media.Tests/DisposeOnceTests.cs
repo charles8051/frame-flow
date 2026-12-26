@@ -1,6 +1,7 @@
 // Copyright 2026 Charles Lee
 // SPDX-License-Identifier: AGPL-3.0-only
 
+using FrameFlow.Tests.Shared;
 using Microsoft.Extensions.Time.Testing;
 
 namespace FrameFlow.Media.Tests;
@@ -221,7 +222,7 @@ public sealed class DisposeOnceTests
     [Fact]
     public async Task TheWarningsTimer_IsDisposedByTheTimeTheWaitReturns()
     {
-        var time = new CapturingTime();
+        var time = new FrozenTimeProvider();
         var work = Signal();
 
         var waiting = SlowWorkWarning.AwaitAsync(work.Task, Interval, time, () => { });
@@ -235,7 +236,7 @@ public sealed class DisposeOnceTests
     public async Task AWarningThatFiresAfterTheWorkEnded_SaysNothing()
     {
         // The timer can fire as the work ends, before the wait has disposed it.
-        var time = new CapturingTime();
+        var time = new FrozenTimeProvider();
         var work = Signal();
         var warnings = 0;
 
@@ -265,45 +266,6 @@ public sealed class DisposeOnceTests
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
 
     private static TaskCompletionSource Signal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-    /// <summary>
-    /// Keeps the one timer a wait makes, so a test can fire it when it likes and see whether it was
-    /// disposed. Nothing fires on its own.
-    /// </summary>
-    private sealed class CapturingTime : TimeProvider
-    {
-        private TimerCallback? _callback;
-        private object? _state;
-
-        public bool TimerDisposed { get; private set; }
-
-        public void Fire() => _callback!(_state);
-
-        public override ITimer CreateTimer(
-            TimerCallback callback,
-            object? state,
-            TimeSpan dueTime,
-            TimeSpan period
-        )
-        {
-            _callback = callback;
-            _state = state;
-            return new Timer(this);
-        }
-
-        private sealed class Timer(CapturingTime time) : ITimer
-        {
-            public bool Change(TimeSpan dueTime, TimeSpan period) => true;
-
-            public void Dispose() => time.TimerDisposed = true;
-
-            public ValueTask DisposeAsync()
-            {
-                time.TimerDisposed = true;
-                return ValueTask.CompletedTask;
-            }
-        }
-    }
 
     private static ValueTask Count(ref int runs)
     {
