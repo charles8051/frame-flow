@@ -159,49 +159,100 @@ internal sealed class WorkScope(bool cancelOnFirstFault = false)
         CancellationToken cancellationToken = default
     )
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentNullException.ThrowIfNull(work);
+        if (TryReserve(name, cancellationToken) is not { } reservation)
+            return false;
+        reservation.Start(work);
+        return true;
+    }
 
-        long number;
-        LinkedCancellation? linked;
-        CancellationToken token;
-        TaskCompletionSource completion;
+    /// <summary>
+    /// Reserves a slot under the scope without invoking any work callback, so an owner can publish
+    /// the scope under its own lock before calling <see cref="Reservation.Start"/> outside it.
+    /// </summary>
+    /// <remarks>
+    /// Call <see cref="Reservation.Start"/> once for every non-null reservation; a stop waits for
+    /// the reserved slot until the started work ends.
+    /// </remarks>
+    public Reservation? TryReserve(string name, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+
         lock (_gate)
         {
             var (next, started) = _ledger.Start(name);
-            if (started is not { } n)
-                return false;
+            if (started is not { } number)
+                return null;
             _ledger = next;
-            number = n;
 
             // RecordEnd owns the linked source from here and disposes it once the work has ended.
 #pragma warning disable CA2000
-            linked = CreateLinked(cancellationToken);
+            var linked = CreateLinked(cancellationToken);
 #pragma warning restore CA2000
-            token = linked?.Token ?? _stop.Token;
-            completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var token = linked?.Token ?? _stop.Token;
+            var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             _held.Add(number, completion.Task);
+            return new Reservation(this, number, name, token, linked, completion);
+        }
+    }
+
+    /// <summary>A slot reserved in a <see cref="WorkScope"/> via <see cref="TryReserve"/>.</summary>
+    internal sealed class Reservation
+    {
+        private readonly WorkScope _scope;
+        private readonly long _number;
+        private readonly string _name;
+        private readonly CancellationToken _token;
+        private readonly LinkedCancellation? _linked;
+        private readonly TaskCompletionSource _completion;
+        private int _started;
+
+        internal Reservation(
+            WorkScope scope,
+            long number,
+            string name,
+            CancellationToken token,
+            LinkedCancellation? linked,
+            TaskCompletionSource completion
+        )
+        {
+            _scope = scope;
+            _number = number;
+            _name = name;
+            _token = token;
+            _linked = linked;
+            _completion = completion;
         }
 
-        Task task;
-        try
+        /// <summary>
+        /// Invokes <paramref name="work"/> synchronously on the caller's thread and holds the
+        /// reserved slot until the returned task ends. May only be called once.
+        /// </summary>
+        public void Start(Func<CancellationToken, Task> work)
         {
-            task = work(token);
-        }
-        catch (Exception ex)
-        {
-            RecordEnd(number, name, ex, token, linked, completion);
-            return true;
-        }
+            ArgumentNullException.ThrowIfNull(work);
+            if (Interlocked.Exchange(ref _started, 1) != 0)
+                throw new InvalidOperationException("A reserved WorkScope slot can only be started once.");
 
-        if (task.IsCompleted)
-        {
-            RecordEnd(number, name, ExtractFault(task), token, linked, completion);
-            return true;
-        }
+            Task task;
+            try
+            {
+                task = work(_token);
+            }
+            catch (Exception ex)
+            {
+                _scope.RecordEnd(_number, _name, ex, _token, _linked, _completion);
+                return;
+            }
 
-        _ = AwaitInlineAsync(number, name, task, token, linked, completion);
-        return true;
+            if (task.IsCompleted)
+            {
+                _scope.RecordEnd(_number, _name, ExtractFault(task), _token, _linked, _completion);
+                return;
+            }
+
+            _ = _scope.AwaitInlineAsync(_number, _name, task, _token, _linked, _completion);
+        }
     }
 
     /// <summary>

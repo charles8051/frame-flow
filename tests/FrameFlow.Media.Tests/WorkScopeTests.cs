@@ -732,6 +732,33 @@ public sealed class WorkScopeTests
         Assert.Equal([new WorkFault("sync-faulter", boom)], await scope.StopAsync().WaitAsync(Bound));
     }
 
+    [Fact]
+    public async Task TryReserve_ThenStopBeforeStart_HoldsSlotAndDeliversCancelledToken()
+    {
+        var scope = new WorkScope();
+        var reservation = scope.TryReserve("reserved");
+        Assert.NotNull(reservation);
+        Assert.Equal(["reserved"], scope.Pending);
+
+        var stopping = scope.StopAsync();
+        Assert.False(stopping.IsCompleted);
+
+        var sawCancelled = false;
+        var invoked = false;
+        reservation.Start(ct =>
+        {
+            invoked = true;
+            sawCancelled = ct.IsCancellationRequested;
+            return Task.CompletedTask;
+        });
+
+        Assert.True(invoked);
+        Assert.True(sawCancelled);
+        Assert.Empty(await stopping.WaitAsync(Bound));
+        Assert.Empty(scope.Pending);
+        Assert.Throws<InvalidOperationException>(() => reservation.Start(_ => Task.CompletedTask));
+    }
+
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
 
     private static TaskCompletionSource Signal() => new(TaskCreationOptions.RunContinuationsAsynchronously);

@@ -102,7 +102,7 @@ internal sealed partial class WorkerBinding<TWorker>
     public Task StartAsync()
     {
         TWorker worker;
-        WorkScope scope;
+        WorkScope.Reservation reservation;
         lock (_gate)
         {
             if (_cycle is not null)
@@ -112,12 +112,15 @@ internal sealed partial class WorkerBinding<TWorker>
             }
 
             worker = _factory();
-            scope = new WorkScope();
+            var scope = new WorkScope();
+            // Reserve the slot before publishing _cycle so a concurrent StopAsync cannot stop an
+            // empty scope or dispose a worker whose StartAsync prefix has not run yet.
+            reservation = scope.TryReserve(WorkerTypeName)!;
             _cycle = new Cycle(worker, scope);
         }
 
-        if (scope.TryStartInline(WorkerTypeName, ct => RunWorkerAsync(worker, ct)))
-            LogWorkerStarted(_logger);
+        reservation.Start(ct => RunWorkerAsync(worker, ct));
+        LogWorkerStarted(_logger);
         return Task.CompletedTask;
     }
 
