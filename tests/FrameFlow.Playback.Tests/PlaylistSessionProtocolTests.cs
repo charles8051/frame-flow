@@ -631,12 +631,12 @@ public sealed class PlaylistSessionProtocolTests
         var (state, queue) = Setup(PlaylistRunState.Playing, Slot.Played, Next.Other);
 
         var (_, _, rewind) = Step(state, queue, new PlaylistSessionInput.Rewind(Command));
-        Assert.Equal(new PlaylistSessionAction.RewindItem(Command), rewind.Awaited);
+        Assert.Equal(new PlaylistSessionAction.RewindItem(Command, ClipSpan.Full), rewind.Awaited);
 
         // An end-of-stream under One replays in place with no command's token.
         var (replayState, replayQueue) = Setup(PlaylistRunState.Playing, Slot.Played, Next.Replay);
         var (_, _, replay) = Step(replayState, replayQueue, new PlaylistSessionInput.EndOfStream(CurrentGeneration, CurrentRun));
-        Assert.Equal(new PlaylistSessionAction.RewindItem(Command: null), replay.Awaited);
+        Assert.Equal(new PlaylistSessionAction.RewindItem(Command: null, ClipSpan.Full), replay.Awaited);
     }
 
     // ── Outcomes ────────────────────────────────────────────────────────────
@@ -665,7 +665,7 @@ public sealed class PlaylistSessionProtocolTests
         queue = queue.LatchAdvance(PlaylistAdvance.Skip);
         var (opening, q1, open) = Step(state, queue, new PlaylistSessionInput.Play(Command));
         var openB = Assert.IsType<PlaylistSessionAction.OpenItem>(open.Awaited);
-        Assert.Equal("b", openB.Source.DisplayName);
+        Assert.Equal("b", openB.Clip.Source.DisplayName);
         Assert.Null(openB.Command);
 
         var (discarding, q2, failed) = Step(
@@ -680,7 +680,7 @@ public sealed class PlaylistSessionProtocolTests
         var report = Assert.IsType<PlaylistSessionAction.ReportItemFailed>(Assert.Single(next.Actions));
         Assert.Equal("b", report.Item.Source.DisplayName);
         var openC = Assert.IsType<PlaylistSessionAction.OpenItem>(next.Awaited);
-        Assert.Equal("c", openC.Source.DisplayName);
+        Assert.Equal("c", openC.Clip.Source.DisplayName);
         Assert.Equal(openB.Generation + 1, openC.Generation);
     }
 
@@ -760,7 +760,7 @@ public sealed class PlaylistSessionProtocolTests
         var disposing = new PlaylistStepContext(Disposing: true);
         var (state, queue) = Setup(PlaylistRunState.Playing, Slot.Played, Next.Replay);
         var (s, q, step) = Step(state, queue, new PlaylistSessionInput.EndOfStream(CurrentGeneration, CurrentRun));
-        Assert.Equal(new PlaylistSessionAction.RewindItem(Command: null), step.Awaited);
+        Assert.Equal(new PlaylistSessionAction.RewindItem(Command: null, ClipSpan.Full), step.Awaited);
         var replaying = q;
 
         // Disposal begins while the rewind is in flight. Whether the rewind succeeds or fails, no
@@ -912,7 +912,7 @@ public sealed class PlaylistSessionProtocolTests
 
         var (s, q, step) = Step(PlaylistSessionState.Initial, queue, new PlaylistSessionInput.Initialize(Command));
         var openB = Assert.IsType<PlaylistSessionAction.OpenItem>(step.Awaited);
-        Assert.Equal("b", openB.Source.DisplayName);
+        Assert.Equal("b", openB.Clip.Source.DisplayName);
 
         var boom = new InvalidOperationException("boom");
         (s, q, step) = Step(s, q, new PlaylistSessionInput.Outcome(PlaylistOutcome.Failed, Error: boom));
@@ -926,7 +926,7 @@ public sealed class PlaylistSessionProtocolTests
             boom
         );
         var openC = Assert.IsType<PlaylistSessionAction.OpenItem>(step.Awaited);
-        Assert.Equal("c", openC.Source.DisplayName);
+        Assert.Equal("c", openC.Clip.Source.DisplayName);
         Assert.Equal(Command, openC.Command);
         Assert.Equal(openB.Generation + 1, openC.Generation);
 
@@ -1196,8 +1196,8 @@ public sealed class PlaylistSessionProtocolTests
         var (_, _, step) = Step(PlaylistSessionState.Initial, queue, new PlaylistSessionInput.Initialize(Command));
 
         var open = Assert.IsType<PlaylistSessionAction.OpenItem>(step.Awaited);
-        Assert.Same(clip.Source, open.Source);
-        Assert.Equal(ClipStart, open.Start);
+        Assert.Same(clip.Source, open.Clip.Source);
+        Assert.Equal(ClipStart, open.Clip.Start);
     }
 
     [Fact]
@@ -1213,8 +1213,8 @@ public sealed class PlaylistSessionProtocolTests
         var drive = RunToIdle(state, queue, new PlaylistSessionInput.EndOfStream(CurrentGeneration, CurrentRun));
 
         var open = Assert.Single(drive.Awaited.OfType<PlaylistSessionAction.OpenItem>());
-        Assert.Same(b.Source, open.Source);
-        Assert.Equal(ClipStart, open.Start);
+        Assert.Same(b.Source, open.Clip.Source);
+        Assert.Equal(ClipStart, open.Clip.Start);
     }
 
     [Fact]
@@ -1236,8 +1236,8 @@ public sealed class PlaylistSessionProtocolTests
         );
 
         var reopened = drive.Awaited.OfType<PlaylistSessionAction.OpenItem>().ElementAt(1);
-        Assert.Same(b.Source, reopened.Source);
-        Assert.Equal(ClipStart, reopened.Start);
+        Assert.Same(b.Source, reopened.Clip.Source);
+        Assert.Equal(ClipStart, reopened.Clip.Start);
     }
 
     [Fact]
@@ -1251,7 +1251,7 @@ public sealed class PlaylistSessionProtocolTests
         var (_, _, step) = Step(PlayingWith(clip), queue, new PlaylistSessionInput.EndOfStream(CurrentGeneration, CurrentRun));
 
         var rewind = Assert.IsType<PlaylistSessionAction.RewindItem>(step.Awaited);
-        Assert.Equal(ClipStart, rewind.Position);
+        Assert.Equal(ClipStart, rewind.Span.Start);
     }
 
     [Fact]
@@ -1271,7 +1271,7 @@ public sealed class PlaylistSessionProtocolTests
         );
 
         var rewind = Assert.IsType<PlaylistSessionAction.RewindItem>(step.Awaited);
-        Assert.Equal(ClipStart, rewind.Position);
+        Assert.Equal(ClipStart, rewind.Span.Start);
     }
 
     [Fact]
@@ -1285,7 +1285,7 @@ public sealed class PlaylistSessionProtocolTests
         var (_, _, step) = Step(PlayingWith(clip), queue, new PlaylistSessionInput.Rewind(Command));
 
         var rewind = Assert.IsType<PlaylistSessionAction.RewindItem>(step.Awaited);
-        Assert.Equal(ClipStart, rewind.Position);
+        Assert.Equal(ClipStart, rewind.Span.Start);
     }
 
     [Theory]
@@ -1328,7 +1328,7 @@ public sealed class PlaylistSessionProtocolTests
         var queue = PlaylistQueue.Create([first, second], RepeatMode.Off);
 
         var (_, _, opening) = Step(PlaylistSessionState.Initial, queue, new PlaylistSessionInput.Initialize(Command));
-        Assert.Equal(TimeSpan.FromSeconds(3), Assert.IsType<PlaylistSessionAction.OpenItem>(opening.Awaited).End);
+        Assert.Equal(TimeSpan.FromSeconds(3), Assert.IsType<PlaylistSessionAction.OpenItem>(opening.Awaited).Clip.End);
 
         (queue, _) = queue.TakeStart();
         (queue, _) = queue.ReportCurrent(first, Info);
@@ -1338,7 +1338,7 @@ public sealed class PlaylistSessionProtocolTests
             new PlaylistSessionInput.SkipRequested(CurrentGeneration, PlaylistRunState.Playing)
         );
         var rewind = Assert.IsType<PlaylistSessionAction.RewindItem>(handOff.Awaited);
-        Assert.Equal((ClipStart, (TimeSpan?)ClipEnd), (rewind.Position, rewind.End));
+        Assert.Equal((ClipStart, (TimeSpan?)ClipEnd), (rewind.Span.Start, rewind.Span.End));
     }
 
     [Fact]
@@ -1353,7 +1353,7 @@ public sealed class PlaylistSessionProtocolTests
         var drive = RunToIdle(PlayingWith(a), queue, new PlaylistSessionInput.EndOfStream(CurrentGeneration, CurrentRun));
 
         var open = Assert.Single(drive.Awaited.OfType<PlaylistSessionAction.OpenItem>());
-        Assert.Equal((ClipStart, (TimeSpan?)ClipEnd), (open.Start, open.End));
+        Assert.Equal((ClipStart, (TimeSpan?)ClipEnd), (open.Clip.Start, open.Clip.End));
     }
 
     [Theory]
@@ -1443,7 +1443,7 @@ public sealed class PlaylistSessionProtocolTests
             ],
             drive.Awaited.Select(a => a.GetType())
         );
-        Assert.Same(b.Source, Assert.Single(drive.Awaited.OfType<PlaylistSessionAction.OpenItem>()).Source);
+        Assert.Same(b.Source, Assert.Single(drive.Awaited.OfType<PlaylistSessionAction.OpenItem>()).Clip.Source);
     }
 
     [Theory]

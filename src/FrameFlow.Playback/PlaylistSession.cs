@@ -583,13 +583,7 @@ internal sealed class PlaylistSession : IPlaybackSession
         // Built here, after the queue has been committed by Step, so both halves describe the
         // state this publish is for. One reference write, so a reader never sees half of it.
         var queue = _coordinator.Queue;
-        Volatile.Write(
-            ref _publishedPresentation,
-            new SessionPresentation(
-                _state.LoopUnderWay || queue.ExpectsRepeat,
-                queue.Reported
-            )
-        );
+        Volatile.Write(ref _publishedPresentation, SessionPresentation.Create(_state.LoopUnderWay || queue.ExpectsRepeat, queue.Reported, _state.Item));
         Volatile.Write(ref _published, _state.Item is null ? null : _runtime);
     }
 
@@ -745,7 +739,7 @@ internal sealed class PlaylistSession : IPlaybackSession
                 _runtime = runtime;
                 return await RunItemAsync(
                         open.Command,
-                        t => runtime.InitializeAsync(open.Source, open.Start, open.End, t)
+                        t => runtime.InitializeAsync(open.Clip, t)
                     )
                     .ConfigureAwait(false);
             }
@@ -769,7 +763,7 @@ internal sealed class PlaylistSession : IPlaybackSession
                 return await RunItemAsync(step.Command, t => StepItemAsync(step, t)).ConfigureAwait(false);
 
             case PlaylistSessionAction.RewindItem rewind:
-                return await RunItemAsync(rewind.Command, t => _runtime!.RewindToAsync(rewind.Position, rewind.End, t))
+                return await RunItemAsync(rewind.Command, t => _runtime!.RewindToAsync(rewind.Span, t))
                     .ConfigureAwait(false);
 
             case PlaylistSessionAction.PromotePrepared promote:
@@ -1008,7 +1002,7 @@ internal sealed class PlaylistSession : IPlaybackSession
         try
         {
             var item = prepared.Item;
-            await prepared.Runtime.InitializeAsync(item.Source, item.Start, item.End, token).ConfigureAwait(false);
+            await prepared.Runtime.InitializeAsync(item.Clip, token).ConfigureAwait(false);
             await prepared.Runtime.WarmUpAsync(token).ConfigureAwait(false);
             outcome = new(
                 PlaylistOutcome.Ok,

@@ -601,7 +601,7 @@ public sealed class SubstrateSessionRigTests
         await using var rig = ItemRuntimeRig.Create();
 
         var refused = await Assert.ThrowsAsync<ArgumentOutOfRangeException>(
-            () => rig.Session.InitializeAsync(new FakeSource(), TimeSpan.FromSeconds(10), null, default).AsTask().WaitAsync(Bound)
+            () => rig.Session.InitializeAsync(new MediaClip(new FakeSource(), TimeSpan.FromSeconds(10), null), default).AsTask().WaitAsync(Bound)
         );
 
         Assert.Equal("start", refused.ParamName);
@@ -616,7 +616,7 @@ public sealed class SubstrateSessionRigTests
         await using var rig = await ItemRuntimeRig.Create().PlayingAsync();
 
         var refused = await Assert.ThrowsAsync<ArgumentOutOfRangeException>(
-            () => rig.Session.RewindToAsync(TimeSpan.FromSeconds(12), null, default).AsTask().WaitAsync(Bound)
+            () => rig.Session.RewindToAsync(new ClipSpan(TimeSpan.FromSeconds(12), null), default).AsTask().WaitAsync(Bound)
         );
 
         Assert.Equal("start", refused.ParamName);

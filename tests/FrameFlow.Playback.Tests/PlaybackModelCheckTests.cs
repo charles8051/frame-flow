@@ -924,7 +924,7 @@ public sealed class PlaylistModelCheckTests(ITestOutputHelper output)
             switch (action)
             {
                 case PlaylistSessionAction.OpenItem open:
-                    var index = Array.FindIndex(items, i => ReferenceEquals(i.Source, open.Source));
+                    var index = Array.FindIndex(items, i => ReferenceEquals(i.Source, open.Clip.Source));
                     var bit = 1 << index;
                     var opens = behaviours[index] switch
                     {

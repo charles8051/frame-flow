@@ -170,7 +170,7 @@ internal sealed class ItemRuntimeRig : IAsyncDisposable
     /// <summary>Opens the session, positioned at <paramref name="start"/>: no run starts.</summary>
     public async Task<ItemRuntimeRig> OpenAsync(TimeSpan start = default, TimeSpan? end = null)
     {
-        await Session.InitializeAsync(new FakeSource(), start, end, default).AsTask().WaitAsync(Bound);
+        await Session.InitializeAsync(new MediaClip(new FakeSource(), start, end), default).AsTask().WaitAsync(Bound);
         return this;
     }
 

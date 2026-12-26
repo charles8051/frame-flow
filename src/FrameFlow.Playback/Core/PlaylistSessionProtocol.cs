@@ -221,7 +221,7 @@ internal static class PlaylistSessionProtocol
             }
 
             Await(
-                new PlaylistSessionAction.OpenItem(State.Generation, item.Source, command, item.Start, item.End),
+                new PlaylistSessionAction.OpenItem(State.Generation, item.Clip, command),
                 new PlaylistSessionWork.InitializeOpening(command, item)
             );
         }
@@ -357,7 +357,7 @@ internal static class PlaylistSessionProtocol
             }
 
             Await(
-                new PlaylistSessionAction.RewindItem(command, State.Item.Item.Start, State.Item.Item.End),
+                new PlaylistSessionAction.RewindItem(command, State.Item.Item.Span),
                 new PlaylistSessionWork.ItemCommand(command, PlaylistItemCommand.Rewind)
             );
         }
@@ -730,10 +730,8 @@ internal static class PlaylistSessionProtocol
             Await(
                 new PlaylistSessionAction.OpenItem(
                     State.Generation,
-                    decision.Item!.Source,
-                    work.Command,
-                    decision.Item.Start,
-                    decision.Item.End
+                    decision.Item!.Clip,
+                    work.Command
                 ),
                 new PlaylistSessionWork.InitializeOpening(work.Command, decision.Item)
             );
@@ -836,7 +834,7 @@ internal static class PlaylistSessionProtocol
             )
             {
                 Await(
-                    new PlaylistSessionAction.RewindItem(Command: null, decision.Item!.Start, decision.Item.End),
+                    new PlaylistSessionAction.RewindItem(Command: null, decision.Item!.Span),
                     new PlaylistSessionWork.Replaying(advance, decision)
                 );
                 return;
@@ -1001,10 +999,8 @@ internal static class PlaylistSessionProtocol
             Await(
                 new PlaylistSessionAction.OpenItem(
                     State.Generation,
-                    pending.Item!.Source,
-                    Command: null,
-                    pending.Item.Start,
-                    pending.Item.End
+                    pending.Item!.Clip,
+                    Command: null
                 ),
                 new PlaylistSessionWork.Opening(advance, pending)
             );
@@ -1031,7 +1027,7 @@ internal static class PlaylistSessionProtocol
                     )
                 );
                 Await(
-                    new PlaylistSessionAction.OpenItem(State.Generation, item.Source, Command: null, item.Start, item.End),
+                    new PlaylistSessionAction.OpenItem(State.Generation, item.Clip, Command: null),
                     new PlaylistSessionWork.Opening(work.Advance, work.Pending)
                 );
                 return;
@@ -1491,9 +1487,7 @@ internal static class PlaylistSessionProtocol
         /// source's duration, which is zero when the source reports none.
         /// </summary>
         private static TimeSpan EndOf(PlaylistItemSlot slot) =>
-            slot.Item.End is { } end && (slot.Duration <= TimeSpan.Zero || end < slot.Duration)
-                ? end
-                : slot.Duration;
+            slot.Item.Span.EffectiveEnd(slot.Duration);
 
         /// <summary>How much of <paramref name="time"/> lies past <paramref name="start"/>, never negative.</summary>
         private static TimeSpan Remaining(TimeSpan time, TimeSpan start) =>

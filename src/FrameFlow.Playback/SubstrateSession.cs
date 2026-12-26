@@ -487,25 +487,14 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
     // ── Commands ────────────────────────────────────────────────────────────
 
     public ValueTask InitializeAsync(IMediaSource source, CancellationToken cancellationToken = default) =>
-        InitializeAsync(source, TimeSpan.Zero, end: null, cancellationToken);
+        InitializeAsync(new MediaClip(source), cancellationToken);
 
     /// <inheritdoc/>
-    /// <remarks>
-    /// <para>
-    /// Before the first play a positioning holds the session: it moves the demuxer, resets the
-    /// decoders, seats both clocks on the start, and starts nothing (#639). The warm-up that
-    /// follows decodes from the keyframe at or before the start, and the floor keeps every frame
-    /// before the start off the sink.
-    /// </para>
-    /// <para>
-    /// An open that fails frees everything it allocated, in reverse order (#725). A second open
-    /// of a session that has opened is refused with <see cref="InvalidOperationException"/>.
-    /// </para>
-    /// </remarks>
-    public ValueTask InitializeAsync(IMediaSource source, TimeSpan start, TimeSpan? end, CancellationToken cancellationToken)
+    public ValueTask InitializeAsync(MediaClip clip, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(source);
-        return Issue(new Call(ItemCommandKind.Initialize, cancellationToken) { Source = source, Position = start, End = end });
+        if (clip.Source is null)
+            throw new ArgumentException("The clip has no source.", nameof(clip));
+        return Issue(new Call(ItemCommandKind.Initialize, cancellationToken) { Source = clip.Source, Position = clip.Start, End = clip.End });
     }
 
     /// <summary>
@@ -573,8 +562,8 @@ internal sealed class SubstrateSession : IPlaylistItemRuntime
     /// partway into the source. The runs that follow stop at <paramref name="end"/>, that item's
     /// end.
     /// </remarks>
-    public ValueTask RewindToAsync(TimeSpan position, TimeSpan? end, CancellationToken cancellationToken) =>
-        Issue(new Call(ItemCommandKind.Rewind, cancellationToken) { Position = position, End = end });
+    public ValueTask RewindToAsync(ClipSpan span, CancellationToken cancellationToken) =>
+        Issue(new Call(ItemCommandKind.Rewind, cancellationToken) { Position = span.Start, End = span.End });
 
     /// <inheritdoc/>
     /// <remarks>

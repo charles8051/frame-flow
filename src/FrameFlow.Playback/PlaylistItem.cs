@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 using FrameFlow.Media;
+using FrameFlow.Playback.Core;
 
 namespace FrameFlow.Playback;
 
@@ -26,7 +27,7 @@ public sealed class PlaylistItem
     public PlaylistItem(IMediaSource source)
     {
         ArgumentNullException.ThrowIfNull(source);
-        Source = source;
+        Clip = new MediaClip(source);
     }
 
     /// <summary>
@@ -37,25 +38,29 @@ public sealed class PlaylistItem
     {
         if (clip.Source is null)
             throw new ArgumentException("The clip has no source.", nameof(clip));
-        Source = clip.Source;
-        Start = clip.Start;
-        End = clip.End;
+        Clip = clip;
     }
 
+    /// <summary>The underlying clip this item plays (#813).</summary>
+    internal MediaClip Clip { get; }
+
+    /// <summary>The item's start/end span in the source's timeline (#813).</summary>
+    internal ClipSpan Span => ClipSpan.From(Clip);
+
     /// <summary>The source this item plays.</summary>
-    public IMediaSource Source { get; }
+    public IMediaSource Source => Clip.Source;
 
     /// <summary>
     /// Where the item starts, in the source's time. The item opens here, and a loop or a replay of
     /// it returns here. Zero for an item created from a source alone.
     /// </summary>
-    public TimeSpan Start { get; }
+    public TimeSpan Start => Clip.Start;
 
     /// <summary>
     /// Where the item stops, in the source's time, exclusive, or null to play to the end of the
     /// source. See <see cref="MediaClip.End"/>.
     /// </summary>
-    public TimeSpan? End { get; }
+    public TimeSpan? End => Clip.End;
 
     /// <inheritdoc/>
     public override string ToString() =>

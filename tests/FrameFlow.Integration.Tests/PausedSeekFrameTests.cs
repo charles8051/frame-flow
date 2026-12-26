@@ -611,7 +611,7 @@ public sealed class PausedSeekFrameTests : IClassFixture<FfmpegBootstrapFixture>
         {
             var rig = new Rig(withVideoSink, clock, audio);
             await rig.Session
-                .InitializeAsync(MediaSource.FromFile(PathOf(file)), start, end, CancellationToken.None)
+                .InitializeAsync(new MediaClip(MediaSource.FromFile(PathOf(file)), start, end), CancellationToken.None)
                 .AsTask()
                 .WaitAsync(Bound);
             return rig;
