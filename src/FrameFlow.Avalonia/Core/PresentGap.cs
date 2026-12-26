@@ -184,7 +184,7 @@ internal readonly struct PresentGapTracker
     /// </summary>
     /// <param name="arrival">When the frame arrived, on any clock that only moves forward.</param>
     /// <param name="duration">The frame's <see cref="IVideoFrame.Duration"/>.</param>
-    /// <param name="timeline">The frame's <see cref="IFrame.Timeline"/>.</param>
+    /// <param name="timeline">The frame's <see cref="IHasTimeline.Timeline"/>.</param>
     /// <returns>
     /// The next state, and the gap before this frame, judged on the previous frame's duration.
     /// <see langword="null"/> for the first frame. For the first frame of a new timeline, a gap

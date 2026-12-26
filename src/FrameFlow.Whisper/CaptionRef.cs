@@ -25,7 +25,7 @@ namespace FrameFlow.Whisper;
 /// and tests.
 /// </para>
 /// </remarks>
-public sealed class CaptionRef : IRefCounted
+public sealed class CaptionRef : IRefCounted, IHasTimeline
 {
     private int _refCount;
 

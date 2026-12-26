@@ -91,7 +91,7 @@ public static class TensorToImage
     /// <param name="presentationTime">The frame's presentation timestamp.</param>
     /// <param name="duration">How long the frame is displayed.</param>
     /// <param name="timeline">
-    /// The timeline the frame belongs to (ADR-0084): the <see cref="IFrame.Timeline"/> of the frame
+    /// The timeline the frame belongs to (ADR-0084): the <see cref="IHasTimeline.Timeline"/> of the frame
     /// the model was given, so the image it made follows that frame's run.
     /// </param>
     /// <param name="pool">Where the frame's storage comes from. Defaults to <see cref="ArrayPool{T}.Shared"/>.</param>

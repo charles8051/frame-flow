@@ -356,8 +356,8 @@ FrameFlow.Graph.Core.TimelineRelation
 FrameFlow.Graph.Core.TimelineRelation.Current = 0 -> FrameFlow.Graph.Core.TimelineRelation
 FrameFlow.Graph.Core.TimelineRelation.Past = 1 -> FrameFlow.Graph.Core.TimelineRelation
 FrameFlow.Graph.Core.TimelineRelation.Upcoming = 2 -> FrameFlow.Graph.Core.TimelineRelation
-FrameFlow.Graph.IAudioBuffer.Timeline.get -> FrameFlow.Graph.TimelineId
-FrameFlow.Graph.IFrame.Timeline.get -> FrameFlow.Graph.TimelineId
+FrameFlow.Graph.IHasTimeline
+FrameFlow.Graph.IHasTimeline.Timeline.get -> FrameFlow.Graph.TimelineId
 FrameFlow.Graph.TimelineId
 FrameFlow.Graph.TimelineId.TimelineId() -> void
 override FrameFlow.Graph.TimelineId.ToString() -> string!

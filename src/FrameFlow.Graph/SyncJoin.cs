@@ -52,10 +52,11 @@ public enum SyncMatch
 /// </para>
 /// <para>
 /// <b>Timelines.</b> The join follows the timeline of each input (ADR-0084). By default it reads
-/// <see cref="IFrame.Timeline"/> or <see cref="IAudioBuffer.Timeline"/>, and an item that is
-/// neither is on <see cref="TimelineId.None"/>. An item that carries its timeline some other way,
-/// such as <c>FrameFlow.Whisper.CaptionRef</c>, names it through <see cref="PrimaryTimeline"/> or
-/// <see cref="SecondaryTimeline"/>.
+/// <see cref="IHasTimeline.Timeline"/> (implemented by <see cref="IFrame"/>,
+/// <see cref="IAudioBuffer"/>, and <c>FrameFlow.Whisper.CaptionRef</c>), and an item that does not
+/// implement <see cref="IHasTimeline"/> is on <see cref="TimelineId.None"/>. Use
+/// <see cref="PrimaryTimeline"/> or <see cref="SecondaryTimeline"/> for an item that wraps another
+/// timeline or carries its timeline elsewhere.
 /// </para>
 /// </remarks>
 /// <param name="PrimaryTime">Media time of a primary item.</param>
@@ -69,13 +70,13 @@ public sealed record SyncJoinKeys<TPrimary, TSecondary>(
 {
     /// <summary>
     /// The timeline a primary item belongs to, or <see langword="null"/> to read it from
-    /// <see cref="IFrame"/> or <see cref="IAudioBuffer"/>.
+    /// <see cref="IHasTimeline"/>.
     /// </summary>
     public Func<TPrimary, TimelineId>? PrimaryTimeline { get; init; }
 
     /// <summary>
     /// The timeline a secondary item belongs to, or <see langword="null"/> to read it from
-    /// <see cref="IFrame"/> or <see cref="IAudioBuffer"/>.
+    /// <see cref="IHasTimeline"/>.
     /// </summary>
     public Func<TSecondary, TimelineId>? SecondaryTimeline { get; init; }
 
@@ -86,12 +87,7 @@ public sealed record SyncJoinKeys<TPrimary, TSecondary>(
         SecondaryTimeline is { } timeline ? timeline(item) : TimelineOf(item);
 
     private static TimelineId TimelineOf(IRefCounted item) =>
-        item switch
-        {
-            IFrame frame => frame.Timeline,
-            IAudioBuffer buffer => buffer.Timeline,
-            _ => TimelineId.None,
-        };
+        item is IHasTimeline timed ? timed.Timeline : TimelineId.None;
 }
 
 /// <summary>
