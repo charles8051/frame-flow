@@ -26,21 +26,35 @@ public sealed class WorkerBindingTests
     [Fact]
     public async Task AStart_CompletesOnlyOnceTheWorkerHasStartedItsLoop()
     {
-        // The worker's start runs on the thread pool. What it sets up before its first wait, the
-        // ticker's timer for one, has to be in place when the caller goes on: a test that advances
-        // a fake clock right after a play otherwise advances it before the timer exists, and the
-        // tick never comes. The worker's start blocks here until the test lets it return, so the
-        // binding's start cannot complete before that.
+        // The worker's synchronous prefix runs inline on the caller's thread via TryStartInline.
+        // What it sets up before its first wait, the ticker's timer for one, is in place when
+        // StartAsync returns. Here the worker blocks inside its synchronous prefix; invoking
+        // StartAsync on another task confirms it does not return until StartAsync's prefix returns.
         var workers = new Workers { BlockStart = true };
         var binding = new WorkerBinding<HeldWorker>(workers.Create);
 
-        var start = binding.StartAsync();
-        var worker = workers.Single();
+        var start = Task.Run(() => binding.StartAsync());
+        var worker = await workers.WaitForFirstAsync(Bound);
         await worker.Started.WaitAsync(Bound);
 
         Assert.False(start.IsCompleted, "The start completed before the worker's own start had returned.");
         worker.UnblockStart();
         await start.WaitAsync(Bound);
+
+        worker.Release();
+        await binding.StopAsync().WaitAsync(Bound);
+    }
+
+    [Fact]
+    public async Task AStart_RunsWorkerStartPrefixInlineOnCallersThread()
+    {
+        var callerThread = Environment.CurrentManagedThreadId;
+        var workers = new Workers();
+        var binding = new WorkerBinding<HeldWorker>(workers.Create);
+
+        await binding.StartAsync();
+        var worker = workers.Single();
+        Assert.Equal(callerThread, worker.StartThreadId);
 
         worker.Release();
         await binding.StopAsync().WaitAsync(Bound);
@@ -191,6 +205,7 @@ public sealed class WorkerBindingTests
     private sealed class Workers
     {
         private readonly List<HeldWorker> _created = [];
+        private readonly TaskCompletionSource<HeldWorker> _firstCreated = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public bool IgnoreToken { get; init; }
 
@@ -214,8 +229,11 @@ public sealed class WorkerBindingTests
             var worker = new HeldWorker(IgnoreToken, DisposeThrows, LoopThrows, BlockStart);
             lock (_created)
                 _created.Add(worker);
+            _firstCreated.TrySetResult(worker);
             return worker;
         }
+
+        public Task<HeldWorker> WaitForFirstAsync(TimeSpan bound) => _firstCreated.Task.WaitAsync(bound);
 
         public HeldWorker Single()
         {
@@ -246,8 +264,11 @@ public sealed class WorkerBindingTests
         private int _stops;
         private int _disposals;
         private int _disposedWhileLooping;
+        private int _startThreadId;
 
         public Task Started => _started.Task;
+
+        public int StartThreadId => Volatile.Read(ref _startThreadId);
 
         public bool LoopEnded => Volatile.Read(ref _loopEnded) != 0;
 
@@ -265,6 +286,7 @@ public sealed class WorkerBindingTests
         {
             try
             {
+                Volatile.Write(ref _startThreadId, Environment.CurrentManagedThreadId);
                 _started.TrySetResult();
                 _unblocked.Wait();
                 if (loopThrows is not null)

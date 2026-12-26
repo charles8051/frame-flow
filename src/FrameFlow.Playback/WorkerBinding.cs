@@ -93,15 +93,16 @@ internal sealed partial class WorkerBinding<TWorker>
     /// until it ends.
     /// </summary>
     /// <returns>
-    /// A task that completes once the worker's <see cref="IStateBoundWorker.StartAsync"/> has been
-    /// called on the scope and has returned its loop, so what the worker sets up before its first
-    /// wait, such as the ticker's timer, is in place when the caller goes on, as it was when the
-    /// binding called it on the caller's thread. A completed task when the binding is already
-    /// running or stopping (double-start guard).
+    /// A completed task once the worker's <see cref="IStateBoundWorker.StartAsync"/> synchronous
+    /// prefix has run on the caller's thread and returned its loop (outside the binding's lock), so
+    /// what the worker sets up before its first wait, such as the ticker's timer, is in place when
+    /// the caller goes on. Also completed when the binding is already running or stopping
+    /// (double-start guard).
     /// </returns>
     public Task StartAsync()
     {
-        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        TWorker worker;
+        WorkScope scope;
         lock (_gate)
         {
             if (_cycle is not null)
@@ -110,22 +111,14 @@ internal sealed partial class WorkerBinding<TWorker>
                 return Task.CompletedTask;
             }
 
-            var worker = _factory();
-            var scope = new WorkScope();
-            scope.TryStart(
-                WorkerTypeName,
-                ct =>
-                {
-                    var loop = RunWorkerAsync(worker, ct);
-                    started.TrySetResult();
-                    return loop;
-                }
-            );
+            worker = _factory();
+            scope = new WorkScope();
             _cycle = new Cycle(worker, scope);
         }
 
-        LogWorkerStarted(_logger);
-        return started.Task;
+        if (scope.TryStartInline(WorkerTypeName, ct => RunWorkerAsync(worker, ct)))
+            LogWorkerStarted(_logger);
+        return Task.CompletedTask;
     }
 
     /// <summary>
