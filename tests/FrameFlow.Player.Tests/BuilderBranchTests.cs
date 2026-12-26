@@ -62,4 +62,19 @@ public sealed class BuilderBranchTests
         Assert.DoesNotContain("No sinks attached", ex.Message, StringComparison.Ordinal);
         Assert.DoesNotContain("ConfigureVideo was called without WithVideoSink", ex.Message, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void DrainSinks_AreDistinctPerBuild_AndCanBeClaimedConcurrently()
+    {
+        var v1 = BranchComposition.ResolveVideoSink(null, 1)!;
+        var v2 = BranchComposition.ResolveVideoSink(null, 1)!;
+        var a1 = BranchComposition.ResolveAudioSink(null, 1)!;
+        var a2 = BranchComposition.ResolveAudioSink(null, 1)!;
+
+        Assert.NotSame(v1, v2);
+        Assert.NotSame(a1, a2);
+
+        using var claim1 = FrameFlow.Playback.SinkClaims.Take("first", v1, a1);
+        using var claim2 = FrameFlow.Playback.SinkClaims.Take("second", v2, a2);
+    }
 }

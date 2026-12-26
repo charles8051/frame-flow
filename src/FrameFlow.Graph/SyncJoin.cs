@@ -750,6 +750,7 @@ internal sealed class SecondaryWindow<T>
 
         // Zero-allocation mask check via stackalloc for small windows.
         Span<bool> mask = count <= 128 ? stackalloc bool[count] : new bool[count];
+        mask.Clear();
         int newest = -1;
         switch (policy)
         {
@@ -870,6 +871,7 @@ internal static class SecondaryCandidates
         Span<bool> mask
     )
     {
+        mask[..entries.Count].Clear();
         switch (policy)
         {
             case SyncMatch.Within:

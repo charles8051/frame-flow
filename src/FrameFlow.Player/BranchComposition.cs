@@ -13,8 +13,15 @@ namespace FrameFlow.Player;
 /// </summary>
 internal static class BranchComposition
 {
-    public static readonly NullVideoSink DrainVideo = new();
-    public static readonly DrainAudioSink DrainAudio = new();
+    public static IVideoSink? ResolveVideoSink(IVideoSink? explicitSink, int branchCount) =>
+#pragma warning disable CA2000 // Stateless per-build drain sink; borrowed by the pass/player and holds no resources.
+        explicitSink ?? (branchCount > 0 ? new NullVideoSink() : null);
+#pragma warning restore CA2000
+
+    public static IAudioSink? ResolveAudioSink(IAudioSink? explicitSink, int branchCount) =>
+#pragma warning disable CA2000 // Stateless per-build drain sink; borrowed by the pass/player and holds no resources.
+        explicitSink ?? (branchCount > 0 ? new DrainAudioSink() : null);
+#pragma warning restore CA2000
 
     public static Func<GraphChain<T>, GraphChain<T>>? Compose<T>(
         List<Action<GraphChain<T>>> branches,

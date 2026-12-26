@@ -124,6 +124,7 @@ public sealed class GraphCorePropertyTests
         {
             var mask = SecondaryCandidates.Mask(entries, primary, policy, stale);
             Span<bool> span = stackalloc bool[entries.Length];
+            span.Fill(true); // Simulate uninitialized stackalloc memory.
             SecondaryCandidates.WriteMask(entries, primary, policy, stale, span);
             Assert.True(mask.AsSpan().SequenceEqual(span));
         });

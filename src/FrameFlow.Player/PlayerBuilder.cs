@@ -266,8 +266,8 @@ internal sealed class PlayerBuilder : IPlayerBuilder
     )
     {
         RequireSinkForEachConfigurator();
-        var videoSink = _videoSink ?? (_videoBranches.Count > 0 ? BranchComposition.DrainVideo : null);
-        var audioSink = _audioSink ?? (_audioBranches.Count > 0 ? BranchComposition.DrainAudio : null);
+        var videoSink = BranchComposition.ResolveVideoSink(_videoSink, _videoBranches.Count);
+        var audioSink = BranchComposition.ResolveAudioSink(_audioSink, _audioBranches.Count);
         return await PlayerFactory.CreateAsync(
             initial: _clips,
             videoSink: videoSink,

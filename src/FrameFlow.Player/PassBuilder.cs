@@ -276,8 +276,8 @@ internal sealed class PassBuilder : IPassBuilder
         RequireASink();
         RequireSinkForEachConfigurator();
 
-        var effectiveVideoSink = _videoSink ?? (_videoBranches.Count > 0 ? BranchComposition.DrainVideo : null);
-        var effectiveAudioSink = _audioSink ?? (_audioBranches.Count > 0 ? BranchComposition.DrainAudio : null);
+        var effectiveVideoSink = BranchComposition.ResolveVideoSink(_videoSink, _videoBranches.Count);
+        var effectiveAudioSink = BranchComposition.ResolveAudioSink(_audioSink, _audioBranches.Count);
         var effectiveVideoConfigurator = BranchComposition.Compose(_videoBranches, _videoConfigurator);
         var effectiveAudioConfigurator = BranchComposition.Compose(_audioBranches, _audioConfigurator);
 
