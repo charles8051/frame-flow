@@ -142,8 +142,8 @@ public sealed class ArchitectureConventionTests
         ["src/FrameFlow.Playback/ClockSelectVideoSink.cs"] = 1959,
         ["src/FrameFlow.Playback/PlaybackControllerCore.cs"] = 2346,
         ["src/FrameFlow.Playback/PlaylistSession.cs"] = 1521,
-        ["src/FrameFlow.Playback/SubstrateMedia.cs"] = 1377,
-        ["src/FrameFlow.Playback/SubstrateSession.cs"] = 1770,
+        ["src/FrameFlow.Playback/SubstrateMedia.cs"] = 1316,
+        ["src/FrameFlow.Playback/SubstrateSession.cs"] = 1733,
     };
 
     [Fact]

@@ -31,28 +31,12 @@ internal sealed class SubstrateSessionFactory
         IPlaylistItemRuntimeFactory,
         IDisposable
 {
+    private readonly DecodeSettings _decode;
+    private readonly ItemOpenSettings _openSettings;
+    private readonly SubstrateMediaOpener _mediaOpener;
     private readonly IVideoSink? _videoSink;
     private readonly IAudioSink? _audioSink;
-    private readonly HardwareDecodeMode _hwMode;
-    private readonly FrameFlow.Media.HardwareDecodeCapabilities? _hwCapabilities;
     private readonly ILoggerFactory _loggerFactory;
-    private readonly Func<
-        GraphChain<IVideoFrame>,
-        GraphChain<IVideoFrame>
-    >? _videoConfigurator;
-    private readonly Func<
-        GraphChain<PcmAudioBuffer>,
-        GraphChain<PcmAudioBuffer>
-    >? _audioConfigurator;
-    private readonly bool? _yieldHardwareFrames;
-    private readonly HardwareDevice? _hardwareDevice;
-    private readonly IReadOnlyList<HardwareDecodeBackendKind> _preferredBackends;
-    private readonly IReadOnlyList<string> _excludedCodecs;
-    private readonly int _decoderThreads;
-    private readonly ColorMatrix _colorMatrix;
-    private readonly long _pausedFrameCacheBytes;
-
-    private readonly LatenessRecoveryOptions? _latenessRecovery;
 
     // One per factory, because the factory owns the sink and the sink is what the
     // announcement is about. Every item it creates shares it (#287).
@@ -70,22 +54,22 @@ internal sealed class SubstrateSessionFactory
     /// The lateness-recovery tuning every session this factory creates carries, for the tests
     /// that check a caller's options reached here rather than being dropped on the way (#319).
     /// </summary>
-    internal LatenessRecoveryOptions? LatenessRecovery => _latenessRecovery;
+    internal LatenessRecoveryOptions? LatenessRecovery => _openSettings.LatenessRecovery;
 
     /// <summary>The caller's backend order every session this factory creates carries (#532).</summary>
-    internal IReadOnlyList<HardwareDecodeBackendKind> PreferredBackends => _preferredBackends;
+    internal IReadOnlyList<HardwareDecodeBackendKind> PreferredBackends => _decode.PreferredBackends;
 
     /// <summary>The caller's codec exclusions every session this factory creates carries.</summary>
-    internal IReadOnlyList<string> ExcludedCodecs => _excludedCodecs;
+    internal IReadOnlyList<string> ExcludedCodecs => _decode.ExcludedCodecs;
 
     /// <summary>The software decoders' thread count every item gets (#788).</summary>
-    internal int DecoderThreads => _decoderThreads;
+    internal int DecoderThreads => _decode.DecoderThreads;
 
     /// <summary>The matrix choice every item's decoder gets (#841).</summary>
-    internal ColorMatrix ColorMatrix => _colorMatrix;
+    internal ColorMatrix ColorMatrix => _decode.ColorMatrix;
 
     /// <summary>The most bytes of decoded frames each item keeps while it is paused (#56).</summary>
-    internal long PausedFrameCacheBytes => _pausedFrameCacheBytes;
+    internal long PausedFrameCacheBytes => _openSettings.PausedFrameCacheBytes;
 
     public SubstrateSessionFactory(
         IVideoSink? videoSink = null,
@@ -109,25 +93,37 @@ internal sealed class SubstrateSessionFactory
         // inside PlaybackController.Create, so a contradictory pair fails next to the
         // line that wrote it instead of surfacing later as a playback fault.
         latenessRecovery?.Validate();
-        _latenessRecovery = latenessRecovery;
         _videoSink = videoSink;
         _audioSink = audioSink;
-        _hwMode = hwMode;
-        _hwCapabilities = hardwareDecodeCapabilities;
         _loggerFactory = loggerFactory ?? NullLoggerFactory.Instance;
-        _videoConfigurator = videoConfigurator;
-        _audioConfigurator = audioConfigurator;
-        _yieldHardwareFrames = yieldHardwareFrames;
-        _hardwareDevice = hardwareDevice;
-        // Copied: a caller's array changed after Create would otherwise reorder later items.
-        _preferredBackends = preferredBackends is null ? [] : [.. preferredBackends];
-        _excludedCodecs = excludedCodecs is null ? [] : [.. excludedCodecs];
-        _decoderThreads = decoderThreads;
-        _colorMatrix = colorMatrix;
-        _pausedFrameCacheBytes = pausedFrameCacheBytes;
+        _decode = DecodeSettings.Normalize(
+            hwMode: hwMode,
+            hardwareCapabilities: hardwareDecodeCapabilities,
+            yieldHardwareFrames: yieldHardwareFrames,
+            hardwareDevice: hardwareDevice,
+            preferredBackends: preferredBackends,
+            excludedCodecs: excludedCodecs,
+            decoderThreads: decoderThreads,
+            colorMatrix: colorMatrix
+        );
         _deviceCache = hardwareDevice is null && hwMode != HardwareDecodeMode.Disabled
             ? new HardwareDeviceCache(_loggerFactory.CreateLogger<HardwareDeviceCache>())
             : null;
+        _openSettings = new ItemOpenSettings
+        {
+            Decode = _decode,
+            VideoSink = _videoSink,
+            AudioSink = _audioSink,
+            PausedFrameCacheBytes = pausedFrameCacheBytes,
+            DeviceCache = _deviceCache,
+            VideoConfigurator = videoConfigurator,
+            AudioConfigurator = audioConfigurator,
+            LatenessRecovery = latenessRecovery,
+            FormatAnnouncer = _formatAnnouncer,
+            SinkFailures = _sinkFailures,
+            LoggerFactory = _loggerFactory,
+        };
+        _mediaOpener = new SubstrateMediaOpener(_openSettings);
     }
 
     public IPlaybackSession CreateSession(IPlaybackClock clock, SessionCallbacks callbacks)
@@ -157,23 +153,11 @@ internal sealed class SubstrateSessionFactory
             _audioSink,
             clock,
             callbacks,
-            _hwMode,
-            _hwCapabilities,
-            _loggerFactory,
-            _videoConfigurator,
-            _audioConfigurator,
-            _yieldHardwareFrames,
-            _hardwareDevice,
-            _preferredBackends,
-            _excludedCodecs
+            _mediaOpener,
+            _loggerFactory
         )
         {
-            DecoderThreads = _decoderThreads,
-            ColorMatrix = _colorMatrix,
-            PausedFrameCacheBytes = _pausedFrameCacheBytes,
-            LatenessRecovery = _latenessRecovery,
-            FormatAnnouncer = _formatAnnouncer,
-            SinkFailures = _sinkFailures,
+            LatenessRecovery = _openSettings.LatenessRecovery,
             DeviceCache = _deviceCache,
             Detached = detached,
         };

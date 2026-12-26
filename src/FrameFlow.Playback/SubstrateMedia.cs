@@ -12,81 +12,6 @@ using Microsoft.Extensions.Logging;
 namespace FrameFlow.Playback;
 
 /// <summary>
-/// Opens an item's <see cref="SubstrateMedia"/> with the settings of the
-/// <see cref="SubstrateSession"/> that plays it.
-/// </summary>
-internal sealed class SubstrateMediaOpener : IItemMediaOpener
-{
-    public IVideoSink? VideoSink { get; init; }
-
-    public IAudioSink? AudioSink { get; init; }
-
-    public HardwareDecodeMode HardwareMode { get; init; } = HardwareDecodeMode.Auto;
-
-    // Null reaches the decoder, which resolves it to the process probe (#181).
-    public FrameFlow.Media.HardwareDecodeCapabilities? HardwareCapabilities { get; init; }
-
-    // Null: derived from the video path (#294).
-    public bool? YieldHardwareFrames { get; init; }
-
-    // Borrowed by the item's decoder; owned above the player, so it outlives the item.
-    public HardwareDevice? HardwareDevice { get; init; }
-
-    // The caller's order; empty defers to the sink's, then the platform's (#532).
-    public IReadOnlyList<HardwareDecodeBackendKind> PreferredBackends { get; init; } = [];
-
-    public IReadOnlyList<string> ExcludedCodecs { get; init; } = [];
-
-    // The software decoder's thread count; 0 chooses from the processor count (#788).
-    public int DecoderThreads { get; init; }
-
-    // The matrix every frame converts with (#841).
-    public ColorMatrix ColorMatrix { get; init; }
-
-    /// <inheritdoc cref="SubstrateSession.PausedFrameCacheBytes"/>
-    public long PausedFrameCacheBytes { get; init; }
-
-    /// <inheritdoc cref="SubstrateSession.DeviceCache"/>
-    public HardwareDeviceCache? DeviceCache { get; init; }
-
-    public Func<GraphChain<IVideoFrame>, GraphChain<IVideoFrame>>? VideoConfigurator { get; init; }
-
-    public Func<GraphChain<PcmAudioBuffer>, GraphChain<PcmAudioBuffer>>? AudioConfigurator { get; init; }
-
-    /// <inheritdoc cref="SubstrateSession.LatenessRecovery"/>
-    public LatenessRecoveryOptions? LatenessRecovery { get; init; }
-
-    /// <inheritdoc cref="SubstrateSession.FormatAnnouncer"/>
-    public VideoFormatAnnouncer? FormatAnnouncer { get; init; }
-
-    /// <inheritdoc cref="SubstrateSession.SinkFailures"/>
-    public VideoSinkFailures? SinkFailures { get; init; }
-
-    /// <summary>The callbacks the pacer reports a starved or fed ring and a failed sink call to.</summary>
-    public required SessionCallbacks Callbacks { get; init; }
-
-    /// <summary>
-    /// Where the pacer reports a fault in its own delivery (#703, #711): straight to the item's
-    /// fault path, not through a run's work.
-    /// </summary>
-    public required Action<Exception> OnPacerFaulted { get; init; }
-
-    /// <inheritdoc cref="SubstrateSession.OnFlushingDecoders"/>
-    public Action<CancellationToken>? OnFlushingDecoders { get; init; }
-
-    /// <summary>
-    /// Called once when the audio branch has delivered all buffers and
-    /// <see cref="IAudioSink.DrainAsync"/> completes cleanly for the current run (#671).
-    /// </summary>
-    public Action<long>? OnAudioDrainedForGeneration { get; init; }
-
-    public required ILoggerFactory LoggerFactory { get; init; }
-
-    public async ValueTask<IItemMedia> OpenAsync(IMediaSource source, CancellationToken cancellationToken) =>
-        await SubstrateMedia.OpenAsync(source, this, cancellationToken).ConfigureAwait(false);
-}
-
-/// <summary>
 /// The native objects one item plays on: the demux session, a decoder for each stream a sink
 /// plays, the decoding pipeline, the select-by-clock pacer in front of the video sink, and the
 /// graph, wired with <see cref="PausableGate{T}"/> operators for pause and resume.
@@ -118,7 +43,8 @@ internal sealed class SubstrateMedia : IItemMedia
     // clock — turning what was a permanent presenter freeze into choppy-but-alive.
     private static readonly TimeSpan PaceWaitCap = TimeSpan.FromSeconds(5);
 
-    private readonly SubstrateMediaOpener _settings;
+    private readonly ItemOpenSettings _settings;
+    private readonly ItemOpenContext _context;
     private readonly ILogger _logger;
     private readonly TimeSpan _duration;
 
@@ -198,14 +124,17 @@ internal sealed class SubstrateMedia : IItemMedia
     }
 
     private SubstrateMedia(
-        SubstrateMediaOpener settings,
+        ItemOpenSettings settings,
+        ItemOpenContext context,
         IDemuxSession demux,
         VideoDecoder? videoDecoder,
         AudioDecoder? audioDecoder,
-        DecodingPipeline pipeline
+        DecodingPipeline pipeline,
+        ClockSelectVideoSink? pacer
     )
     {
         _settings = settings;
+        _context = context;
         _logger = settings.LoggerFactory.CreateLogger<SubstrateSession>();
         _demux = demux;
         _videoDecoder = videoDecoder;
@@ -219,6 +148,11 @@ internal sealed class SubstrateMedia : IItemMedia
             if (_videoDecoder is { } decoder)
                 decoder.PoolWatchdogSuspended = suspended;
         });
+        if (pacer is not null)
+        {
+            _gates.Seat(pacer);
+            _pacer = pacer;
+        }
 
         // ADR-0056: register every pre-seek-stateful participant once, here, next to where they're
         // constructed. Order matches the historical seek discipline (decoders before the
@@ -283,7 +217,8 @@ internal sealed class SubstrateMedia : IItemMedia
     /// </summary>
     internal static async ValueTask<SubstrateMedia> OpenAsync(
         IMediaSource source,
-        SubstrateMediaOpener settings,
+        ItemOpenSettings settings,
+        ItemOpenContext context,
         CancellationToken cancellationToken
     )
     {
@@ -292,6 +227,7 @@ internal sealed class SubstrateMedia : IItemMedia
 
         var loggerFactory = settings.LoggerFactory;
         var logger = loggerFactory.CreateLogger<SubstrateSession>();
+        var decode = settings.Decode;
         var demuxFactory = new DemuxSessionFactory(loggerFactory);
         var videoSink = settings.VideoSink;
         var audioSink = settings.AudioSink;
@@ -300,6 +236,7 @@ internal sealed class SubstrateMedia : IItemMedia
         VideoDecoder? videoDecoder = null;
         AudioDecoder? audioDecoder = null;
         DecodingPipeline? pipeline = null;
+        ClockSelectVideoSink? pacer = null;
 
         try
         {
@@ -341,8 +278,8 @@ internal sealed class SubstrateMedia : IItemMedia
                 // Whether the decoder keeps hardware frames on the GPU is decided on a copy of
                 // the video path built before it opens, and a decoder that does sizes its pool
                 // for what that path can hold (#294, ADR-0081).
-                var hardwareDisabled = settings.HardwareMode == HardwareDecodeMode.Disabled;
-                var videoProbe = HardwareFrameChoice.NeedsProbe(settings.YieldHardwareFrames, hardwareDisabled)
+                var hardwareDisabled = decode.HardwareMode == HardwareDecodeMode.Disabled;
+                var videoProbe = HardwareFrameChoice.NeedsProbe(decode.YieldHardwareFrames, hardwareDisabled)
                     ? VideoProbe(settings.VideoConfigurator, videoSink!)
                     : default;
                 var pathBudget = videoProbe.Graph?.FrameBudgetFor(videoProbe.Source!);
@@ -350,23 +287,23 @@ internal sealed class SubstrateMedia : IItemMedia
                 // Frames stay on the GPU only in a domain the whole path takes, and which domain
                 // they are in depends on the backend the decoder binds (#566). Before it opens,
                 // the decision is whether any GPU domain gets through.
-                var gpuAccepted = settings.YieldHardwareFrames is null && videoProbe.Graph is { } probeGraph
+                var gpuAccepted = decode.YieldHardwareFrames is null && videoProbe.Graph is { } probeGraph
                     ? probeGraph.FrameDomainsAcceptedFrom(videoProbe.Source!, FrameMemoryDomains.Gpu, FrameDomainRule.CpuOnly)
                     : FrameMemoryDomains.None;
                 var hardwareFrames = HardwareFrameChoice.Decide(
-                    settings.YieldHardwareFrames,
+                    decode.YieldHardwareFrames,
                     hardwareDisabled,
-                    settings.YieldHardwareFrames is null && gpuAccepted == FrameMemoryDomains.None
+                    decode.YieldHardwareFrames is null && gpuAccepted == FrameMemoryDomains.None
                         ? videoProbe.Graph?.FrameDomainMismatchFor(
                             videoProbe.Source!, FrameMemoryDomains.Gpu, FrameDomainRule.CpuOnly)
                         : null,
                     pathBudget);
 
                 var backendOrder = DecodeBackendOrder.Decide(
-                    settings.PreferredBackends,
+                    decode.PreferredBackends,
                     videoSink!.PreferredBackends,
                     hardwareFrames.Yield,
-                    settings.HardwareDevice?.Backend);
+                    decode.HardwareDevice?.Backend);
                 if (!hardwareDisabled && !backendOrder.IsDefault)
                 {
                     logger.LogInformation("Hardware decode order: {Reason}.", backendOrder.Reason);
@@ -376,19 +313,19 @@ internal sealed class SubstrateMedia : IItemMedia
                 var videoFactory = DecoderFactories.CreateVideo(
                     new HardwareDecodeOptions
                     {
-                        Mode = settings.HardwareMode,
+                        Mode = decode.HardwareMode,
                         PreferredBackends = backendOrder.Preferred,
-                        ExcludedCodecs = settings.ExcludedCodecs,
+                        ExcludedCodecs = decode.ExcludedCodecs,
                     },
-                    settings.HardwareCapabilities,
+                    decode.HardwareCapabilities,
                     loggerFactory,
                     new VideoDecoderOptions
                     {
                         HeldHardwareFrames = videoBudget?.Frames ?? 0,
-                        Device = settings.HardwareDevice,
+                        Device = decode.HardwareDevice,
                         DeviceCache = settings.DeviceCache,
-                        DecoderThreads = settings.DecoderThreads,
-                        ColorMatrix = settings.ColorMatrix,
+                        DecoderThreads = decode.DecoderThreads,
+                        ColorMatrix = decode.ColorMatrix,
                     }
                 );
                 videoDecoder = videoFactory(demux) as VideoDecoder;
@@ -396,7 +333,7 @@ internal sealed class SubstrateMedia : IItemMedia
                 {
                     hardwareFrames = HardwareFrameChoice.ForBackend(
                         hardwareFrames,
-                        settings.YieldHardwareFrames,
+                        decode.YieldHardwareFrames,
                         bound,
                         hardwareFrames.Yield
                             ? videoProbe.Graph?.FrameDomainMismatchFor(
@@ -474,7 +411,9 @@ internal sealed class SubstrateMedia : IItemMedia
             );
 #pragma warning restore CA2000
 
-            return new SubstrateMedia(settings, demux, videoDecoder, audioDecoder, pipeline);
+            var master = context.SelectMasterClock(audioDecoder is not null);
+            pacer = CreatePacer(settings, context, master);
+            return new SubstrateMedia(settings, context, demux, videoDecoder, audioDecoder, pipeline, pacer);
         }
         catch (Exception failure)
         {
@@ -482,6 +421,7 @@ internal sealed class SubstrateMedia : IItemMedia
             // free that fails is kept with the open's own failure rather than dropped.
             var failures = new FaultCollector();
             failures.Add(failure);
+            await FreeQuietlyAsync(pacer, failures).ConfigureAwait(false);
             await FreeQuietlyAsync(pipeline, failures).ConfigureAwait(false);
             await FreeQuietlyAsync(audioDecoder, failures).ConfigureAwait(false);
             await FreeQuietlyAsync(videoDecoder, failures).ConfigureAwait(false);
@@ -494,21 +434,23 @@ internal sealed class SubstrateMedia : IItemMedia
     private static ValueTask FreeQuietlyAsync(IAsyncDisposable? resource, FaultCollector failures) =>
         resource is null ? ValueTask.CompletedTask : failures.RunAsync(() => resource.DisposeAsync());
 
-    /// <inheritdoc/>
-    public void OpenPacer(IClockSource master)
+    private static ClockSelectVideoSink? CreatePacer(
+        ItemOpenSettings settings,
+        ItemOpenContext context,
+        IClockSource master
+    )
     {
-        ArgumentNullException.ThrowIfNull(master);
-        if (_settings.VideoSink is not { } videoSink || _pacer is not null)
-            return;
+        if (settings.VideoSink is not { } videoSink)
+            return null;
 
-        var callbacks = _settings.Callbacks;
-        var pacer = new ClockSelectVideoSink(
+        var callbacks = context.Callbacks;
+        return new ClockSelectVideoSink(
             videoSink,
             master,
-            _settings.LoggerFactory.CreateLogger("FrameFlow.Playback.ClockSelect.Video"),
+            settings.LoggerFactory.CreateLogger("FrameFlow.Playback.ClockSelect.Video"),
             maxWait: PaceWaitCap,
-            formatAnnouncer: _settings.FormatAnnouncer,
-            sinkFailures: _settings.SinkFailures,
+            formatAnnouncer: settings.FormatAnnouncer,
+            sinkFailures: settings.SinkFailures,
             // A source that stops delivering starves the ring; the controller reports
             // Rebuffering until frames flow again (#547).
             onStarved: callbacks.OnBufferUnderrun,
@@ -518,11 +460,8 @@ internal sealed class SubstrateMedia : IItemMedia
             // throwing faults the item, as a fault in the graph or the pump does, and so
             // does a fault in the pacer's own delivery (#703).
             onSinkFailed: callbacks.OnRecoverableError,
-            onFaulted: _settings.OnPacerFaulted
+            onFaulted: context.OnPacerFaulted
         );
-
-        _gates.Seat(pacer);
-        _pacer = pacer;
     }
 
     /// <inheritdoc/>
@@ -686,7 +625,7 @@ internal sealed class SubstrateMedia : IItemMedia
         // graph stops draining it, so a full queue never frees up, and a stop waiting for this
         // pump would wait for good: the flush takes the run's token, and gives up with the run.
         // The queues are completed either way.
-        _settings.OnFlushingDecoders?.Invoke(cancellationToken);
+        _context.OnFlushingDecoders?.Invoke(cancellationToken);
         await pipeline.FinalizeDecodersAsync(cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
     }
@@ -1061,7 +1000,7 @@ internal sealed class SubstrateMedia : IItemMedia
             if (_settings.AudioConfigurator is not null)
                 chain = _settings.AudioConfigurator(chain);
             var audioSinkNode = _settings.AudioSink!.AsSinkNode("audio-sink");
-            if (hasVideo && _settings.OnAudioDrainedForGeneration is not null)
+            if (hasVideo && _context.OnAudioDrainedForGeneration is not null)
                 audioSinkNode.OnInputCompleted = StartAudioDrainForCurrentRun;
             chain.To(audioSinkNode);
         }
@@ -1100,7 +1039,7 @@ internal sealed class SubstrateMedia : IItemMedia
             // Checked atomically against AudioFailoverClockSource's own generation under its lock,
             // so even a BeginRun/SeekBaseline landing right after releasing _audioDrainGate rejects
             // this stale notification.
-            _settings.OnAudioDrainedForGeneration?.Invoke(expectedClockGen);
+            _context.OnAudioDrainedForGeneration?.Invoke(expectedClockGen);
         }
     }
 

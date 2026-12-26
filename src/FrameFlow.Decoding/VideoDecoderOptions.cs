@@ -144,4 +144,24 @@ public sealed class VideoDecoderOptions
     /// without it. Ignored when <see cref="Device"/> is set.
     /// </summary>
     internal HardwareDeviceCache? DeviceCache { get; init; }
+
+    /// <summary>
+    /// Returns a copy of these options with the specified non-null values applied (#832).
+    /// </summary>
+    internal VideoDecoderOptions With(
+        HardwareDevice? device = null,
+        HardwareDeviceCache? deviceCache = null,
+        int? heldHardwareFrames = null,
+        int? decoderThreads = null,
+        ColorMatrix? colorMatrix = null
+    ) =>
+        new()
+        {
+            PacketQueueCapacity = PacketQueueCapacity,
+            HeldHardwareFrames = heldHardwareFrames ?? HeldHardwareFrames,
+            DecoderThreads = decoderThreads ?? DecoderThreads,
+            ColorMatrix = colorMatrix ?? ColorMatrix,
+            Device = device ?? Device,
+            DeviceCache = deviceCache ?? DeviceCache,
+        };
 }

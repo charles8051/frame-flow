@@ -892,7 +892,7 @@ internal sealed class FakeItemMedia : IItemMedia
     /// <summary>The clock the session gave the pacer to present against.</summary>
     public IClockSource? Master { get; private set; }
 
-    public void OpenPacer(IClockSource master)
+    internal void BuildPacer(IClockSource master)
     {
         _log.Add("OpenPacer");
         if (FailPacer is { } failure)
@@ -1215,7 +1215,11 @@ internal sealed class FakeMediaOpener(FakeItemMedia media, RigLog log) : IItemMe
 
     public void Release() => _released.TrySetResult();
 
-    public async ValueTask<IItemMedia> OpenAsync(IMediaSource source, CancellationToken cancellationToken)
+    public async ValueTask<IItemMedia> OpenAsync(
+        IMediaSource source,
+        ItemOpenContext context,
+        CancellationToken cancellationToken
+    )
     {
         log.Add("Open");
         _entered.TrySetResult();
@@ -1227,6 +1231,31 @@ internal sealed class FakeMediaOpener(FakeItemMedia media, RigLog log) : IItemMe
         if (Fail is { } failure)
             throw failure;
         media.Opened = true;
+        var hasAudio = (media.Resources & ItemResources.AudioDecoder) != 0;
+        var master = context.SelectMasterClock(hasAudio);
+        try
+        {
+            media.BuildPacer(master);
+        }
+        catch
+        {
+            // One-phase open frees what it allocated in reverse order before throwing (#825).
+            foreach (
+                var resource in new[]
+                {
+                    ItemResources.Pacer,
+                    ItemResources.Pipeline,
+                    ItemResources.AudioDecoder,
+                    ItemResources.VideoDecoder,
+                    ItemResources.Demux,
+                }
+            )
+            {
+                if ((media.Resources & resource) != 0)
+                    await media.FreeAsync(resource).ConfigureAwait(false);
+            }
+            throw;
+        }
         return media;
     }
 }
