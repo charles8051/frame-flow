@@ -247,22 +247,49 @@ public sealed class PausedSeekFrameTests : IClassFixture<FfmpegBootstrapFixture>
     [InlineData(LongGop, 135, true)]
     // Its audio was dropped for the frame to land, so the play starts a run from the target.
     [InlineData(SparseVideo, 1, false)]
-    public async Task APlayAfterThePausedSeeksFrame_ShowsTheFramesAfterIt_AndNoneTwice(string file, int shown, bool goesOn)
+    public Task APlayAfterThePausedSeeksFrame_ShowsTheFramesAfterIt_AndNoneTwice(string file, int shown, bool goesOn) =>
+        PlaysOnAfterTheSeeksFrameAsync(file, shown, goesOn, hasPlayed: true);
+
+    [RequiresCorpusFilesTheory(HowToGenerate, Plain, BFrames, VariableRate, AudioAndVideo, SparseVideo, LongGop)]
+    [InlineData(Plain, 50, true)]
+    [InlineData(BFrames, 50, true)]
+    [InlineData(VariableRate, 30, true)]
+    [InlineData(AudioAndVideo, 50, true)]
+    [InlineData(LongGop, 135, true)]
+    [InlineData(SparseVideo, 1, false)]
+    public Task AFirstPlayAfterThePausedSeeksFrame_ShowsTheFramesAfterIt_AndNoneTwice(string file, int shown, bool goesOn) =>
+        PlaysOnAfterTheSeeksFrameAsync(file, shown, goesOn, hasPlayed: false);
+
+    private static async Task PlaysOnAfterTheSeeksFrameAsync(string file, int shown, bool goesOn, bool hasPlayed)
     {
         var frames = await FramesOfAsync(file);
         var target = Midway(frames[shown], frames[shown + 1]);
-        var rig = await Rig.OpenAsync(file);
+        var audio = new TimelineRecordingAudioSink();
+        var rig = await Rig.OpenAsync(file, audio: audio);
         int before;
         await using (rig)
         {
-            await rig.PlayUntilFirstFrameThenPauseAsync();
+            if (hasPlayed)
+                await rig.PlayUntilFirstFrameThenPauseAsync();
             Assert.Equal(StillFrameLanding.Shown(frames[shown]), await rig.SeekAsync(target));
             before = rig.Video.Count;
+            var heard = audio.Recorder.Count;
             var run = rig.Session.RunNumber;
 
             await rig.Session.PlayAsync().AsTask().WaitAsync(Bound);
             Assert.Equal(goesOn, rig.Session.RunNumber == run);
             await rig.Video.WhenPresented(static _ => true, before).WaitAsync(Bound);
+
+            // The sound starts at the target, whichever run it comes from.
+            if (file is AudioAndVideo or LongGop or SparseVideo)
+            {
+                await audio.Recorder.WhenDelivered(static _ => true, heard).WaitAsync(Bound);
+                Assert.InRange(
+                    audio.Recorder.Items[heard].Pts,
+                    target - TimeSpan.FromMilliseconds(1),
+                    target + TimeSpan.FromMilliseconds(1)
+                );
+            }
         }
 
         Assert.Equal(frames[shown], rig.Video.PresentedPts[before - 1]);
@@ -271,18 +298,22 @@ public sealed class PausedSeekFrameTests : IClassFixture<FfmpegBootstrapFixture>
     }
 
     [RequiresCorpusFilesTheory(HowToGenerate, Plain, AudioAndVideo)]
-    [InlineData(Plain, 3)]
-    [InlineData(AudioAndVideo, 3)]
+    [InlineData(Plain, 3, true)]
+    [InlineData(Plain, 3, false)]
+    [InlineData(AudioAndVideo, 3, true)]
+    [InlineData(AudioAndVideo, 3, false)]
     // Past the last frame, where the still run has nothing left to play.
-    [InlineData(Plain, 0)]
-    public async Task APlayAfterAPausedSeekNearTheEnd_EndsTheItemOnce(string file, int framesLeft)
+    [InlineData(Plain, 0, true)]
+    [InlineData(Plain, 0, false)]
+    public async Task APlayAfterAPausedSeekNearTheEnd_EndsTheItemOnce(string file, int framesLeft, bool hasPlayed)
     {
         var frames = await FramesOfAsync(file);
         var shown = frames[^(framesLeft + 1)];
         var rig = await Rig.OpenAsync(file);
         await using (rig)
         {
-            await rig.PlayUntilFirstFrameThenPauseAsync();
+            if (hasPlayed)
+                await rig.PlayUntilFirstFrameThenPauseAsync();
             Assert.Equal(StillFrameLanding.Shown(shown), await rig.SeekAsync(shown + TimeSpan.FromMilliseconds(5)));
             Assert.Equal(0, rig.Ends);
 

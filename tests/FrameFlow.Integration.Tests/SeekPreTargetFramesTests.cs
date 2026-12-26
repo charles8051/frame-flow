@@ -118,8 +118,8 @@ public sealed class SeekPreTargetFramesTests : IClassFixture<FfmpegBootstrapFixt
     public async Task SeekingBeforeTheFirstPlay_StillDiscardsThem()
     {
         // Load, seek, then play. The seek shows the frame at the target, which is exactly on one,
-        // and the first play starts a run from where the clock stands. Neither may show a frame from
-        // before it.
+        // and the first play goes on from there, over the same run if that frame has come by then and
+        // over one of its own if not. Neither may show a frame from before it.
         var video = new PtsRecordingVideoSink();
         var controller = PlaybackController.Create(
             videoSink: video,

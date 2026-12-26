@@ -154,6 +154,29 @@ public sealed class SubstrateSessionStillTests
     }
 
     [Fact]
+    public async Task AFirstPlayAfterAPausedSeek_GoesOnOverTheStillRun_WithTheClocksOnTheTarget()
+    {
+        await using var rig = await ItemRuntimeRig.Create().OpenAsync();
+        await rig.Session.SeekAsync(At3).AsTask().WaitAsync(Bound);
+        (await rig.Media.StillFrameAsked().WaitAsync(Bound))(StillFrameLanding.Shown(At3));
+        var (_, timeline) = await rig.Landed().WaitAsync(Bound);
+        var before = rig.Log.Calls.Length;
+
+        await rig.Session.PlayAsync().AsTask().WaitAsync(Bound);
+
+        Assert.True(rig.Clock.IsRunning);
+        Assert.True(rig.Clock.Position >= At3);
+        Assert.Equal(
+            ["SetGates(Closed)", "PlayStillRun", "Audio.Activate", "SetGates(Open)"],
+            rig.Log.Calls.Skip(before)
+        );
+        Assert.Equal(1, rig.Media.Runs);
+        Assert.Equal(timeline, rig.Media.RunTimelines[^1]);
+        Assert.Empty(rig.EndsOfStream);
+        Assert.Empty(rig.Log.Violations);
+    }
+
+    [Fact]
     public async Task APlayBeforeThePausedSeeksFrameHasLanded_StopsTheStillRun_AndPlaysFromTheTarget()
     {
         await using var rig = await PausedAsync();

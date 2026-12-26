@@ -170,8 +170,8 @@ if (step is { IsSuccess: true, Value.Outcome: FrameLandingOutcome.Shown })
 - **Later forward steps** cost a hand-off when the next frame is buffered, and one frame's decode
   otherwise.
 - **A pause before the first frame** costs a seek and the decode from the keyframe again (decision 7).
-- **Play after a paused seek** or such a pause resumes with no seek once the frame has landed. It costs a walk on an
-  item that has not played before, and when audio had to be dropped (decision 8).
+- **Play after a paused seek** or such a pause goes on with no seek once the frame has landed, also when it is the
+  item's first. It costs a walk when audio had to be dropped (decision 8).
 - **Play after a step** costs a walk on an item with audio.
 - **A stream whose first decodable frame is late**, such as one that refreshes without keyframes, is
   walked again from further back, with the distance doubled each time (decision 3).

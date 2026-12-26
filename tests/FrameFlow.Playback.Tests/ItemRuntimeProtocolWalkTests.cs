@@ -1045,7 +1045,7 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
         var goesOnDue =
             accepted
             && input is Input.Play
-            && m is { Played: true, StillRun: true, Shown: true, AudioReleased: false, ReadsKept: false }
+            && m is { StillRun: true, Shown: true, AudioReleased: false, ReadsKept: false }
             && m.Live is not null
             // A step on an item with audio leaves sound from before its frame, and one back into the item can
             // leave a run that plays on past its end.
@@ -1383,8 +1383,13 @@ public sealed class ItemRuntimeProtocolWalkTests(ITestOutputHelper output)
         Ensure(endsOfStream == (endOfStreamDue ? 1 : 0), "Raises the end of stream of a live run that played to its end, once");
         Ensure(goesOn == goesOnDue, "A play goes on over a still run that is complete");
         Ensure(
-            !goesOn || (shape.HasAudio ? step.Awaited is Action.ResumeAudio : step.Awaited is null && after.Command is null),
-            "A play over a complete still run is a resume from there"
+            !goesOn
+                || (
+                    !shape.HasAudio ? step.Awaited is null && after.Command is null
+                    : model.Played ? step.Awaited is Action.ResumeAudio
+                    : step.Awaited is Action.ActivateAudio
+                ),
+            "A play over a complete still run is a resume from there, or the item's first play"
         );
         Ensure(attached == attachDue, "An attach seats the shared clocks of a detached runtime");
         Ensure(

@@ -1177,6 +1177,8 @@ internal static class ItemRuntimeProtocol
             Emit(new ItemRuntimeAction.StartClocks(Command.ClockPosition));
             SetGates(ItemGates.Open);
             State = State with { Played = true };
+            // A still run that the play goes on over may have reached its end. [[frame-step-adr/D8]]
+            RaiseOwedEnd();
             Finish();
         }
 
@@ -1641,15 +1643,14 @@ internal static class ItemRuntimeProtocol
 
         // Whether a play can go on over the still run rather than reposition. A run whose frame has not
         // been shown has nothing to go on from, and one that has released its audio, as one that was stepped
-        // has, would play on in silence. The first play of an item seats and starts clocks that have never
-        // run, which a resume does not. A step can also come back into the item over a run that has no end,
-        // and that run would play on past it. One that reads the kept frames has nothing to play.
+        // has, would play on in silence. A step can also come back into the item over a run that has no end,
+        // and that run would play on past it. One that reads the kept frames has nothing to play. The first
+        // play of an item goes on too, by its own start-up, as it does over the run of a warm-up.
         // [[frame-step-adr/D8]] [[frame-cache-adr/D3]]
         private bool PlaysStillRun =>
             State
                 is {
                     Phase: ItemRuntimePhase.Open,
-                    Played: true,
                     Status: ItemRunStatus.Running,
                     Still: { Shown: true, AudioDropped: false } still,
                     ShownFrame: { } shown,
@@ -1659,7 +1660,8 @@ internal static class ItemRuntimeProtocol
 
         // Everything a still run sets goes back in this one step, before the play awaits anything. From
         // here the item is paused as a pause leaves it, over a run whose first frame has been shown, so
-        // the resume, and whatever cuts it short, needs no case of its own. [[frame-step-adr/D8]]
+        // the resume, and whatever cuts it short, needs no case of its own. An item that has not played is
+        // left as its warm-up leaves it, with its frame shown. [[frame-step-adr/D8]]
         private void TurnStillIntoPausedRun()
         {
             State = State with { Still = null };
