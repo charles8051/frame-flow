@@ -20,6 +20,14 @@ public sealed partial class OpenAlAudioSink
     /// active endpoint disconnects or the OS default output device changes (#942). Defaults to
     /// <see langword="true"/>.
     /// </summary>
+    /// <remarks>
+    /// Live default-device switches via <c>ALC_SOFT_reopen_device</c> preserve queued OpenAL
+    /// buffers, sample offset, and any active drain. Disconnect recovery or lease replacement
+    /// cannot replay buffers already submitted to the lost native device (the sink does not
+    /// shadow-copy submitted PCM): those in-flight buffers are discarded and logged, staged
+    /// samples remain preserved, any active drain is cleared, and the clock rebases at the
+    /// captured position.
+    /// </remarks>
     public bool AutoRecoverDevice
     {
         get => Volatile.Read(ref _autoRecoverDevice);
@@ -81,7 +89,7 @@ public sealed partial class OpenAlAudioSink
         );
         _recoveryState = OpenAlDeviceRecoveryPolicy.OnRecovered(_recoveryState, now);
         _bufferReturned.Set();
-        LogDeviceRecovered(_logger, _contextLease!.DeviceName, "context-rebuild", preservedPosition.TotalSeconds);
+        LogDeviceRecovered(_logger, _contextLease!.DeviceName, "context-rebuild", preservedPosition.TotalSeconds, droppedQueuedBuffers: 0);
     }
 
     /// <summary>
@@ -143,11 +151,13 @@ public sealed partial class OpenAlAudioSink
                 _logger,
                 _contextLease.DeviceName,
                 "ALC_SOFT_reopen_device (in-place)",
-                preservedPosition.TotalSeconds
+                preservedPosition.TotalSeconds,
+                droppedQueuedBuffers: 0
             );
             return;
         }
 
+        var droppedQueuedBuffers = Math.Max(0, _allBuffers.Count - _freeBuffers.Count);
         if (reopened)
         {
             // Disconnected device reopened: recreate source and buffer pool cleanly (handles
@@ -171,7 +181,8 @@ public sealed partial class OpenAlAudioSink
             _logger,
             _contextLease!.DeviceName,
             reopened ? "ALC_SOFT_reopen_device" : "context-rebuild",
-            preservedPosition.TotalSeconds
+            preservedPosition.TotalSeconds,
+            droppedQueuedBuffers
         );
     }
 
@@ -240,12 +251,13 @@ public sealed partial class OpenAlAudioSink
 
     [LoggerMessage(
         Level = LogLevel.Information,
-        Message = "OpenAL audio endpoint recovered on {Device} via {Method}; clock rebased at {PositionSeconds:F3}s."
+        Message = "OpenAL audio endpoint recovered on {Device} via {Method}; clock rebased at {PositionSeconds:F3}s (droppedQueuedBuffers={DroppedQueuedBuffers})."
     )]
     private static partial void LogDeviceRecovered(
         ILogger logger,
         string device,
         string method,
-        double positionSeconds
+        double positionSeconds,
+        int droppedQueuedBuffers
     );
 }
