@@ -3,6 +3,7 @@
 
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
+using FrameFlow.Audio.OpenAL.Core;
 using FrameFlow.Media;
 using FrameFlow.Media.Diagnostics;
 using Microsoft.Extensions.Logging;
@@ -123,78 +124,23 @@ public sealed partial class OpenAlAudioSink
     // to delete at teardown: a buffer the device still had was in neither place and
     // leaked (#138). Written once per cold activation, read once at disposal.
     private readonly List<uint> _allBuffers = new();
-    private int _sampleRate;
-    private int _channels;
-
-    // Whether the device resources are released. Set under _stateLock by the teardown, and checked
-    // under it before every al* call.
-    private volatile bool _disposed;
 
     // Runs the teardown once and has every other dispose wait for it (ADR-0086, decision 3).
     private readonly DisposeOnce _dispose = new();
 
-    // The master clock as a pure value (§5.2): the source-time origin, whether it's
-    // seated, the cumulative processed-sample count, and any pending seek seed — the
-    // four fields that used to be _baseSourceTime / _baseSourceTimeCaptured /
-    // _processedSamplesPerChannel / _pendingSeekBaseline, all collapsed into one
-    // immutable AudioClockState advanced under _stateLock. Every clock decision
-    // (origin policy across activate/seek/first-buffer, processed-sample accumulation,
-    // and the published-position arithmetic) lives in that value; this shell only
-    // reads the live AL_SAMPLE_OFFSET + _sampleRate and feeds them in. The clock used
-    // to be reachable only through the live OpenAL handle here, so its arithmetic was
-    // device-test-only; AudioClockState makes it unit-testable with no device while
-    // this field stays the single threaded mutable holder of that value.
-    private AudioClockState _clock = AudioClockState.Initial;
-
-    // Smooths the 20 ms AL_SAMPLE_OFFSET step between device updates (#125). Guarded by
-    // _stateLock, like _clock — every read goes through GetPlaybackTimeUnderLock.
-    private AudioClockAnchor _clockAnchor = AudioClockAnchor.None;
-
-    // Holds the clock to the rate a playing device can consume at, so a counter that
-    // advanced because the device dropped audio cannot carry the master clock with it
-    // (#127). Dropped at every discontinuity that reseats the clock, alongside
-    // _clockAnchor — see InvalidateClockAnchorsUnderLock. Guarded by _stateLock.
-    private AudioClockRateAnchor _rateAnchor = AudioClockRateAnchor.None;
-
-    // Latched once the device has reported itself gone, so the error is logged once per
-    // activation rather than once per flush. Read off-thread by DeviceDisconnected without
-    // the sink lock, so it is an int touched through Interlocked/Volatile like the other
-    // lock-free tallies rather than a bool guarded by _stateLock.
-    private int _deviceDisconnected;
-
-    // The position the clock stopped at, while it is stopped; null whenever playing.
-    // A paused device's counters are not evidence of anything: the clock reads this and
-    // ResumeAsync re-anchors onto it, so whatever the queue did meanwhile stays out of
-    // the master clock (#127). Guarded by _stateLock.
-    private TimeSpan? _pausedPosition;
+    // Single immutable phase + clock + queue + drain state (#753). Written under _stateLock
+    // via Volatile.Write so off-thread readers (DeviceDisconnected, fast-path IsDisposed)
+    // observe consistent snapshots without acquiring the lock.
+    private OpenAlSinkState _state = OpenAlSinkState.Initial(CoalesceTargetSamples, PreBufferCount);
 
     // Serialises every touch of the OpenAL source state, the buffer-pool queue,
-    // the sample-counter, and the staging buffer. Three threads can race here in
-    // production: (1) the audio worker calling PresentAsync, (2) the video worker
-    // calling GetPlaybackTime once per decoded frame for AV sync, and (3) the
-    // session lifecycle (Pause/Resume/Deactivate/Dispose) on the controller
-    // thread. Without the lock, the Queue<uint> and _processedSamplesPerChannel
-    // get corrupted and OpenAL receives interleaved Unqueue/QueueBuffers calls,
-    // which surfaced in the inference example as audio "looping" and a position
-    // counter that runs ahead of audio actually written.
+    // the sample-counter, and the staging buffer.
     private readonly Lock _stateLock = new();
 
     // Staging buffer for coalescing small decoded blocks into larger OpenAL buffers.
     // The byte storage stays in the shell (it backs the BufferData upload); the valid
-    // fill level + every queue-control decision over it lives in the pure value below.
+    // fill level + every queue-control decision over it lives in _state.Queue.
     private short[] _stagingBuffer = [];
-
-    // The buffer-queue control logic as a pure value (§5.2): the staging fill level
-    // (was _stagingCount), the source-started latch (was _sourceStarted), and the four
-    // decisions the flush loop turns on — coalesce gate, underrun check, upload/
-    // backpressure plan, and pre-buffer playback-start gate. Advanced under _stateLock.
-    // The OpenAL buffer HANDLES (_freeBuffers, _stagingBuffer bytes) stay in the shell
-    // because they are device resources; the lock-free diagnostic tallies
-    // (_underrunCount / _backpressureCount) stay as Interlocked/Volatile fields because
-    // the public UnderrunCount / BackpressureCount properties read them off-thread
-    // without _stateLock. What this value owns is the lock-protected decision state, so
-    // the queue decisions become unit-testable with no device.
-    private BufferQueueState _queue = BufferQueueState.Create(CoalesceTargetSamples, PreBufferCount);
 
     // Fires when RecycleProcessedBuffers returns a processed buffer to
     // _freeBuffers. The backpressure path in FlushStagingBufferAsync awaits this
@@ -299,7 +245,7 @@ public sealed partial class OpenAlAudioSink
     /// </summary>
     private void ApplyEffectiveGain()
     {
-        if (_al is null || _disposed)
+        if (_al is null || _state.IsDisposed)
             return; // not activated; will be re-applied on next ActivateAsync
         var effective = _muted ? 0f : _volume;
         _al.SetSourceProperty(_source, SourceFloat.Gain, effective);
@@ -399,93 +345,67 @@ public sealed partial class OpenAlAudioSink
     /// whole process shares, which is a larger change than this observation.
     /// </para>
     /// </remarks>
-    public bool DeviceDisconnected => Volatile.Read(ref _deviceDisconnected) != 0;
+    public bool DeviceDisconnected => Volatile.Read(ref _state).EndpointDisconnected;
 
     /// <inheritdoc/>
     public unsafe ValueTask ActivateAsync(CancellationToken cancellationToken = default)
     {
         lock (_stateLock)
         {
-            if (_disposed)
-                return ValueTask.CompletedTask;
-
-            if (_al is not null)
+            var plan = OpenAlAudioProtocol.PlanActivate(_state);
+            switch (plan.Action)
             {
-                // Re-activation on loop restart: the device/context/source/buffer pool are
-                // still valid, but the source may carry a stale buffer from the prior
-                // iteration. Force a clean slate before the next prime — see
-                // ResetSourceQueueUnderLock for what that leftover does to loop 2.
-                ResetSourceQueueUnderLock();
+                case ActivateAction.None:
+                    return ValueTask.CompletedTask;
 
-                // The OpenAL source handle persists across re-activation, so its
-                // AL_GAIN property should too — but re-asserting is defensive and
-                // cheap. Also handles the case where the consumer wrote to Volume
-                // between Deactivate and Activate (since the Volume setter early-
-                // returns when _al is null between disposal scenarios; that
-                // window doesn't actually exist here since _al stays non-null,
-                // but the defensive reapply keeps the contract uniform).
-                ApplyEffectiveGain();
+                case ActivateAction.ResetWarmDevice:
+                    // Re-activation on loop restart: the device/context/source/buffer pool are
+                    // still valid, but the source may carry a stale buffer from the prior
+                    // iteration. Force a clean slate before the next prime.
+                    ResetSourceQueueUnderLock();
+                    ApplyEffectiveGain();
+                    _blocksWritten = 0;
+                    _underrunCount = 0;
+                    _backpressureCount = 0;
+                    Volatile.Write(ref _state, plan.Next);
+                    _sessionClock.Restart();
+                    if (plan.SeatedSeekBaseline is { } warmSeekBaseline)
+                        LogBaseSeatedToSeekTarget(_logger, warmSeekBaseline.TotalSeconds);
+                    LogStarted(_logger, _contextLease?.DeviceName ?? "(no device)", BufferPoolSize, PreBufferCount, CoalesceTargetSamples);
+                    return ValueTask.CompletedTask;
 
-                // Processed-sample count is zeroed by SeatBaseSourceTimeOnActivate()
-                // (the pure SeatOnActivate transition resets it as part of seating the
-                // origin), so it is not reset separately here.
-                _sampleRate = 0;
-                _channels = 0;
-                _blocksWritten = 0;
-                _underrunCount = 0;
-                _backpressureCount = 0;
-            _deviceDisconnected = 0;
-                // Source-started latch + staging fill level reset together via the pure
-                // value (was `_sourceStarted = false; _stagingCount = 0;`).
-                _queue = _queue.ResetForActivation();
-                SeatBaseSourceTimeOnActivate();
-                _sessionClock.Restart();
-                LogStarted(_logger, _contextLease?.DeviceName ?? "(no device)", BufferPoolSize, PreBufferCount, CoalesceTargetSamples);
-                return ValueTask.CompletedTask;
+                default:
+                    // Cold activation: acquire a reference on the process-wide shared device/context (ADR-0058).
+                    _contextLease = _leaseFactory(OnDeviceRevoked);
+                    if (_contextLease is null)
+                    {
+                        Volatile.Write(ref _state, OpenAlAudioProtocol.FailColdActivate(_state));
+                        LogDeviceOpenFailed(_logger);
+                        return ValueTask.CompletedTask;
+                    }
+
+                    _al = _contextLease.Al;
+                    _source = _al.GenSource();
+                    ApplyEffectiveGain();
+
+                    for (int i = 0; i < BufferPoolSize; i++)
+                    {
+                        var buffer = _al.GenBuffer();
+                        _freeBuffers.Enqueue(buffer);
+                        _allBuffers.Add(buffer);
+                    }
+
+                    _blocksWritten = 0;
+                    _underrunCount = 0;
+                    _backpressureCount = 0;
+                    var (next, coldSeekBaseline) = OpenAlAudioProtocol.CompleteColdActivate(_state);
+                    Volatile.Write(ref _state, next);
+                    _sessionClock.Restart();
+                    if (coldSeekBaseline is { } seekBaseline)
+                        LogBaseSeatedToSeekTarget(_logger, seekBaseline.TotalSeconds);
+                    LogStarted(_logger, _contextLease?.DeviceName ?? "(no device)", BufferPoolSize, PreBufferCount, CoalesceTargetSamples);
+                    return ValueTask.CompletedTask;
             }
-
-            // Acquire a reference on the process-wide shared device/context
-            // instead of opening our own. The context is made current exactly
-            // once (on the first sink in the process) and never changed, so no
-            // sink can clobber another's al* target (ADR-0058). A null lease
-            // means no audio device is available, or that the process is exiting;
-            // stay inert, exactly as the prior per-sink OpenDevice-failure path did.
-            _contextLease = _leaseFactory(OnDeviceRevoked);
-            if (_contextLease is null)
-            {
-                LogDeviceOpenFailed(_logger);
-                return ValueTask.CompletedTask;
-            }
-
-            _al = _contextLease.Al;
-
-            _source = _al.GenSource();
-            // Apply any pre-activation Volume/Muted writes; defaults to 1.0.
-            ApplyEffectiveGain();
-
-            for (int i = 0; i < BufferPoolSize; i++)
-            {
-                var buffer = _al.GenBuffer();
-                _freeBuffers.Enqueue(buffer);
-                _allBuffers.Add(buffer);
-            }
-
-            // Processed-sample count is zeroed by SeatBaseSourceTimeOnActivate() (the
-            // pure SeatOnActivate transition), so it is not reset separately here.
-            _sampleRate = 0;
-            _channels = 0;
-            _blocksWritten = 0;
-            _underrunCount = 0;
-            _backpressureCount = 0;
-            _deviceDisconnected = 0;
-            // Source-started latch + staging fill level reset together via the pure
-            // value (was `_sourceStarted = false; _stagingCount = 0;`).
-            _queue = _queue.ResetForActivation();
-            SeatBaseSourceTimeOnActivate();
-            _sessionClock.Restart();
-
-            LogStarted(_logger, _contextLease?.DeviceName ?? "(no device)", BufferPoolSize, PreBufferCount, CoalesceTargetSamples);
-            return ValueTask.CompletedTask;
         }
     }
 
@@ -519,44 +439,28 @@ public sealed partial class OpenAlAudioSink
             bool flushNeeded;
             lock (_stateLock)
             {
-                if (_disposed || _al is null)
+                var samples = pcm.Samples.Span;
+                var accepted = OpenAlAudioProtocol.AcceptPresent(
+                    _state,
+                    pcm.SampleRate,
+                    pcm.Channels,
+                    pcm.PresentationTime,
+                    samples.Length
+                );
+                if (!accepted.Accepted)
                     return;
 
-                _sampleRate = pcm.SampleRate;
-                _channels = pcm.Channels;
+                EnsureStagingCapacity(accepted.StagingOffset + samples.Length);
+                samples.CopyTo(_stagingBuffer.AsSpan(accepted.StagingOffset));
+                Volatile.Write(ref _state, accepted.Next);
 
-                // Capture the source-time baseline from the FIRST buffer
-                // arriving after each activation. Lets GetPlaybackTime
-                // publish source-stream PTS (baseSourceTime + samples/
-                // sampleRate) so PacedUntil's frame.Pts comparisons
-                // stay valid across seeks — without this, post-seek
-                // clock = 0 while video frames carry seek-target PTS,
-                // freezing video for `seek-target` real seconds.
-                if (!_clock.OriginSeated)
-                {
-                    _clock = _clock.CaptureFirstBufferPts(pcm.PresentationTime);
-                    InvalidateClockAnchorsUnderLock();
-                    LogBaseSourceTimeCaptured(_logger, _clock.BaseSourceTime.TotalSeconds);
-                }
-
-                // Append decoded samples to the staging buffer. The shell copies the
-                // bytes at the current fill offset; the pure value advances the count.
-                var samples = pcm.Samples.Span;
-                var stagingOffset = _queue.StagingCount;
-                EnsureStagingCapacity(stagingOffset + samples.Length);
-                samples.CopyTo(_stagingBuffer.AsSpan(stagingOffset));
-                _queue = _queue.AppendStaging(samples.Length);
+                if (accepted.OriginCaptured)
+                    LogBaseSourceTimeCaptured(_logger, accepted.CapturedOrigin.TotalSeconds);
 
                 Interlocked.Increment(ref _blocksWritten);
                 BlocksWrittenCounter.Add(1);
 
-                // Decide whether to flush, but do NOT flush under the lock: the
-                // flush may need to wait (asynchronously) for OpenAL to recycle a
-                // buffer, and the wait must not be performed while holding the
-                // sink lock (it would block the video worker's GetPlaybackTime and
-                // lifecycle calls — the very thing the lock-release dance existed
-                // to avoid, now expressed as a real async wait outside the lock).
-                flushNeeded = _queue.ShouldFlush;
+                flushNeeded = accepted.ShouldFlush;
             }
 
             // Flush the staging buffer to OpenAL when it's large enough. The async
@@ -642,7 +546,7 @@ public sealed partial class OpenAlAudioSink
                     bpSw = Stopwatch.StartNew();
                 }
 
-                if (_disposed)
+                if (Volatile.Read(ref _state).IsDisposed)
                     return;
 
                 try
@@ -694,71 +598,39 @@ public sealed partial class OpenAlAudioSink
     {
         lock (_stateLock)
         {
-            // Sink inert / nothing staged → Nothing. (sinkActive=false here covers the
-            // _al-null / disposed cases; PlanUpload also folds the staging-empty test,
-            // but we test the inert case first to skip RecycleProcessedBuffers on a
-            // torn-down sink, exactly as the old `_al is null` guard did.)
-            if (_al is null || _disposed || _queue.StagingCount == 0)
+            if (!_state.CanTouchDevice || _state.Queue.StagingCount == 0)
                 return FlushStep.Done;
 
-            // Underrun check, before anything reads BuffersProcessed and on every pass,
-            // not just the first. The device SourceState read stays gated behind
-            // SourceStarted, so a priming sink never pays for it; the pure value renders
-            // the Stopped → underrun verdict + latch.
-            //
-            // Every pass, because a source can drain while this flush is parked in the
-            // backpressure wait. A retry that did not look would queue a buffer onto a
-            // source nobody had noticed was stopped — audio that never plays, credited to
-            // the clock by the next flush's recycle and then dropped by the re-prime.
-            // Before the recycle, because a processed count taken from a source whose stop
-            // has not been established yet cannot be read as a record of what played.
-            if (_queue.SourceStarted)
+            if (_state.Queue.SourceStarted)
             {
-                var underrun = _queue.ObserveUnderrun(ReadSourceStateUnderLock());
-                _queue = underrun.Next;
+                var underrun = OpenAlAudioProtocol.ObserveFlushUnderrun(_state, ReadSourceStateUnderLock());
+                Volatile.Write(ref _state, underrun.Next);
                 if (underrun.Underran)
                 {
                     Interlocked.Increment(ref _underrunCount);
                     UnderrunCounter.Add(1);
-                    _al.GetSourceProperty(
+                    _al!.GetSourceProperty(
                         _source,
                         GetSourceInteger.BuffersQueued,
                         out int queuedAtUnderrun
                     );
                     LogUnderrun(_logger, _underrunCount, _freeBuffers.Count, queuedAtUnderrun);
 
-                    // Credit what the device genuinely played, while that is still what
-                    // the processed count means. The check above runs on every pass, so
-                    // nothing has been queued since the source stopped: every processed
-                    // buffer here really was played. Forced because the latch just cleared
-                    // and the priming guard would otherwise skip it.
+                    // Credit what the device genuinely played while the processed count still
+                    // reflects it, then rewind the starved source before re-priming (#133).
                     RecycleProcessedBuffers(force: true);
-
-                    // Then put the starved source back in the state ActivateAsync hands
-                    // the pre-buffer gate: queue empty, cursor rewound. Without this the
-                    // re-prime queues onto a stopped source whose play cursor sits at the
-                    // end of the old queue, which is the degenerate state #133 and the
-                    // loop-restart comment in ActivateAsync both describe.
                     ResetSourceQueueUnderLock();
                 }
             }
 
             RecycleProcessedBuffers();
 
-            // Endpoint liveness, once per flush. It is the other way the device stops
-            // being a place audio goes, and it is deliberately not folded into the
-            // underrun check above: the two do not co-occur, because a dead endpoint keeps
-            // reporting buffers processed, so the source never starves and no underrun is
-            // ever observed (#127).
             if (firstPass)
                 ObserveEndpointLivenessUnderLock();
 
-            // Upload / backpressure plan. The source-state read only happens when the
-            // pool is empty (the lazy ReadSourceStateUnderLock keeps the upload hot path
-            // free of the extra device call, matching the old branch order).
             int freeCount = _freeBuffers.Count;
-            var decision = _queue.PlanUpload(
-                sinkActive: true,
+            var decision = OpenAlAudioProtocol.PlanUpload(
+                _state,
                 freeBufferCount: freeCount,
                 sourceState: freeCount == 0 ? ReadSourceStateUnderLock() : AlSourceState.PlayingOrInitial
             );
@@ -767,11 +639,10 @@ public sealed partial class OpenAlAudioSink
                 return FlushStep.Abort;
             if (decision is UploadDecision.NeedBuffer)
                 return FlushStep.NeedBuffer;
-            // decision == Upload (Nothing is impossible here: staging non-empty + active).
 
             var buffer = _freeBuffers.Dequeue();
 
-            var format = _channels switch
+            var format = _state.Channels switch
             {
                 1 => BufferFormat.Mono16,
                 2 => BufferFormat.Stereo16,
@@ -780,10 +651,8 @@ public sealed partial class OpenAlAudioSink
 
             fixed (short* dataPtr = _stagingBuffer)
             {
-                _al.BufferData(buffer, format, dataPtr, _queue.StagingCount * sizeof(short), _sampleRate);
+                _al!.BufferData(buffer, format, dataPtr, _state.Queue.StagingCount * sizeof(short), _state.SampleRate);
             }
-
-            _queue = _queue.ClearStaging();
 
             var bufId = buffer;
             _al.SourceQueueBuffers(_source, 1, &bufId);
@@ -791,14 +660,9 @@ public sealed partial class OpenAlAudioSink
             _al.GetSourceProperty(_source, GetSourceInteger.BuffersQueued, out int queued);
             QueueDepthHistogram.Record(queued);
 
-            // Start playback after pre-buffering — the pure pre-buffer gate latches
-            // SourceStarted and tells us whether to actually call SourcePlay. It stays shut
-            // while the sink is paused, so an upload that lands after a pause, from a buffer
-            // already in flight or from the drain's remainder, cannot start a source the pause
-            // found not yet started.
-            var start = _queue.ObserveQueueDepth(queued, paused: _pausedPosition is not null);
-            _queue = start.Next;
-            if (start.ShouldStartPlayback)
+            var uploadDone = OpenAlAudioProtocol.CompleteUpload(_state, queued);
+            Volatile.Write(ref _state, uploadDone.Next);
+            if (uploadDone.ShouldStartPlayback)
             {
                 _al.SourcePlay(_source);
                 if (_blocksWritten > PreBufferCount * 5) // only log restart, not initial start
@@ -811,9 +675,9 @@ public sealed partial class OpenAlAudioSink
             if (_blocksWritten % 500 == 0)
             {
                 var playbackPos = GetPlaybackTimeUnderLock();
-                int blockSamplesPerChannel = _channels > 0 ? CoalesceTargetSamples / _channels : 0;
+                int blockSamplesPerChannel = _state.Channels > 0 ? CoalesceTargetSamples / _state.Channels : 0;
                 double blockDurationMs =
-                    _sampleRate > 0 ? (double)blockSamplesPerChannel / _sampleRate * 1000 : 0;
+                    _state.SampleRate > 0 ? (double)blockSamplesPerChannel / _state.SampleRate * 1000 : 0;
                 LogPeriodicStatus(
                     _logger,
                     _blocksWritten,
@@ -835,16 +699,13 @@ public sealed partial class OpenAlAudioSink
     {
         lock (_stateLock)
         {
-            if (_al is not null && !_disposed)
+            if (OpenAlAudioProtocol.CanPause(_state))
             {
-                _al.SourcePause(_source);
+                _al!.SourcePause(_source);
                 _sessionClock.Stop();
-                // Read the device once more, while it still means something, and latch it.
-                // Every later read returns the latch: a paused source that drains its queue
-                // reports the whole queue processed, and crediting that put the clock a
-                // buffer-pool ahead of the picture for the rest of the session (#127).
+                // Read the device once more while it still means something, then latch it (#127).
                 var pausedAt = GetPlaybackTimeUnderLock();
-                _pausedPosition = pausedAt;
+                Volatile.Write(ref _state, OpenAlAudioProtocol.CompletePause(_state, pausedAt));
                 LogPaused(_logger, pausedAt.TotalSeconds);
             }
             return ValueTask.CompletedTask;
@@ -856,202 +717,144 @@ public sealed partial class OpenAlAudioSink
     {
         lock (_stateLock)
         {
-            if (_al is null || _disposed)
+            if (!_state.CanTouchDevice)
                 return ValueTask.CompletedTask;
 
-            // Drop the anchors before interpolation and the rate limit come back on. The
-            // last read of the paused session anchored at the pause instant, and the clock
-            // has been frozen since — so without this the first read after resume measures
-            // its gap from that old timestamp and immediately leads the device by the full
-            // cap, instead of starting where the device actually is. Both branches below
-            // resume, so this sits above them.
-            InvalidateClockAnchorsUnderLock();
+            _al!.GetSourceProperty(_source, GetSourceInteger.SourceState, out int rawState);
+            var observed = MapDrainSourceState(rawState);
+            var plan = OpenAlAudioProtocol.PlanResume(_state, observed);
+            if (!plan.Active)
+                return ValueTask.CompletedTask;
 
-            _al.GetSourceProperty(_source, GetSourceInteger.SourceState, out int state);
-            if ((SourceState)state == SourceState.Paused)
-            {
-                // Source still has buffers queued — resume playback normally.
+            // Drop clock anchors before interpolation and the rate limit come back on.
+            Volatile.Write(ref _state, plan.NextAfterInvalidate);
+
+            if (plan.ShouldPlaySource)
                 _al.SourcePlay(_source);
-                _sessionClock.Start();
-                LogResumed(_logger, RebaseOnResumeUnderLock().TotalSeconds);
+
+            _sessionClock.Start();
+
+            if (plan.ShouldRebase)
+            {
+                // Rebase while the old SourceStarted latch is intact, then clear the latch if
+                // the source drained or never started so the pre-buffer gate re-arms (#133, #753).
+                RecycleProcessedBuffers(force: true);
+                _al.GetSourceProperty(_source, GetSourceInteger.SampleOffset, out int sampleOffset);
+                Volatile.Write(
+                    ref _state,
+                    OpenAlAudioProtocol.CompleteResume(_state, plan.ResumeAt, sampleOffset, plan.RearmPreBufferGate)
+                );
+                LogResumed(_logger, plan.ResumeAt!.Value.TotalSeconds);
             }
             else
             {
-                // Source drained (underrun) while we were paused — it is AL_STOPPED. Or the
-                // pause came before the pre-buffer gate opened, which leaves it AL_INITIAL.
-                // Rebase first, while the latch still says the source was playing: the
-                // rebase returns that drained queue to the pool, and the priming guard in
-                // RecycleProcessedBuffers would skip it if the latch were already clear.
-                // Then clear the latch so FlushStagingBuffer re-arms the pre-buffer gate
-                // and will call SourcePlay again once enough data is queued.
-                _sessionClock.Start();
-                LogResumed(_logger, RebaseOnResumeUnderLock().TotalSeconds);
-                _queue = _queue.MarkSourceStopped();
+                Volatile.Write(
+                    ref _state,
+                    OpenAlAudioProtocol.CompleteResume(_state, resumeAt: null, sampleOffset: 0, plan.RearmPreBufferGate)
+                );
+                LogResumed(_logger, GetPlaybackTimeUnderLock().TotalSeconds);
             }
 
             return ValueTask.CompletedTask;
         }
     }
 
-    /// <summary>
-    /// Seats the clock's origin so it continues from the latched pause position, then
-    /// clears the latch and returns that position. A no-op read when there was no latch.
-    /// </summary>
-    /// <remarks>
-    /// Recycles first so the origin accounts for every buffer the device let go of during
-    /// the pause, legitimately or not — those buffers are returned to the pool either way,
-    /// and the rebase is what keeps their samples out of the published position. The
-    /// assertion this exists to make true is the one in #127: a resume must report the
-    /// position the pause reported, not that position plus the queue.
-    /// </remarks>
-    private TimeSpan RebaseOnResumeUnderLock()
-    {
-        if (_pausedPosition is not { } resumeAt)
-            return GetPlaybackTimeUnderLock();
-
-        RecycleProcessedBuffers(force: true);
-        _al!.GetSourceProperty(_source, GetSourceInteger.SampleOffset, out int sampleOffset);
-        _clock = _clock.RebaseOnResume(resumeAt, sampleOffset, _sampleRate);
-        _pausedPosition = null;
-        InvalidateClockAnchorsUnderLock();
-        return resumeAt;
-    }
+    private static DrainSourceState MapDrainSourceState(int rawState) =>
+        (SourceState)rawState switch
+        {
+            SourceState.Initial => DrainSourceState.Initial,
+            SourceState.Playing => DrainSourceState.Playing,
+            SourceState.Paused => DrainSourceState.Paused,
+            _ => DrainSourceState.Stopped,
+        };
 
     /// <inheritdoc/>
-    /// <remarks>
-    /// <para>
-    /// Uploads the partial block the coalesce gate held back, starts a source the stream ended
-    /// too soon to start, then reads the device every <see cref="DrainPollSlice"/> until the
-    /// source has played its queue out. Each decision is <see cref="AudioDrain"/>'s; this method
-    /// only reads the device and acts on the answer.
-    /// </para>
-    /// <para>
-    /// On completion the played buffers are credited to the clock and the source is left empty
-    /// and rewound, so <see cref="GetPlaybackTime"/> reads the end of the stream and a further
-    /// <see cref="PresentAsync"/> primes a fresh queue rather than reading as an underrun.
-    /// </para>
-    /// <para>
-    /// It gives up, with a warning, once the source has reported itself playing for
-    /// <see cref="DrainStallLimit"/> with the device making no progress. A paused source does
-    /// not count towards that. Disposal ends it quietly; <paramref name="cancellationToken"/>
-    /// ends it with <see cref="OperationCanceledException"/>.
-    /// </para>
-    /// </remarks>
     public async ValueTask DrainAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (_disposed)
+        if (Volatile.Read(ref _state).IsDisposed)
             return;
 
-        // A dispose since the check above is seen under the lock below, or ends a wait in
-        // between quietly: it cancels the shutdown token and leaves it readable.
+        lock (_stateLock)
+        {
+            var (next, canDrain) = OpenAlAudioProtocol.BeginDrain(_state, DrainStallLimit, TimeSpan.Zero);
+            if (!canDrain)
+                return;
+            Volatile.Write(ref _state, next);
+        }
+
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken,
             _clockShutdownCts.Token
         );
         var startedAt = _timeProvider.GetTimestamp();
-        var drain = AudioDrain.Begin(DrainStallLimit, TimeSpan.Zero);
         var uploadLatency = Stopwatch.StartNew();
         var firstPass = true;
 
-        while (true)
+        try
         {
-            // Hand over whatever staging still holds. A no-op once it is empty; while the pool
-            // is full it waits for the next pass, as the source frees a buffer.
-            TryFlushStagingBufferOnce(firstPass, uploadLatency);
-            firstPass = false;
-
-            lock (_stateLock)
+            while (true)
             {
-                if (_al is null || _disposed)
-                    return;
+                TryFlushStagingBufferOnce(firstPass, uploadLatency);
+                firstPass = false;
 
-                var seen = ObserveDrainUnderLock(_timeProvider.GetElapsedTime(startedAt));
-                var outcome = drain.Observe(seen);
-                drain = outcome.Next;
-
-                switch (outcome.Step)
+                lock (_stateLock)
                 {
-                    case DrainStep.Complete:
-                        FinishDrainUnderLock();
-                        LogDrained(_logger, GetPlaybackTimeUnderLock().TotalSeconds, seen.Now.TotalSeconds);
+                    if (!_state.CanTouchDevice)
                         return;
 
-                    case DrainStep.StartSource:
-                        _queue = _queue.MarkSourceStarted();
-                        _al.SourcePlay(_source);
-                        break;
+                    _al!.GetSourceProperty(_source, GetSourceInteger.SourceState, out int rawState);
+                    _al.GetSourceProperty(_source, GetSourceInteger.BuffersQueued, out int queued);
+                    _al.GetSourceProperty(_source, GetSourceInteger.SampleOffset, out int sampleOffset);
+                    var now = _timeProvider.GetElapsedTime(startedAt);
 
-                    case DrainStep.Stalled:
-                        LogDrainStalled(_logger, DrainStallLimit.TotalSeconds, seen.QueuedBuffers, seen.Staged);
-                        return;
+                    var decision = OpenAlAudioProtocol.StepDrain(
+                        _state,
+                        MapDrainSourceState(rawState),
+                        queued,
+                        sampleOffset,
+                        now
+                    );
+                    Volatile.Write(ref _state, decision.Next);
+
+                    switch (decision.Step)
+                    {
+                        case DrainStep.Complete:
+                            // Recycle first so credited samples land in _state.Clock before FinishDrain.
+                            if (decision.ShouldForceRecycleOnComplete)
+                                RecycleProcessedBuffers(force: true);
+                            ResetSourceQueueUnderLock();
+                            Volatile.Write(ref _state, OpenAlAudioProtocol.FinishDrain(_state));
+                            LogDrained(_logger, GetPlaybackTimeUnderLock().TotalSeconds, now.TotalSeconds);
+                            return;
+
+                        case DrainStep.StartSource:
+                            _al.SourcePlay(_source);
+                            break;
+
+                        case DrainStep.Stalled:
+                            LogDrainStalled(_logger, DrainStallLimit.TotalSeconds, queued, _state.Queue.StagingCount > 0);
+                            return;
+                    }
+                }
+
+                try
+                {
+                    await Task.Delay(DrainPollSlice, _timeProvider, linked.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    return; // the sink was disposed; there is nothing left to wait for
                 }
             }
-
-            try
+        }
+        finally
+        {
+            lock (_stateLock)
             {
-                await Task.Delay(DrainPollSlice, _timeProvider, linked.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-            {
-                return; // the sink was disposed; there is nothing left to wait for
+                Volatile.Write(ref _state, OpenAlAudioProtocol.CancelDrain(_state));
             }
         }
-    }
-
-    /// <summary>
-    /// Reads what <see cref="AudioDrain"/> decides on. Must hold <see cref="_stateLock"/>, with
-    /// <see cref="_al"/> non-null.
-    /// </summary>
-    /// <remarks>
-    /// Recycles nothing. The played position is the clock's credited samples plus the live
-    /// offset, which moves only when the device plays whether or not another thread recycles in
-    /// between, so the drain needs no recycle of its own to see progress.
-    /// </remarks>
-    private DrainObservation ObserveDrainUnderLock(TimeSpan now)
-    {
-        _al!.GetSourceProperty(_source, GetSourceInteger.SourceState, out int rawState);
-        _al.GetSourceProperty(_source, GetSourceInteger.BuffersQueued, out int queued);
-        _al.GetSourceProperty(_source, GetSourceInteger.SampleOffset, out int sampleOffset);
-
-        // The sink's own pause latch first. A pause that lands before the source started leaves
-        // it in AL_INITIAL (OpenAL 1.1 §4.3.6), and read raw that would be a source to start.
-        var state = _pausedPosition is not null
-            ? DrainSourceState.Paused
-            : (SourceState)rawState switch
-            {
-                SourceState.Initial => DrainSourceState.Initial,
-                SourceState.Playing => DrainSourceState.Playing,
-                SourceState.Paused => DrainSourceState.Paused,
-                // Stopped, or a value no source state has: either way nothing more will play.
-                _ => DrainSourceState.Stopped,
-            };
-
-        return new DrainObservation(
-            Staged: _queue.StagingCount > 0,
-            QueuedBuffers: queued,
-            State: state,
-            PlayedSamples: _clock.ProcessedSamplesPerChannel + sampleOffset,
-            Now: now
-        );
-    }
-
-    /// <summary>
-    /// Leaves a drained source the way an activation would: queue empty, cursor rewound, latch
-    /// clear. Must hold <see cref="_stateLock"/>, with <see cref="_al"/> non-null.
-    /// </summary>
-    /// <remarks>
-    /// A started source that stopped played everything it was given (OpenAL 1.1 §4.3.5), so its
-    /// buffers are credited to the clock before they go back to the pool; that is what makes the
-    /// clock read the end of the stream. Without the reset, the next <see cref="PresentAsync"/>
-    /// would find a started source stopped and count an underrun that never happened.
-    /// </remarks>
-    private void FinishDrainUnderLock()
-    {
-        if (_queue.SourceStarted)
-            RecycleProcessedBuffers(force: true);
-        ResetSourceQueueUnderLock();
-        _queue = _queue.MarkSourceStopped();
     }
 
     /// <inheritdoc/>
@@ -1059,18 +862,11 @@ public sealed partial class OpenAlAudioSink
     {
         lock (_stateLock)
         {
-            if (_al is null || _disposed)
+            if (!_state.CanTouchDevice)
                 return ValueTask.CompletedTask;
 
-            // Stop the source — this transitions AL_PAUSED or AL_PLAYING → AL_STOPPED.
-            // After SourceStop the driver marks all queued buffers as processed so
-            // SourceUnqueueBuffers can return them to the pool.
-            _al.SourceStop(_source);
-            _queue = _queue.MarkSourceStopped();
+            _al!.SourceStop(_source);
 
-            // Drain the source's queue back to _freeBuffers. The next iteration's
-            // ActivateAsync re-asserts SourceStop + drains residual + SourceRewind
-            // as a belt-and-suspenders measure; this is the suspenders.
             _al.GetSourceProperty(_source, GetSourceInteger.BuffersQueued, out int stillQueued);
             if (stillQueued > 0)
             {
@@ -1080,14 +876,6 @@ public sealed partial class OpenAlAudioSink
                 foreach (var buf in stragglers)
                     _freeBuffers.Enqueue(buf);
             }
-
-            // Drop any residual staging samples — this is post-EOF noise that has
-            // nowhere good to go. Queueing it onto the now-stopped source (the
-            // pre-fix behaviour) wedged the source for the next iteration: the
-            // leftover buffer would sit at the queue head when re-activation
-            // started feeding new data, and OpenAL Soft marked subsequent
-            // queues "processed" without playing them — silent loops 2+.
-            _queue = _queue.ClearStaging();
 
             RecycleProcessedBuffers(force: true);
 
@@ -1100,80 +888,19 @@ public sealed partial class OpenAlAudioSink
                 _sessionClock.Elapsed.TotalSeconds
             );
 
-            _sampleRate = 0;
-            _channels = 0;
-            // Staging fill level back to zero (defensive re-clear; already dropped above
-            // before RecycleProcessedBuffers). The source-started latch was cleared at
-            // SourceStop; staging is the only queue-state left to zero here.
-            _queue = _queue.ClearStaging();
-            // Return the clock to its initial state: origin zero, unseated, processed
-            // count zero, and — critically — drop any seek seed that was never consumed
-            // by an activation so it can't leak into an unrelated later (re)activation.
-            // OnDeactivate() folds all four of the old resets (_processedSamplesPerChannel
-            // / _baseSourceTime / _baseSourceTimeCaptured / _pendingSeekBaseline) into one.
-            _clock = _clock.OnDeactivate();
-            _pausedPosition = null;
-            InvalidateClockAnchorsUnderLock();
+            var deactivate = OpenAlAudioProtocol.Deactivate(_state);
+            Volatile.Write(ref _state, deactivate.Next);
 
             return ValueTask.CompletedTask;
         }
     }
 
-    /// <summary>
-    /// Drops both clock anchors. Every discontinuity that reseats the origin has to,
-    /// because each anchor measures an advance from a reading taken against the old
-    /// timeline: the interpolator would extrapolate from a stale timestamp, and the rate
-    /// limit would read the reseat itself as a device outrunning real time — which is the
-    /// failure that got the first version of that guard deleted (#127). Must hold
-    /// <see cref="_stateLock"/>.
-    /// </summary>
-    private void InvalidateClockAnchorsUnderLock()
-    {
-        _clockAnchor = AudioClockAnchor.None;
-        _rateAnchor = AudioClockRateAnchor.None;
-    }
-
-    // Establishes the source-time origin during activation. Must be called under
-    // _stateLock so the published clock (base + samples/rate) reads exactly the chosen
-    // origin at the activation instant. Delegates the origin policy — honour a pending
-    // seek seed (origin = seek target) over the default first-buffer discovery
-    // (origin = zero, unseated) — to the pure value, which also zeroes the processed
-    // count as part of the transition (so callers no longer pre-zero it). The log line
-    // stays in the shell since the value has no logger.
-    private void SeatBaseSourceTimeOnActivate()
-    {
-        var pendingSeed = _clock.PendingSeekBaseline;
-        _pausedPosition = null;
-        _clock = _clock.SeatOnActivate();
-        InvalidateClockAnchorsUnderLock();
-        if (pendingSeed is { } seekBaseline)
-            LogBaseSeatedToSeekTarget(_logger, seekBaseline.TotalSeconds);
-    }
-
     /// <inheritdoc cref="ISeekableClock.SeekBaseline"/>
-    /// <remarks>
-    /// Seeds the source-time origin to the seek target. The seek path
-    /// (<c>SubstrateSession.SeekAsync</c>) deactivates then reactivates this sink,
-    /// so the seed is stored and applied by the next <see cref="ActivateAsync"/>;
-    /// the immediate seat below also covers a seek that does not recycle the sink.
-    /// Bypasses the first-post-seek-buffer PTS capture in <see cref="PresentAsync"/>,
-    /// whose value could be a stale or keyframe-rounded buffer that anchors the
-    /// clock off the seek target and hangs the video pacer.
-    /// </remarks>
     public void SeekBaseline(TimeSpan position)
     {
         lock (_stateLock)
         {
-            if (_disposed)
-                return;
-            // The pure reseat sets the origin to the seek target, marks it seated,
-            // retains the seed for the next ActivateAsync (the deactivate/reactivate
-            // seek path), and zeroes the processed count — the four assignments this
-            // used to do inline, now one total transition.
-            _clock = _clock.SeekBaseline(position);
-            // A seek moves the clock discontinuously; smoothing across it would drag the old
-            // position into the new timeline.
-            InvalidateClockAnchorsUnderLock();
+            Volatile.Write(ref _state, OpenAlAudioProtocol.SeekBaseline(_state, position));
         }
     }
 
@@ -1284,13 +1011,13 @@ public sealed partial class OpenAlAudioSink
             // GetPlaybackTimeUnderLock recycles first, so _clock's processed count is
             // up to date when read here — same ordering as the old inline field.
             presentationTime = GetPlaybackTimeUnderLock();
-            processedSamplesPerChannel = _clock.ProcessedSamplesPerChannel;
-            sampleRate = _sampleRate;
-            channels = _channels;
+            processedSamplesPerChannel = _state.Clock.ProcessedSamplesPerChannel;
+            sampleRate = _state.SampleRate;
+            channels = _state.Channels;
             blocksWritten = _blocksWritten;
             underrunCount = _underrunCount;
             backpressureCount = _backpressureCount;
-            isActive = _queue.SourceStarted && !_disposed;
+            isActive = _state.IsActiveForDiagnostics;
         }
 
         // Allocate the record outside the lock — GC pauses are bounded by
@@ -1315,57 +1042,23 @@ public sealed partial class OpenAlAudioSink
     /// </summary>
     private TimeSpan GetPlaybackTimeUnderLock()
     {
-        if (_al is null || _disposed || _sampleRate <= 0)
-            return _clock.BaseSourceTime;
+        var readPlan = OpenAlAudioProtocol.PreparePlaybackTimeRead(_state);
+        if (!readPlan.NeedsDeviceRead)
+            return readPlan.ImmediatePosition;
 
-        // Paused: the latch is the answer, and the device is not consulted at all. Reading
-        // it would recycle whatever the queue did while stopped straight into the clock,
-        // which is how a pause came to end 1.09 s further on than it started (#127).
-        if (_pausedPosition is { } paused)
-            return paused;
-
-        // Recycle first so _clock.ProcessedSamplesPerChannel reflects every buffer
-        // OpenAL has finished, then read the live in-flight cursor and let the pure
-        // value do the arithmetic. The shell owns the two device numbers (the
-        // AL_SAMPLE_OFFSET read and _sampleRate); AudioClockState.Position reproduces
-        // the exact `base + (processed + offset)/rate` the inline math used to do.
         RecycleProcessedBuffers();
+        _al!.GetSourceProperty(_source, GetSourceInteger.SampleOffset, out int sampleOffset);
 
-        _al.GetSourceProperty(_source, GetSourceInteger.SampleOffset, out int sampleOffset);
-
-        var raw = _clock.Position(sampleOffset, _sampleRate);
-
-        // A playing device consumes one second per second. A reading that outruns elapsed
-        // playing time is audio it dropped rather than played, so publish what real time
-        // allows instead of following it (#127). Applied to the device's own claim, before
-        // interpolation fills the gap between claims.
-        (_rateAnchor, raw) = AudioClockRateLimit.Apply(
-            _rateAnchor,
-            raw,
+        var outcome = OpenAlAudioProtocol.ComputePlaybackTime(
+            _state,
+            sampleOffset,
             _sessionClock.Elapsed,
-            AudioClockRateLimit.DefaultSlack
-        );
-
-        // The device value only moves once per mixing period — 20.00 ms on the measured
-        // device — so consumers pacing against it move in 20 ms steps and a 60 fps source
-        // releases at 50 (#125). Fill the gap between updates with elapsed wall time,
-        // re-anchored on every real change.
-        var (anchor, position) = AudioClockInterpolation.Read(
-            _clockAnchor,
-            raw,
             _timeProvider.GetTimestamp(),
             _timeProvider.TimestampFrequency,
-            AudioClockInterpolation.DefaultMaxExtrapolation,
-            // Interpolate only while audio is genuinely advancing. Both signals already exist
-            // and are already maintained at the real transitions, so this needs no flag of its
-            // own to keep in sync: _sessionClock stops on pause and deactivate and restarts on
-            // either resume branch, and _queue.SourceStarted is latched by the pre-buffer gate
-            // at the actual SourcePlay and cleared by the underrun observer. A parallel bool
-            // duplicated that lifecycle and was already missing transitions.
-            interpolate: _sessionClock.IsRunning && _queue.SourceStarted
+            _sessionClock.IsRunning
         );
-        _clockAnchor = anchor;
-        return position;
+        Volatile.Write(ref _state, outcome.Next);
+        return outcome.Position;
     }
 
     /// <inheritdoc />
@@ -1410,9 +1103,9 @@ public sealed partial class OpenAlAudioSink
     {
         lock (_stateLock)
         {
-            if (_disposed)
+            if (_state.IsDisposed)
                 return;
-            _disposed = true;
+            Volatile.Write(ref _state, OpenAlAudioProtocol.Dispose(_state).Next);
 
             ReleaseDeviceUnderLock();
 
@@ -1424,20 +1117,15 @@ public sealed partial class OpenAlAudioSink
     /// Gives the device back because the process is exiting (#633). Called by the shared
     /// context's exit handler, on the exit thread, with no context lock held.
     /// </summary>
-    /// <remarks>
-    /// Releases what disposal releases, under the same lock, and leaves the sink undisposed but
-    /// with no device: every member then behaves as it does when no device could be opened, and
-    /// a later activation finds the context refusing leases. Every <c>al*</c> call this sink
-    /// makes is under <see cref="_stateLock"/>, so once this returns none is in flight and the
-    /// context can close the device.
-    /// </remarks>
     private void OnDeviceRevoked()
     {
         lock (_stateLock)
         {
-            if (_disposed || _al is null)
+            var revoked = OpenAlAudioProtocol.DeviceRevoked(_state);
+            if (!revoked.ShouldReleaseDevice)
                 return;
 
+            Volatile.Write(ref _state, revoked.Next);
             ReleaseDeviceUnderLock();
             LogDeviceRevoked(_logger);
         }
@@ -1492,9 +1180,8 @@ public sealed partial class OpenAlAudioSink
             return;
         var newSize = Math.Max(required, CoalesceTargetSamples * 2);
         var newBuffer = new short[newSize];
-        // Preserve the bytes already staged. _queue.StagingCount is the pre-append fill
-        // level here (EnsureStagingCapacity runs before AppendStaging in PresentAsync).
-        var staged = _queue.StagingCount;
+        // Preserve the bytes already staged.
+        var staged = _state.Queue.StagingCount;
         if (staged > 0)
             _stagingBuffer.AsSpan(0, staged).CopyTo(newBuffer);
         _stagingBuffer = newBuffer;
@@ -1519,13 +1206,14 @@ public sealed partial class OpenAlAudioSink
     /// </remarks>
     private void ObserveEndpointLivenessUnderLock()
     {
-        if (_contextLease is null || Volatile.Read(ref _deviceDisconnected) != 0)
+        if (_contextLease is null)
             return;
 
-        if (_contextLease.IsConnected)
+        var decision = OpenAlAudioProtocol.ObserveEndpointLiveness(_state, _contextLease.IsConnected);
+        if (!decision.JustDisconnected)
             return;
 
-        Volatile.Write(ref _deviceDisconnected, 1);
+        Volatile.Write(ref _state, decision.Next);
         LogDeviceDisconnected(_logger, _contextLease.DeviceName);
     }
 
@@ -1593,7 +1281,7 @@ public sealed partial class OpenAlAudioSink
     /// <param name="force">
     /// Recycle even while <see cref="BufferQueueState.Priming"/> holds. Set by the two
     /// lifecycle paths that stop the source themselves and want its queue back —
-    /// <see cref="RebaseOnResumeUnderLock"/> and <see cref="DeactivateAsync"/> — where the
+    /// <see cref="ResumeAsync"/> and <see cref="DeactivateAsync"/> — where the
     /// processed count really is a drained queue and not the artefact described below.
     /// </param>
     /// <remarks>
@@ -1606,11 +1294,7 @@ public sealed partial class OpenAlAudioSink
     /// </remarks>
     private unsafe void RecycleProcessedBuffers(bool force = false)
     {
-        if (_al is null)
-            return;
-
-        // Not playing: the device's processed count is not a record of what it played (#133).
-        if (!force && _queue.Priming)
+        if (_al is null || !OpenAlAudioProtocol.ShouldRecycleProcessed(_state, force))
             return;
 
         _al.GetSourceProperty(_source, GetSourceInteger.BuffersProcessed, out int processed);
@@ -1631,19 +1315,12 @@ public sealed partial class OpenAlAudioSink
             {
                 int bytesPerSample = (bits / 8) * ch;
                 int totalSamples = sizeBytes / bytesPerSample;
-                // Accumulate per-channel processed samples into the pure clock value
-                // (was `_processedSamplesPerChannel += totalSamples`). totalSamples is
-                // already per-channel: sizeBytes / ((bits/8) * ch).
-                _clock = _clock.WithProcessed(totalSamples);
+                Volatile.Write(ref _state, OpenAlAudioProtocol.CreditProcessedSamples(_state, totalSamples));
             }
 
             _freeBuffers.Enqueue(buf);
         }
 
-        // We reached here only with processed >= 1, so at least one buffer was
-        // just returned to _freeBuffers. Wake any awaiter parked in the async
-        // backpressure loop (FlushStagingBufferAsync). Set() takes its own leaf
-        // lock; the awaiter re-checks _freeBuffers under _stateLock after waking.
         _bufferReturned.Set();
     }
 
