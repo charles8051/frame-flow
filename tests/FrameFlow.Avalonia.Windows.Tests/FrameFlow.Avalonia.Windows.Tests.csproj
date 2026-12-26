@@ -25,5 +25,6 @@
   <ItemGroup>
     <!-- FFmpeg bootstrap, corpus decode and NV12 readback for the D3D12VA presenter tests. -->
     <Compile Include="..\FrameFlow.Inference.D3D12.Tests\TestSupport.cs" Link="Shared\TestSupport.cs" />
+    <Compile Include="..\Shared\VideoSinkContractTests.cs" Link="Shared\VideoSinkContractTests.cs" />
   </ItemGroup>
 </Project>
