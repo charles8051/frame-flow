@@ -247,4 +247,40 @@ public sealed class PlaylistOrderTests
         Assert.Equal(replacement.Length, replaced.ShuffleOrder.Count);
         Assert.Equal(0, replaced.ShuffleCursor);
     }
+
+    [Fact]
+    public void ToggleShuffle_DuringOneShotItem_PreservesPassPositionAndSnapshotResumeIndex()
+    {
+        var items = Items(4);
+        var queue = PlaylistQueue.Create(items, RepeatMode.Off);
+        (queue, _) = queue.TakeStart(); // items[0], Cursor = 1
+        var oneShot = Items(1)[0];
+        queue = queue.SetNext(oneShot);
+        (queue, var currentOneShot) = queue.DecideNext(PlaylistAdvance.EndOfStream);
+        Assert.Same(oneShot, currentOneShot.Item);
+
+        // Enabling shuffle during a one-shot item keeps items[0] before ShuffleCursor and shuffles only the remainder.
+        var shuffled = queue.SetShuffle(true, seed: 55);
+        Assert.Equal(1, shuffled.ShuffleCursor);
+        Assert.Same(items[0], shuffled.ShuffleOrder[0]);
+        var nextShuffled = shuffled.ShuffleOrder[shuffled.ShuffleCursor];
+        Assert.NotSame(items[0], nextShuffled);
+
+        // Snapshot.ResumeIndex points to the next shuffled item in Playlist.
+        var snap = shuffled.Snapshot();
+        Assert.True(snap.IsShuffled);
+        Assert.Equal(shuffled.Playlist.IndexOf(nextShuffled), snap.ResumeIndex);
+
+        // Disabling shuffle during a one-shot item maps ShuffleOrder[ShuffleCursor] back to its Playlist index.
+        var unshuffled = shuffled.SetShuffle(false, seed: 0);
+        Assert.Equal(unshuffled.Playlist.IndexOf(nextShuffled), unshuffled.Cursor);
+
+        // Disabling shuffle before anything has started resets Cursor to 0.
+        var freshShuffled = PlaylistQueue.Create(items, RepeatMode.Off).SetShuffle(true, seed: 11);
+        Assert.Equal(
+            freshShuffled.Playlist.IndexOf(freshShuffled.ShuffleOrder[0]),
+            freshShuffled.Snapshot().ResumeIndex
+        );
+        Assert.Equal(0, freshShuffled.SetShuffle(false, seed: 0).Cursor);
+    }
 }

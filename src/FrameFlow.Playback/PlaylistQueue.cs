@@ -253,30 +253,20 @@ internal sealed record PlaylistQueue
         {
             if (!IsShuffled)
                 return this;
-            var resume =
-                Current is not null && !CurrentRemoved && Playlist.IndexOf(Current) is >= 0 and var idx
-                    ? idx + 1
-                    : Math.Clamp(ShuffleCursor, 0, Playlist.Count);
-            return this with
-            {
-                IsShuffled = false,
-                ShuffleOrder = [],
-                ShuffleCursor = 0,
-                Cursor = resume,
-                Revision = Revision + 1,
-            };
+            var resume = Current is not null && !CurrentRemoved && Playlist.IndexOf(Current) is >= 0 and var idx
+                ? idx + 1
+                : Current is null && ShuffleCursor == 0 ? 0 : EffectiveResumeIndex();
+            return this with { IsShuffled = false, ShuffleOrder = [], ShuffleCursor = 0, Cursor = resume, Revision = Revision + 1 };
         }
 
         var pinFirst = Current is not null && !CurrentRemoved && Playlist.Contains(Current) ? Current : null;
-        var order = PlaylistShuffle.BuildOrder(Playlist, seed, pinFirst: pinFirst);
-        return this with
-        {
-            IsShuffled = true,
-            ShuffleSeed = seed,
-            ShuffleOrder = order,
-            ShuffleCursor = pinFirst is not null ? 1 : 0,
-            Revision = Revision + 1,
-        };
+        var (order, shuffleCursor) = pinFirst is not null
+            ? (PlaylistShuffle.BuildOrder(Playlist, seed, pinFirst: pinFirst), 1)
+            : (
+                PlaylistShuffle.BuildOrderForRemaining(Playlist, seed, Current is not null && Cursor > 0 ? Math.Clamp(Cursor, 0, Playlist.Count) : 0),
+                Current is not null && Cursor > 0 ? Math.Clamp(Cursor, 0, Playlist.Count) : 0
+            );
+        return this with { IsShuffled = true, ShuffleSeed = seed, ShuffleOrder = order, ShuffleCursor = shuffleCursor, Revision = Revision + 1 };
     }
 
     /// <summary>Moves a playlist item to <paramref name="targetIndex"/>.</summary>
@@ -667,7 +657,10 @@ internal sealed record PlaylistQueue
 
     /// <summary>A public copy of the queue.</summary>
     public PlaylistSnapshot Snapshot() =>
-        new(Playlist, Next, Queued, Current, CurrentStarted, Cursor, PendingJump, Revision, IsShuffled);
+        new(Playlist, Next, Queued, Current, CurrentStarted, EffectiveResumeIndex(), PendingJump, Revision, IsShuffled);
+
+    private int EffectiveResumeIndex() =>
+        PlaylistOrder.EffectiveResumeIndex(Playlist, Cursor, IsShuffled, ShuffleOrder, ShuffleCursor);
 
     /// <summary>Whether <paramref name="item"/> is a playlist, next or queued item.</summary>
     public bool InPlayer(PlaylistItem item) =>

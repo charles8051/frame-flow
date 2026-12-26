@@ -73,6 +73,27 @@ internal static class PlaylistShuffle
         return [.. items];
     }
 
+    /// <summary>
+    /// Builds a shuffle order that preserves the already-played prefix before
+    /// <paramref name="cursor"/> and deterministically shuffles the remaining items.
+    /// </summary>
+    public static ImmutableList<PlaylistItem> BuildOrderForRemaining(
+        ImmutableList<PlaylistItem> playlist,
+        int seed,
+        int cursor
+    )
+    {
+        if (playlist.IsEmpty)
+            return [];
+
+        if (cursor <= 0 || cursor >= playlist.Count)
+            return BuildOrder(playlist, seed);
+
+        var played = playlist.GetRange(0, cursor);
+        var remaining = BuildOrder(playlist.GetRange(cursor, playlist.Count - cursor), seed);
+        return played.AddRange(remaining);
+    }
+
     private static int FindReference(PlaylistItem[] items, PlaylistItem target)
     {
         for (var i = 0; i < items.Length; i++)
@@ -169,5 +190,25 @@ internal static class PlaylistOrder
         }
 
         return -1;
+    }
+
+    /// <summary>
+    /// Maps the active cursor back to an index in <paramref name="playlist"/> (or
+    /// <c>playlist.Count</c> at the end of a pass).
+    /// </summary>
+    public static int EffectiveResumeIndex(
+        ImmutableList<PlaylistItem> playlist,
+        int cursor,
+        bool isShuffled,
+        ImmutableList<PlaylistItem> shuffleOrder,
+        int shuffleCursor
+    )
+    {
+        if (!isShuffled)
+            return cursor;
+        if (shuffleCursor >= shuffleOrder.Count)
+            return playlist.Count;
+        var nextIndex = FindReference(playlist, shuffleOrder[shuffleCursor]);
+        return nextIndex >= 0 ? nextIndex : playlist.Count;
     }
 }
