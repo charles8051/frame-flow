@@ -51,6 +51,9 @@ public sealed class LoopRangePolicyTests
         Assert.False(LoopRangePolicy.Resolve(TimeSpan.FromSeconds(3), null, TimeSpan.Zero).IsSuccess);
         Assert.False(LoopRangePolicy.Resolve(TimeSpan.FromSeconds(10), null, duration).IsSuccess);
         Assert.False(LoopRangePolicy.Resolve(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(12), duration).IsSuccess);
+        Assert.False(LoopRangePolicy.Resolve(null, TimeSpan.FromSeconds(12), duration).IsSuccess);
+        Assert.False(LoopRangePolicy.Resolve(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(20), duration).IsSuccess);
+        Assert.True(LoopRangePolicy.Resolve(TimeSpan.FromSeconds(2), duration, duration).IsSuccess);
 
         Assert.Throws<ArgumentOutOfRangeException>(() => LoopRangePolicy.Resolve(TimeSpan.FromSeconds(-1), null, duration));
         Assert.Throws<ArgumentOutOfRangeException>(() => LoopRangePolicy.Resolve(null, TimeSpan.Zero, duration));

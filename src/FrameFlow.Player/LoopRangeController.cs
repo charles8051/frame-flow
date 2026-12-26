@@ -22,6 +22,7 @@ internal sealed class LoopRangeController : IDisposable
     private readonly IDisposable _transitionSubscription;
 
     private LoopRange? _current;
+    private long _itemGeneration;
     private bool _draining;
     private bool _disposed;
     private int _loopSeekInFlight;
@@ -51,6 +52,14 @@ internal sealed class LoopRangeController : IDisposable
         CancellationToken cancellationToken
     )
     {
+        long expectedGeneration;
+        lock (_gate)
+        {
+            if (_disposed)
+                return Result.Fail(ErrorCategory.InvalidOperation, "Player is disposed.");
+            expectedGeneration = _itemGeneration;
+        }
+
         var resolution = LoopRangePolicy.Resolve(start, end, _coordinator.CurrentDuration);
         if (!resolution.IsSuccess)
             return Result.Fail(ErrorCategory.InvalidOperation, resolution.ErrorMessage!);
@@ -71,24 +80,33 @@ internal sealed class LoopRangeController : IDisposable
                 return seek;
         }
 
-        Commit(resolved);
+        if (!Commit(resolved, expectedGeneration))
+        {
+            return Result.Fail(
+                ErrorCategory.InvalidOperation,
+                "The active item changed while setting the loop range."
+            );
+        }
         return Result.Ok();
     }
 
     private void OnSourceTransitioned(PlaylistTransition _)
     {
-        // Clear any A/B loop anchored to the previous item so it never traps the next item.
-        Commit(null);
+        // Advance the item generation and clear any A/B loop anchored to the previous item so
+        // neither it nor an in-flight SetAsync/loop-back seek can leak onto the next item.
+        Commit(null, expectedGeneration: null, advanceGeneration: true);
     }
 
     private void OnPositionTick(TimeSpan position)
     {
         LoopRange? active;
+        long generation;
         lock (_gate)
         {
             if (_disposed)
                 return;
             active = _current;
+            generation = _itemGeneration;
         }
 
         var inFlight = Volatile.Read(ref _loopSeekInFlight) != 0;
@@ -98,16 +116,16 @@ internal sealed class LoopRangeController : IDisposable
         if (Interlocked.CompareExchange(ref _loopSeekInFlight, 1, 0) != 0)
             return;
 
-        _ = LoopBackAsync(active!.Value.Start);
+        _ = LoopBackAsync(active!.Value.Start, generation);
     }
 
-    private async Task LoopBackAsync(TimeSpan start)
+    private async Task LoopBackAsync(TimeSpan start, long expectedGeneration)
     {
         try
         {
             lock (_gate)
             {
-                if (_disposed)
+                if (_disposed || _itemGeneration != expectedGeneration)
                     return;
             }
             await _controller.SeekAsync(start, CancellationToken.None).ConfigureAwait(false);
@@ -122,13 +140,21 @@ internal sealed class LoopRangeController : IDisposable
         }
     }
 
-    private void Commit(LoopRange? next)
+    private bool Commit(LoopRange? next, long? expectedGeneration, bool advanceGeneration = false)
     {
         var drain = false;
         lock (_gate)
         {
-            if (_disposed || _current == next)
-                return;
+            if (_disposed)
+                return false;
+
+            if (advanceGeneration)
+                _itemGeneration++;
+            else if (expectedGeneration is { } expected && _itemGeneration != expected)
+                return false;
+
+            if (_current == next)
+                return true;
 
             _current = next;
             _pending.Enqueue(next);
@@ -141,6 +167,7 @@ internal sealed class LoopRangeController : IDisposable
 
         if (drain)
             DrainChanges();
+        return true;
     }
 
     // Strict FIFO publication outside _gate (same pattern as VolumeChanged/MutedChanged).

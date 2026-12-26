@@ -45,6 +45,7 @@ public sealed class LoopRangeTests
         public TimeSpan Duration { get; set; } = TimeSpan.FromSeconds(10);
         public List<TimeSpan> Seeks { get; } = [];
         public Result SeekResult { get; set; } = Result.Ok();
+        public Func<TimeSpan, Task<Result>>? OnSeekAsync { get; set; }
         public Subject<TimeSpan> Ticks { get; } = new();
 
         public Task<Result> LoadAsync(IMediaSource source, CancellationToken ct = default) => Task.FromResult(Result.Ok());
@@ -54,6 +55,8 @@ public sealed class LoopRangeTests
         public Task<Result> SeekAsync(TimeSpan position, CancellationToken ct = default)
         {
             Seeks.Add(position);
+            if (OnSeekAsync is not null)
+                return OnSeekAsync(position);
             if (SeekResult.IsSuccess)
                 Position = position;
             return Task.FromResult(SeekResult);
@@ -158,6 +161,33 @@ public sealed class LoopRangeTests
         var disposed = await player.SetLoopRangeAsync(null, null);
         Assert.False(disposed.IsSuccess);
         Assert.Equal(ErrorCategory.InvalidOperation, disposed.Error!.Category);
+    }
+
+    [Fact]
+    public async Task SetLoopRangeAsync_DoesNotCommitOntoNextItemWhenTransitionOccursDuringSeek()
+    {
+        await using var player = NewPlayer(out var controller, out var coordinator);
+        var seekEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var seekRelease = new TaskCompletionSource<Result>(TaskCreationOptions.RunContinuationsAsynchronously);
+        controller.Position = TimeSpan.Zero;
+        controller.OnSeekAsync = async _ =>
+        {
+            seekEntered.SetResult();
+            return await seekRelease.Task;
+        };
+
+        var setTask = player.SetLoopRangeAsync(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5));
+        await seekEntered.Task;
+
+        var next = coordinator.Add(new MediaSource { DisplayName = "b" });
+        coordinator.ReportCurrent(next, new MediaInfo("mp4", TimeSpan.FromSeconds(20), [], []), wrapped: false);
+
+        seekRelease.SetResult(Result.Ok());
+        var setResult = await setTask;
+
+        Assert.False(setResult.IsSuccess);
+        Assert.Equal(ErrorCategory.InvalidOperation, setResult.Error!.Category);
+        Assert.Null(player.LoopRange);
     }
 
     private sealed class CompleteObserver<T>(Action onCompleted) : IObserver<T>

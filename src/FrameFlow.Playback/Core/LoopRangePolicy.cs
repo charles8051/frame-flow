@@ -63,17 +63,38 @@ internal static class LoopRangePolicy
         }
 
         if (start is null && end is { } onlyEnd)
+        {
+            if (mediaDuration > TimeSpan.Zero && onlyEnd > mediaDuration)
+            {
+                return new LoopRangeResolution(
+                    false,
+                    null,
+                    "Loop range end must not exceed media duration."
+                );
+            }
             return new LoopRangeResolution(true, new LoopRange(TimeSpan.Zero, onlyEnd), null);
+        }
 
         var resolvedStart = start!.Value;
         var resolvedEnd = end!.Value;
-        if (mediaDuration > TimeSpan.Zero && resolvedStart >= mediaDuration)
+        if (mediaDuration > TimeSpan.Zero)
         {
-            return new LoopRangeResolution(
-                false,
-                null,
-                "Loop range start must be before media duration."
-            );
+            if (resolvedStart >= mediaDuration)
+            {
+                return new LoopRangeResolution(
+                    false,
+                    null,
+                    "Loop range start must be before media duration."
+                );
+            }
+            if (resolvedEnd > mediaDuration)
+            {
+                return new LoopRangeResolution(
+                    false,
+                    null,
+                    "Loop range end must not exceed media duration."
+                );
+            }
         }
 
         return new LoopRangeResolution(true, new LoopRange(resolvedStart, resolvedEnd), null);
