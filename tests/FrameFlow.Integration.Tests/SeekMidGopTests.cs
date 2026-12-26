@@ -57,7 +57,8 @@ public sealed class SeekMidGopTests : IClassFixture<FfmpegBootstrapFixture>
             var source = MediaSource.FromFile(IntegrationTestEnvironment.GetCorpusFile(Clip)!);
             Assert.True((await controller.LoadAsync(source)).IsSuccess);
 
-            // Seek before the first play, so the last run is the play's, from the seek's target.
+            // Seek before the first play, so the last run is one from the seek's target: the seek's own,
+            // which the play goes on over, or the play's if it comes before the seek's frame.
             Assert.True((await controller.SeekAsync(target)).IsSuccess);
 
             // Barrier on the controller's own end-of-playback transition, subscribed before

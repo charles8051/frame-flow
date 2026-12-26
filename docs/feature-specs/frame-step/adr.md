@@ -438,7 +438,7 @@ As implemented:
 
 Play resumes over the still run when all of these hold:
 
-- the item has played before;
+- the item has played before; *(Dropped 2026-12-25, for #906. See below.)*
 - its frame has landed;
 - the run still has its audio, or the item has none;
 - on an item with audio, no step has been taken in the run.
@@ -471,6 +471,12 @@ As implemented:
 - **The clocks need nothing.** The paused seek seated them on the target and left the audio sink
   activated and paused, as a paused seek always has. Resuming the sink starts its clock at the target,
   and the audio floor has cut what waits at the gate at the target.
+- **The first Play of an item goes on too.** *Amended 2026-12-25, for #906.* Its clocks have never run and
+  its audio sink is not active, so it does not resume. It takes the start-up a first Play has over the run
+  of a warm-up, which also waits behind shut gates: the clock's origin is seated on the position, the audio
+  sink is activated, the clocks start there, and then the gates open. It raises a held end of stream after
+  that, as a resume does. A first Play that fails or is cancelled leaves the run behind its gates, and the
+  next Play goes on over it.
 
 ### Consequences
 
@@ -479,7 +485,9 @@ As implemented:
 - A Play sent as soon as the frame reaches the sink can arrive before the sink's call has returned. The
   frame has not landed then, and Play repositions.
 - The first Play of an item takes a walk after a paused seek. Its start-up also seats and starts clocks
-  that have never run, which resuming does not do.
+  that have never run, which resuming does not do. *No longer so since 2026-12-25 (#906). To the next frame
+  it took about 240 ms on a 1080p file with a keyframe every 4 s and 520 ms on a 4K one, in main memory. It
+  now takes about 30 ms on both, as a later Play does.*
 - After a step on an item with audio, the sink holds sound from before the frame shown, so Play costs a
   walk and starts a timeline of its own.
 

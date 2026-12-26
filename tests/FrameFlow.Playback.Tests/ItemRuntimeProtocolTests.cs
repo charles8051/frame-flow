@@ -446,7 +446,7 @@ public sealed class ItemRuntimeProtocolTests
     }
 
     [Fact]
-    public void ASeekBeforeTheFirstPlay_ShowsItsFrame_AndTheFirstPlayIsStillAFirstPlay()
+    public void ASeekBeforeTheFirstPlay_ShowsItsFrame_AndTheFirstPlayGoesOnOverTheSameRun()
     {
         var t = new ItemRuntimeTranscript();
         t.Initialize();
@@ -472,15 +472,116 @@ public sealed class ItemRuntimeProtocolTests
         Assert.False(t.State.Played);
         Assert.False(t.State.AudioActive);
 
+        var shown = StillFrameLanding.Shown(At3 - TimeSpan.FromMilliseconds(20));
+        t.Answers(shown);
+        Assert.Equal([(seek, shown)], t.Landings);
+
+        // The start-up of a first play, over the run that is there: the clocks are seated on the target and
+        // the audio sink is activated before the gates open.
         mark = t.Mark();
+        var play = t.Play(At3);
+        t.OkUntilIdle();
+        Assert.Equal(
+            [
+                new Action.SetGates(ItemGates.Closed),
+                new Action.PlayStillRun(),
+                new Action.SeatBaseline(At3),
+                new Action.ActivateAudio(),
+                new Action.StartClocks(At3),
+                new Action.SetGates(ItemGates.Open),
+                new Action.CompleteCommand(play, ItemCommandResult.Ok),
+            ],
+            t.Since(mark)
+        );
+        Assert.True(t.State.Played);
+        Assert.Equal(1, t.State.Run);
+        Assert.Equal(PumpAndGraph, t.State.Pending);
+    }
+
+    [Fact]
+    public void AFirstPlayBeforeThePausedSeeksFrameHasLanded_StartsARunFromTheTarget()
+    {
+        var t = StillBeforeTheFirstPlay(out var seek);
+
+        var mark = t.Mark();
         t.Play(At3);
         t.RunEnds();
         t.OkUntilIdle();
         Assert.Contains(new Action.SeatBaseline(At3), t.Since(mark));
         Assert.Contains(new Action.StartClocks(At3), t.Since(mark));
         Assert.True(t.State.Played);
+        Assert.Equal(2, t.State.Run);
         Assert.Equal(ItemGates.Open, t.State.Gates);
         Assert.Equal([(seek, StillFrameLanding.Superseded)], t.Landings);
+    }
+
+    [Fact]
+    public void TheEndOfAStillRunBeforeTheFirstPlay_IsHeld_AndRaisedByThatPlay()
+    {
+        var t = StillBeforeTheFirstPlay(out _);
+        t.Answers(StillFrameLanding.Shown(At3));
+        t.Ends(ItemWork.Pump, ItemWorkEnding.Completed);
+        t.Ends(ItemWork.Graph, ItemWorkEnding.Completed);
+
+        var play = t.Play(At3);
+        Assert.Equal(0, t.Count<Action.RaiseEndOfStream>());
+        t.Ok(); // the audio sink activates
+        Assert.Equal(
+            [
+                new Action.StartClocks(At3),
+                new Action.SetGates(ItemGates.Open),
+                new Action.RaiseEndOfStream(1),
+                new Action.CompleteCommand(play, ItemCommandResult.Ok),
+            ],
+            t.Actions
+        );
+
+        t.Pause();
+        t.OkUntilIdle();
+        t.Play(At3, clockPaused: true);
+        t.OkUntilIdle();
+        Assert.Equal(1, t.Count<Action.RaiseEndOfStream>());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AFirstPlayOverAStillRunThatIsCutShort_LeavesTheRunBehindItsGates_ForTheNextPlay(bool cancelled)
+    {
+        var t = StillBeforeTheFirstPlay(out _);
+        t.Answers(StillFrameLanding.Shown(At3));
+        t.Ends(ItemWork.Pump, ItemWorkEnding.Completed);
+        t.Ends(ItemWork.Graph, ItemWorkEnding.Completed);
+
+        t.Play(At3);
+        if (cancelled)
+            t.Cancelled();
+        else
+            t.Fails(Boom);
+        Assert.False(t.State.Played);
+        Assert.Equal(ItemGates.Closed, t.State.Gates);
+        Assert.Equal(ItemRunStatus.Running, t.State.Status);
+        Assert.Equal(0, t.Count<Action.StartClocks>());
+        Assert.Equal(0, t.Count<Action.RaiseEndOfStream>());
+
+        t.Play(At3);
+        t.OkUntilIdle();
+        Assert.True(t.State.Played);
+        Assert.Equal(1, t.State.Run);
+        Assert.Equal(1, t.Count<Action.StartClocks>());
+        Assert.Equal(1, t.Count<Action.RaiseEndOfStream>());
+    }
+
+    // Opened, and sought to 3 s before anything has played: the pacer has been asked for the frame.
+    private static ItemRuntimeTranscript StillBeforeTheFirstPlay(out int seek)
+    {
+        var t = new ItemRuntimeTranscript();
+        t.Initialize();
+        t.Opened();
+        seek = t.Seek(At3);
+        t.OkUntilIdle();
+        Assert.NotNull(t.State.Still!.Delivery);
+        return t;
     }
 
     [Fact]
