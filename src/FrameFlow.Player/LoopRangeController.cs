@@ -190,6 +190,7 @@ internal sealed class LoopRangeController : IDisposable
                 _itemGeneration++;
                 previousCts = _itemCts;
                 _itemCts = new CancellationTokenSource();
+                previousCts.Cancel();
             }
             else if (expectedGeneration is { } expected && _itemGeneration != expected)
                 return false;
@@ -206,11 +207,7 @@ internal sealed class LoopRangeController : IDisposable
             }
         }
 
-        if (previousCts is not null)
-        {
-            previousCts.Cancel();
-            previousCts.Dispose();
-        }
+        previousCts?.Dispose();
 
         if (drain)
             DrainChanges();
