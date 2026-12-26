@@ -773,6 +773,10 @@ public sealed partial class AudioDecoder : IAudioDecoder, IDecodeCodec<PcmAudioB
             {
                 nint outBuf = (nint)outPtr;
                 int drainedFrames = FFSwResample.swr_convert(swrPtr, ref outBuf, maxFrames, nint.Zero, 0);
+                if (drainedFrames < 0)
+                    throw new InvalidOperationException(
+                        $"Audio decoder: swr_convert failed while draining resampler ({drainedFrames})."
+                    );
                 if (drainedFrames > 0)
                 {
                     buffer = rented;
@@ -837,6 +841,13 @@ public sealed partial class AudioDecoder : IAudioDecoder, IDecodeCodec<PcmAudioB
         );
 
         int totalCapacity = checked(drainedSamples + maxOutputSamples * TargetChannels);
+        if (drainedSamples > 0 && _targetSampleRate > 0)
+        {
+            int prefixFrames = drainedSamples / TargetChannels;
+            Int128 prefixTicks = (Int128)prefixFrames * TimeSpan.TicksPerSecond / _targetSampleRate;
+            Int128 shifted = (Int128)pts.Ticks - prefixTicks;
+            pts = TimeSpan.FromTicks((long)Int128.Clamp(shifted, long.MinValue, long.MaxValue));
+        }
 
         // swr_convert writes straight into the buffer's storage (after any drained tail from a
         // mid-stream format change). A failure throws out of the fill, and the factory returns
