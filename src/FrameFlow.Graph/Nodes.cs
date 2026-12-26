@@ -292,6 +292,12 @@ public sealed class SinkNode<TIn> : IPumpableNode, IDeclaresHolding, IDeclaresDo
     /// <summary>The rule the constructor was given, or null when it was given none.</summary>
     internal FrameDomainRule? DeclaredDomains { get; }
 
+    /// <summary>
+    /// Invoked once when the sink's input channel completes cleanly (not on cancellation or fault),
+    /// after every delivered item has been passed to <see cref="Body"/> and disposed.
+    /// </summary>
+    internal Action? OnInputCompleted { get; set; }
+
     public SinkNode(
         string id,
         Consumer<TIn> body,

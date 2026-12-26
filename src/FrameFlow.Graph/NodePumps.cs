@@ -283,6 +283,8 @@ internal static class NodePumps
                     item.Dispose();
                 }
             }
+            if (!ct.IsCancellationRequested)
+                node.OnInputCompleted?.Invoke();
         }
         catch (Exception ex)
         {

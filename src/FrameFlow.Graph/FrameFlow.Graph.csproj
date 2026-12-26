@@ -23,6 +23,7 @@
     <InternalsVisibleTo Include="FrameFlow.Graph.Tests" />
     <!-- OwnedChannelWrite: both hand items they own to a channel. -->
     <InternalsVisibleTo Include="FrameFlow.Decoding" />
+    <InternalsVisibleTo Include="FrameFlow.Playback" />
     <InternalsVisibleTo Include="MotionClip" />
   </ItemGroup>
 
