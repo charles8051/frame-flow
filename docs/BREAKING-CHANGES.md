@@ -11,6 +11,102 @@ where it is not obvious — why the change was worth making.
 **Read the first entry of any group carefully.** Most breaks here are compile
 errors, which announce themselves. A few are not, and those are called out.
 
+## `v0.21.0` — since `v0.20.0`
+
+### 1. `OpenAlAudioSink` automatically recovers disconnected or switched output devices
+
+**A change in behaviour, not a compile error.**
+
+`OpenAlAudioSink.AutoRecoverDevice` defaults to `true` (#942). When the active endpoint reports itself
+disconnected (`ALC_CONNECTED=0`) or the OS default playback device changes, the sink attempts an in-place
+reopen via `ALC_SOFT_reopen_device` and falls back to rebuilding its OpenAL lease if that fails.
+
+- Live default-device switches while connected keep the source, queued buffers, sample offset, and any
+  active drain intact.
+- Disconnect recovery or lease replacement discards buffers already submitted to the lost native device
+  (logged as `droppedQueuedBuffers`), preserves staged samples, clears any active drain, and rebases the
+  audio clock at the captured position.
+
+**Who hits this.** An application that expects `DeviceDisconnected` to remain latched once the endpoint
+disconnects without automatic reopen or rebuild attempts.
+
+**What to write instead.** Set `sink.AutoRecoverDevice = false` to retain the legacy latched-disconnect
+behaviour.
+
+### 2. `IClaimableSink.ClaimOrder` removed and `SinkClaimGate.ClaimOrder` is now internal
+
+**A compile error.**
+
+`SinkClaimSet` now assigns process-unique claim ordering internally by sink identity via
+`ConditionalWeakTable` and deduplicates flattened targets by reference equality (#803). Caller-supplied
+orders can no longer collide or silently leave a sink unclaimed.
+
+**Who hits this.** Any type implementing `IClaimableSink` directly or code reading
+`SinkClaimGate.ClaimOrder`.
+
+**What to write instead.** Remove the `ClaimOrder` member from `IClaimableSink` implementations and rely
+on `SinkClaimGate` for `TryClaim` and `Claimant` only.
+
+### 3. `DeviceLostException.IsDeviceLostCode` removed from the public API
+
+**A compile error.**
+
+The helper existed only so `FrameFlow.Inference.Abstractions` could reach
+`FrameFlow.Media.Core.DeviceLoss.IsDeviceLostCode` (#840). Internal FrameFlow assemblies now call
+`DeviceLoss.IsDeviceLostCode` directly.
+
+**Who hits this.** External callers classifying raw HRESULTs with `DeviceLostException.IsDeviceLostCode`.
+
+**What to write instead.** Catch `DeviceLostException` or check `PlaybackError.Category ==
+ErrorCategory.DeviceLost`.
+
+### 4. `ImageToTensorOptions.YuvMatrix` and `YuvRange` are now nullable
+
+**A compile error and change in behaviour.**
+
+Both properties changed from non-nullable `YuvMatrix` / `YuvRange` to `YuvMatrix?` / `YuvRange?` and
+default to `null` so inference preprocessing honors per-frame `ColorMatrix` and `ColorRange` metadata
+(#388).
+
+**Who hits this.** Code reading `options.YuvMatrix` or `options.YuvRange` as non-nullable enum values, or
+assuming a fixed default override.
+
+**What to write instead.** Handle `null` (meaning follow the frame's metadata), or set explicit enum values
+to force an override.
+
+### 5. Interfaces gain new members
+
+**A compile error for a type of your own that implements them (such as wrappers or test doubles).**
+
+- `IMediaTransport` gains `VolumeChanged`, `MutedChanged` (#939), `LoopRange`, `LoopRangeChanged`,
+  `SetLoopRangeAsync` (#941), and `BufferedRange` (#940).
+- `IMediaPlayer` gains `SkipToPreviousAsync`, `MoveAsync`, `IsShuffled`, and `SetShuffleAsync` (#938).
+- `IPlayerBuilder` gains `WithVideoBranch`, `WithAudioBranch`, and `WithReconnectPolicy` (#940);
+  `IPassBuilder` gains `WithVideoBranch`.
+- `IMuxer` gains `AddStreamCopy` and `WriteAsync(DemuxPacket, ...)` (#936).
+- `IVideoFrame` gains `ColorMatrix` and `ColorRange` (#388).
+- `IFrame` and `IAudioBuffer` now inherit `Timeline` from `IHasTimeline` (#818).
+
+**What to write instead.** Implement or forward the added members on custom implementations and test
+doubles.
+
+### 6. Constructors and records gain optional trailing parameters
+
+**A binary break. Code that is compiled again needs no change.**
+
+Optional trailing parameters were added to `DemuxSessionDiagnosticsSnapshot` (`LatestPacketPts`),
+`PlaybackDiagnosticsSnapshot` (`BufferedRange`), `PlaylistSnapshot` (`isShuffled`),
+`CpuVideoFrame.Create` (color metadata), `OperatorNode`, and `MultiOperatorNode` (`onInputCompleted`).
+
+**Who hits this.** Assemblies built against `v0.20.0` that invoke these constructors or factories without
+recompiling.
+
+### Not breaking
+
+- **`FrameFlow.Camera` still depends on a prerelease, Periphery `6.0.0-alpha.1` (#905).** NuGet installs
+  it without being asked for prereleases. An application that references `Periphery` or
+  `Periphery.Camera` itself needs that version or later.
+
 ## `v0.20.0` — since `v0.20.0-alpha.1`
 
 Coming from `v0.19.1`, read the `v0.20.0-alpha.1` group below as well. It has the license change.
