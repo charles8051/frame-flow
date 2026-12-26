@@ -25,5 +25,6 @@
     <Compile Include="..\Shared\DerivedItemConformance.cs" Link="Shared\DerivedItemConformance.cs" />
     <Compile Include="..\Shared\FrozenTimeProvider.cs" Link="Shared\FrozenTimeProvider.cs" />
     <Compile Include="..\Shared\VideoSinkContractTests.cs" Link="Shared\VideoSinkContractTests.cs" />
+    <Compile Include="..\Shared\MediaSourceContractTests.cs" Link="Shared\MediaSourceContractTests.cs" />
   </ItemGroup>
 </Project>

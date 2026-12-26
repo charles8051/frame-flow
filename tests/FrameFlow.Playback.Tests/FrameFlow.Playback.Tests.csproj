@@ -45,5 +45,7 @@
     <Compile Include="..\Shared\ArmSignallingTimeProvider.cs" Link="Shared\ArmSignallingTimeProvider.cs" />
     <Compile Include="..\Shared\FrozenTimeProvider.cs" Link="Shared\FrozenTimeProvider.cs" />
     <Compile Include="..\Shared\VideoSinkContractTests.cs" Link="Shared\VideoSinkContractTests.cs" />
+    <Compile Include="..\Shared\PlaybackClockContractTests.cs" Link="Shared\PlaybackClockContractTests.cs" />
+    <Compile Include="..\Shared\SeekableClockContractTests.cs" Link="Shared\SeekableClockContractTests.cs" />
   </ItemGroup>
 </Project>
