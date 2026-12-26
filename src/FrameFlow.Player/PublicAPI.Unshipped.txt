@@ -32,6 +32,10 @@ FrameFlow.Player.IMediaPlayer.AddAsync(FrameFlow.Media.MediaClip clip, System.Th
 FrameFlow.Player.IMediaPlayer.AddAsync(FrameFlow.Media.IMediaSource! source, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<FrameFlow.Playback.PlaylistItem!>!
 FrameFlow.Player.IMediaPlayer.ClearAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 FrameFlow.Player.IMediaPlayer.CurrentSource.get -> FrameFlow.Media.IMediaSource?
+FrameFlow.Player.IMediaPlayer.IsShuffled.get -> bool
+FrameFlow.Player.IMediaPlayer.MoveAsync(FrameFlow.Playback.PlaylistItem! item, int targetIndex, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<FrameFlow.Media.Result>!
+FrameFlow.Player.IMediaPlayer.SetShuffleAsync(bool enabled, int? seed = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<FrameFlow.Media.Result>!
+FrameFlow.Player.IMediaPlayer.SkipToPreviousAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<FrameFlow.Media.Result>!
 FrameFlow.Player.IMediaPlayer.EnqueueAsync(FrameFlow.Media.MediaClip clip, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<FrameFlow.Playback.PlaylistItem!>!
 FrameFlow.Player.IMediaPlayer.EnqueueAsync(FrameFlow.Media.IMediaSource! source, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<FrameFlow.Playback.PlaylistItem!>!
 FrameFlow.Player.IMediaPlayer.GetPlaylist() -> FrameFlow.Playback.PlaylistSnapshot!

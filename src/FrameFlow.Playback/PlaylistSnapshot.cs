@@ -44,7 +44,8 @@ public sealed class PlaylistSnapshot
         bool currentStarted,
         int resumeIndex,
         PlaylistItem? pendingJump,
-        long revision
+        long revision,
+        bool isShuffled = false
     )
     {
         ArgumentNullException.ThrowIfNull(playlist);
@@ -98,6 +99,7 @@ public sealed class PlaylistSnapshot
         ResumeIndex = resumeIndex;
         PendingJump = pendingJump;
         Revision = revision;
+        IsShuffled = isShuffled;
     }
 
     /// <summary>
@@ -141,6 +143,9 @@ public sealed class PlaylistSnapshot
 
     /// <summary>Rises on every edit to the queue and every hand-off.</summary>
     public long Revision { get; }
+
+    /// <summary>Whether shuffle mode is enabled.</summary>
+    public bool IsShuffled { get; }
 
     /// <summary>
     /// Returns <paramref name="items"/> when it cannot change under the snapshot, and a copy
