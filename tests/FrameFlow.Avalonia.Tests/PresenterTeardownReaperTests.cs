@@ -137,6 +137,64 @@ public sealed class PresenterTeardownReaperTests
             e => e.Level == LogLevel.Warning && e.Error?.Message == RecordingProducer.DisposeFault);
     }
 
+    [Fact]
+    public async Task DisposeOffThreadAsync_PrefersIAsyncDisposable()
+    {
+        var producer = new AsyncOnlyProducer();
+        var fault = await PresenterTeardownReaper.DisposeOffThreadAsync([producer]).WaitAsync(Bound);
+
+        Assert.Null(fault);
+        Assert.True(producer.AsyncDisposed);
+        Assert.False(producer.SyncDisposed);
+    }
+
+    [Fact]
+    public async Task FaultedDeferredDisposal_RecordsReaperFaulted_NotCompleted()
+    {
+        long completed = 0;
+        long faulted = 0;
+        using var listener = new System.Diagnostics.Metrics.MeterListener();
+        listener.InstrumentPublished = (instrument, l) =>
+        {
+            if (instrument.Meter.Name == "FrameFlow.Presenter"
+                && instrument.Name is "frameflow.presenter.reaper_completed" or "frameflow.presenter.reaper_faulted")
+            {
+                l.EnableMeasurementEvents(instrument);
+            }
+        };
+        listener.SetMeasurementEventCallback<long>((instrument, measurement, _, _) =>
+        {
+            if (instrument.Name == "frameflow.presenter.reaper_completed")
+                Interlocked.Add(ref completed, measurement);
+            else if (instrument.Name == "frameflow.presenter.reaper_faulted")
+                Interlocked.Add(ref faulted, measurement);
+        });
+        listener.Start();
+
+        var log = new RecordingLoggerFactory();
+        var throwing = new RecordingProducer(throwOnDispose: true);
+        await PresenterTeardownReaper
+            .Enqueue(Task.CompletedTask, log.CreateLogger("reaper"), throwing)
+            .WaitAsync(Bound);
+
+        Assert.Equal(0, Interlocked.Read(ref completed));
+        Assert.Equal(1, Interlocked.Read(ref faulted));
+    }
+
+    private sealed class AsyncOnlyProducer : IDisposable, IAsyncDisposable
+    {
+        public bool AsyncDisposed { get; private set; }
+        public bool SyncDisposed { get; private set; }
+
+        public void Dispose() => SyncDisposed = true;
+
+        public async ValueTask DisposeAsync()
+        {
+            await Task.Yield();
+            AsyncDisposed = true;
+        }
+    }
+
     private static IEnumerable<string> Warnings(RecordingLoggerFactory log) =>
         log.Entries.Where(e => e.Level == LogLevel.Warning).Select(e => e.Message);
 }

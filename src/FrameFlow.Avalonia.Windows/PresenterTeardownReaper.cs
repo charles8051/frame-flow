@@ -111,14 +111,15 @@ internal static class PresenterTeardownReaper
         }
 
         if (await DisposeOffThreadAsync(producers).ConfigureAwait(false) is { } fault)
+        {
             logger.LogWarning(fault, "Presenter teardown reaper hit an error disposing deferred producers.");
+            PresenterTeardownMetrics.RecordReaperFaulted();
+        }
         else
+        {
             logger.LogInformation("Presenter teardown reaper disposed deferred producers after compositor recovery.");
-
-        // Count the reclaim whether or not Dispose threw: the reaper got past the gating await
-        // (the compositor recovered), so the deferral is resolved either way. reaper_completed
-        // tracking teardowns_deferred is how the field confirms no deferral was ever stranded.
-        PresenterTeardownMetrics.RecordReaperCompleted();
+            PresenterTeardownMetrics.RecordReaperCompleted();
+        }
     }
 
     private static async Task RetireAsync(
@@ -207,16 +208,49 @@ internal static class PresenterTeardownReaper
         string.Join(", ", producers.OfType<IDisposable>().Select(p => p.GetType().FullName?.Split('.')[^1]));
 
     /// <summary>
-    /// Disposes every producer on a thread-pool thread, each on its own, and returns what they
-    /// threw: the one exception, or an <see cref="AggregateException"/> of several, or
-    /// <see langword="null"/>. The gating may complete on the compositor's thread, or have completed
-    /// already on the UI thread, and a producer's dispose can wait on the GPU. With nothing to
-    /// dispose, it completes at once.
+    /// Disposes every producer on a thread-pool thread, each on its own (preferring
+    /// <see cref="IAsyncDisposable.DisposeAsync"/> when implemented so D3D12 fence waits never
+    /// block a pool thread, #804), and returns what they threw: the one exception, or an
+    /// <see cref="AggregateException"/> of several, or <see langword="null"/>.
     /// </summary>
     internal static Task<Exception?> DisposeOffThreadAsync(IReadOnlyList<IDisposable?> producers) =>
         producers.All(p => p is null)
             ? Task.FromResult<Exception?>(null)
-            : Task.Run(() => DisposeEach(producers));
+            : Task.Run(() => DisposeEachAsync(producers));
+
+    /// <summary>
+    /// Disposes every producer in <paramref name="producers"/>, preferring
+    /// <see cref="IAsyncDisposable.DisposeAsync"/> when implemented, each even when one before it
+    /// threw. Returns what they threw: the one exception, an <see cref="AggregateException"/> of
+    /// several, or <see langword="null"/>.
+    /// </summary>
+    internal static async Task<Exception?> DisposeEachAsync(IReadOnlyList<IDisposable?> producers)
+    {
+        List<Exception>? faults = null;
+        foreach (var producer in producers)
+        {
+            if (producer is null)
+                continue;
+            try
+            {
+                if (producer is IAsyncDisposable asyncDisposable)
+                    await asyncDisposable.DisposeAsync().ConfigureAwait(false);
+                else
+                    producer.Dispose();
+            }
+            catch (Exception ex)
+            {
+                (faults ??= []).Add(ex);
+            }
+        }
+
+        return faults switch
+        {
+            null => null,
+            [var one] => one,
+            _ => new AggregateException(faults),
+        };
+    }
 
     /// <summary>
     /// Disposes every producer in <paramref name="producers"/>, skipping null entries, each even

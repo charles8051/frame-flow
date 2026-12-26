@@ -115,13 +115,14 @@ public sealed class CompositionInteropVideoViewRetirementTests
     }
 
     [AvaloniaFact]
-    public async Task TheDispose_WaitsWithItsDrain_ForTheRingsDetachedWhilePresenting()
+    public async Task TheDispose_WaitsForTheFullTeardown_IncludingRingsDetachedWhilePresenting()
     {
-        // The hand-off is held past the drain's bound, so the ring the dropped producer filled is
-        // not released. The teardown's own producers wait for every ring the attachment detached,
-        // since a source flip may have kept one's producer: it cannot drain cleanly, hands its own
-        // to the reaper, and the dropped one is still undisposed when the dispose returns.
-        var view = new CompositionInteropVideoView();
+        // The hand-off is held past the drain's deferral interval on a fake clock, so the ring
+        // the dropped producer filled is not released yet. Teardown defers its own producers to
+        // the reaper, and DisposeAsync waits until the full teardown (including the dropped ring)
+        // actually finishes (#804).
+        var time = new FakeTimeProvider();
+        var view = new CompositionInteropVideoView { RetirementTime = time };
         var log = new RecordingLoggerFactory();
         var window = Show(view);
         ((IVideoSurface)view).AttachSink(log);
@@ -130,13 +131,17 @@ public sealed class CompositionInteropVideoViewRetirementTests
         var producer = new RecordingProducer(handOff.Task);
         var retired = view.RetireProducers(holdsDecoderFrames: false, producer);
 
-        await view.DisposeAsync();
+        var disposing = view.DisposeAsync().AsTask();
+        Assert.False(disposing.IsCompleted);
 
-        Assert.Equal(1, Count(log, "did not drain in-flight presents"));
+        time.Advance(TimeSpan.FromMilliseconds(250));
+        await WaitForMessageAsync(log, "did not drain in-flight presents").WaitAsync(Bound);
         Assert.Equal(0, Count(log, "Presenter teardown completed cleanly"));
+        Assert.False(disposing.IsCompleted);
         Assert.False(producer.Disposed);
 
         handOff.SetResult();
+        await disposing.WaitAsync(Bound);
         await retired.WaitAsync(Bound);
         Assert.True(producer.DisposedAfterRelease);
         window.Close();
@@ -172,12 +177,13 @@ public sealed class CompositionInteropVideoViewRetirementTests
     }
 
     [AvaloniaFact]
-    public async Task AProducerWhoseDisposeDoesNotReturn_HoldsNeitherTheDrainNorTheDispose()
+    public async Task AProducerWhoseDisposeDoesNotReturn_HoldsDisposeUntilItFinishes()
     {
         // Its ring is released at once, and then its dispose does not return until the test says, as
-        // a lost device's Release can stall in the driver. The teardown waits for it only within its
-        // bound, beside the drain: it drains cleanly, disposes its own producers, and completes.
-        var view = new CompositionInteropVideoView();
+        // a lost device's Release can stall in the driver. DisposeAsync waits for the full teardown
+        // including the retired producer (#804).
+        var time = new FakeTimeProvider();
+        var view = new CompositionInteropVideoView { RetirementTime = time };
         var log = new RecordingLoggerFactory();
         var window = Show(view);
         ((IVideoSurface)view).AttachSink(log);
@@ -187,17 +193,17 @@ public sealed class CompositionInteropVideoViewRetirementTests
         await producer.WhenDisposed.WaitAsync(Bound);
 
         var disposing = view.DisposeAsync().AsTask();
-
-        // It waits for the stuck dispose, within its bound: everything else completed at once.
         Assert.False(disposing.IsCompleted);
+        time.Advance(TimeSpan.FromSeconds(1));
+        Assert.False(disposing.IsCompleted);
+        Assert.False(retired.IsCompleted);
+
+        hang.SetResult();
         await disposing.WaitAsync(Bound);
+        await retired.WaitAsync(Bound);
 
         Assert.Equal(1, Count(log, "Presenter teardown completed cleanly"));
         Assert.Equal(0, Count(log, "did not drain in-flight presents"));
-        Assert.False(retired.IsCompleted); // still in its dispose
-
-        hang.SetResult();
-        await retired.WaitAsync(Bound);
         window.Close();
     }
 
@@ -269,6 +275,12 @@ public sealed class CompositionInteropVideoViewRetirementTests
 
     private static int Count(RecordingLoggerFactory log, string text) =>
         log.MessagesFrom<CompositionInteropVideoView>().Count(m => m.Contains(text, StringComparison.Ordinal));
+
+    private static async Task WaitForMessageAsync(RecordingLoggerFactory log, string text)
+    {
+        while (Count(log, text) == 0)
+            await Task.Yield();
+    }
 
     private static Window Show(Control view)
     {
