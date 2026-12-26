@@ -14,7 +14,8 @@ namespace FrameFlow.Media;
 /// <para>
 /// <b>Start.</b> <see cref="TryStart"/> runs the work on the thread pool under the scope's own
 /// cancellation, linked to the token the work also needs, and holds it until it ends, however it
-/// ends. Only its end lets it go. Once the scope is stopped, it starts nothing.
+/// ends. <see cref="TryStartInline"/> invokes the work's synchronous prefix on the caller's thread
+/// before returning. Only its end lets it go. Once the scope is stopped, it starts nothing.
 /// </para>
 /// <para>
 /// <b>Stop.</b> <see cref="StopAsync(CancellationToken)"/> cancels the work, waits for every piece of it to end, and
@@ -34,12 +35,14 @@ namespace FrameFlow.Media;
 /// <b>Threading.</b> Every member is safe to call from any thread.
 /// </para>
 /// </remarks>
-internal sealed class WorkScope
+internal sealed class WorkScope(bool cancelOnFirstFault = false)
 {
+    private readonly bool _cancelOnFirstFault = cancelOnFirstFault;
     private readonly object _gate = new();
 
-    // Cancelled by the first stop, and never disposed: it has no timer, and the link to it for a
-    // piece of work is removed when that work ends, which leaves nothing registered on it.
+    // Cancelled by the first stop (or first fault when cancelOnFirstFault is true), and never
+    // disposed: it has no timer, and the link to it for a piece of work is removed when that work
+    // ends, which leaves nothing registered on it.
     private readonly CancellationTokenSource _stop = new();
 
     // The task each piece of held work runs as, by the number the ledger gave it. Kept in step with
@@ -49,6 +52,9 @@ internal sealed class WorkScope
 
     // The first stop's cancellation, which every stop waits for. Null until the first stop.
     private Task? _cancelled;
+
+    // True once any piece of work ended by throwing (including a cancellation it was asked for).
+    private bool _anyThrew;
 
     /// <summary>The names of the work still held, in the order it started.</summary>
     /// <remarks>What a dispose that has waited too long names (ADR-0086, decision 3.3).</remarks>
@@ -68,6 +74,19 @@ internal sealed class WorkScope
         {
             lock (_gate)
                 return _ledger.Stopped;
+        }
+    }
+
+    /// <summary>
+    /// Whether any piece of work held by this scope ended by throwing an exception (including a
+    /// cancellation it was asked for).
+    /// </summary>
+    public bool AnyThrew
+    {
+        get
+        {
+            lock (_gate)
+                return _anyThrew;
         }
     }
 
@@ -110,9 +129,7 @@ internal sealed class WorkScope
             // HoldAsync owns the linked source from here and disposes it once the work has ended.
             // CA2000 cannot follow it into the task.
 #pragma warning disable CA2000
-            var linked = cancellationToken.CanBeCanceled
-                ? LinkedCancellation.Create(_stop.Token, cancellationToken)
-                : null;
+            var linked = CreateLinked(cancellationToken);
 #pragma warning restore CA2000
             var token = linked?.Token ?? _stop.Token;
 
@@ -124,6 +141,144 @@ internal sealed class WorkScope
                 Task.Run(() => HoldAsync(number, name, work, token, linked), CancellationToken.None)
             );
             return true;
+        }
+    }
+
+    /// <summary>
+    /// Reserves a slot under the scope and invokes <paramref name="work"/> synchronously on the
+    /// caller's thread (outside the scope's lock), holding it until its returned task ends, unless
+    /// the scope has been stopped.
+    /// </summary>
+    /// <returns>
+    /// <see langword="true"/> if the work was started; <see langword="false"/> if the scope is
+    /// stopped, in which case <paramref name="work"/> is not called.
+    /// </returns>
+    public bool TryStartInline(
+        string name,
+        Func<CancellationToken, Task> work,
+        CancellationToken cancellationToken = default
+    )
+    {
+        ArgumentNullException.ThrowIfNull(work);
+        if (TryReserve(name, cancellationToken) is not { } reservation)
+            return false;
+        reservation.Start(work);
+        return true;
+    }
+
+    /// <summary>
+    /// Reserves a slot under the scope without invoking any work callback, so an owner can publish
+    /// the scope under its own lock before calling <see cref="Reservation.Start"/> outside it.
+    /// </summary>
+    /// <remarks>
+    /// Call <see cref="Reservation.Start"/> once for every non-null reservation; a stop waits for
+    /// the reserved slot until the started work ends.
+    /// </remarks>
+    public Reservation? TryReserve(string name, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+
+        lock (_gate)
+        {
+            var (next, started) = _ledger.Start(name);
+            if (started is not { } number)
+                return null;
+            _ledger = next;
+
+            // RecordEnd owns the linked source from here and disposes it once the work has ended.
+#pragma warning disable CA2000
+            var linked = CreateLinked(cancellationToken);
+#pragma warning restore CA2000
+            var token = linked?.Token ?? _stop.Token;
+            var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _held.Add(number, completion.Task);
+            return new Reservation(this, number, name, token, linked, completion);
+        }
+    }
+
+    /// <summary>A slot reserved in a <see cref="WorkScope"/> via <see cref="TryReserve"/>.</summary>
+    internal sealed class Reservation
+    {
+        private readonly WorkScope _scope;
+        private readonly long _number;
+        private readonly string _name;
+        private readonly CancellationToken _token;
+        private readonly LinkedCancellation? _linked;
+        private readonly TaskCompletionSource _completion;
+        private int _started;
+
+        internal Reservation(
+            WorkScope scope,
+            long number,
+            string name,
+            CancellationToken token,
+            LinkedCancellation? linked,
+            TaskCompletionSource completion
+        )
+        {
+            _scope = scope;
+            _number = number;
+            _name = name;
+            _token = token;
+            _linked = linked;
+            _completion = completion;
+        }
+
+        /// <summary>
+        /// Invokes <paramref name="work"/> synchronously on the caller's thread and holds the
+        /// reserved slot until the returned task ends. May only be called once.
+        /// </summary>
+        public void Start(Func<CancellationToken, Task> work)
+        {
+            ArgumentNullException.ThrowIfNull(work);
+            if (Interlocked.Exchange(ref _started, 1) != 0)
+                throw new InvalidOperationException("A reserved WorkScope slot can only be started once.");
+
+            Task task;
+            try
+            {
+                task = work(_token);
+            }
+            catch (Exception ex)
+            {
+                _scope.RecordEnd(_number, _name, ex, _token, _linked, _completion);
+                return;
+            }
+
+            if (task.IsCompleted)
+            {
+                _scope.RecordEnd(_number, _name, ExtractFault(task), _token, _linked, _completion);
+                return;
+            }
+
+            _ = _scope.AwaitInlineAsync(_number, _name, task, _token, _linked, _completion);
+        }
+    }
+
+    /// <summary>
+    /// Waits until all work currently held by the scope (and any in-flight cancellation triggered
+    /// by a stop or first fault) has ended, without requesting a stop.
+    /// </summary>
+    public async Task WaitForCompletionAsync(CancellationToken cancellationToken = default)
+    {
+        while (true)
+        {
+            Task[] waits;
+            lock (_gate)
+            {
+                if (_held.Count == 0)
+                {
+                    if (_cancelled is null || _cancelled.IsCompleted)
+                        return;
+                    waits = [_cancelled];
+                }
+                else
+                {
+                    waits = _cancelled is null ? [.. _held.Values] : [_cancelled, .. _held.Values];
+                }
+            }
+
+            await Task.WhenAll(waits).WaitAsync(cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -248,15 +403,78 @@ internal sealed class WorkScope
             error = ex;
         }
 
+        RecordEnd(number, name, error, token, linked);
+    }
+
+    private async Task AwaitInlineAsync(
+        long number,
+        string name,
+        Task task,
+        CancellationToken token,
+        LinkedCancellation? linked,
+        TaskCompletionSource completion
+    )
+    {
+        Exception? error = null;
+        try
+        {
+            await task.ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            error = ex;
+        }
+
+        RecordEnd(number, name, error, token, linked, completion);
+    }
+
+    private void RecordEnd(
+        long number,
+        string name,
+        Exception? error,
+        CancellationToken token,
+        LinkedCancellation? linked,
+        TaskCompletionSource? completion = null
+    )
+    {
         lock (_gate)
         {
             _ledger = _ledger.End(number, error, token.IsCancellationRequested);
             _held.Remove(number);
+            if (error is not null)
+                _anyThrew = true;
+            if (_cancelOnFirstFault && WorkLedger.FaultOf(error, token.IsCancellationRequested) is not null)
+            {
+                (_ledger, var cancel) = _ledger.Stop();
+                if (cancel)
+                    _cancelled = CancelAsync();
+            }
         }
 
         // Cancelled already, or never to be: the work that used it has ended.
         linked?.Dispose();
         WorkEnded?.Invoke(name);
+        completion?.TrySetResult();
+    }
+
+    private LinkedCancellation? CreateLinked(CancellationToken cancellationToken) =>
+        cancellationToken.CanBeCanceled
+            ? LinkedCancellation.Create(_stop.Token, cancellationToken)
+            : null;
+
+    private static Exception? ExtractFault(Task task)
+    {
+        if (task.IsCompletedSuccessfully)
+            return null;
+        try
+        {
+            task.GetAwaiter().GetResult();
+            return null;
+        }
+        catch (Exception ex)
+        {
+            return ex;
+        }
     }
 
     /// <summary>

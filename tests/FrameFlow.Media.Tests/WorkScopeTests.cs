@@ -520,6 +520,245 @@ public sealed class WorkScopeTests
         Assert.Equal([e1, e2, e3, e4], customAggregate.InnerExceptions);
     }
 
+    // ─── First-fault cancel, WaitForCompletionAsync, TryStartInline (#822) ─
+
+    [Fact]
+    public async Task CancelOnFirstFault_CancelsSiblingImmediately_AndWaitForCompletionWaitsForBoth()
+    {
+        var scope = new WorkScope(cancelOnFirstFault: true);
+        var siblingWaiting = Signal();
+        var siblingCancelled = Signal();
+        var boom = new InvalidOperationException("first fault");
+
+        Assert.True(scope.TryStart("sibling", async ct =>
+        {
+            siblingWaiting.TrySetResult();
+            using var _ = ct.Register(() => siblingCancelled.TrySetResult());
+            await UntilCancelled(ct);
+        }));
+        await siblingWaiting.Task.WaitAsync(Bound);
+
+        Assert.True(scope.TryStart("faulter", _ => throw boom));
+
+        await siblingCancelled.Task.WaitAsync(Bound);
+        await scope.WaitForCompletionAsync().WaitAsync(Bound);
+
+        Assert.True(scope.IsStopped);
+        Assert.True(scope.AnyThrew);
+        Assert.Empty(scope.Pending);
+        var faults = await scope.StopAsync().WaitAsync(Bound);
+        Assert.Equal([new WorkFault("faulter", boom)], faults);
+    }
+
+    [Fact]
+    public async Task CancelOnFirstFault_DoesNotCancelSibling_OnCleanCompletionOrAskedCancellation()
+    {
+        var scope = new WorkScope(cancelOnFirstFault: true);
+        var ended = new WorkEnds(scope);
+        var siblingRelease = Signal();
+        using var ownCts = new CancellationTokenSource();
+
+        Assert.True(scope.TryStart("sibling", _ => siblingRelease.Task));
+        Assert.True(scope.TryStart("clean", _ => Task.CompletedTask));
+        await ended.For("clean");
+
+        Assert.True(scope.TryStart("asked-cancel", UntilCancelled, ownCts.Token));
+        await ownCts.CancelAsync();
+        await ended.For("asked-cancel");
+
+        Assert.False(scope.IsStopped);
+        Assert.True(scope.AnyThrew); // asked-cancel threw OperationCanceledException
+
+        siblingRelease.TrySetResult();
+        await scope.WaitForCompletionAsync().WaitAsync(Bound);
+        Assert.False(scope.IsStopped);
+        Assert.Empty(await scope.StopAsync().WaitAsync(Bound));
+    }
+
+    [Fact]
+    public async Task CancelOnFirstFault_TreatsUnaskedOceAsFault_AndCancelsSibling()
+    {
+        var scope = new WorkScope(cancelOnFirstFault: true);
+        var siblingCancelled = Signal();
+        var siblingWaiting = Signal();
+        var unasked = new OperationCanceledException("unasked");
+
+        Assert.True(scope.TryStart("sibling", async ct =>
+        {
+            siblingWaiting.TrySetResult();
+            using var _ = ct.Register(() => siblingCancelled.TrySetResult());
+            await UntilCancelled(ct);
+        }));
+        await siblingWaiting.Task.WaitAsync(Bound);
+
+        Assert.True(scope.TryStart("unasked", _ => throw unasked));
+
+        await siblingCancelled.Task.WaitAsync(Bound);
+        await scope.WaitForCompletionAsync().WaitAsync(Bound);
+
+        var faults = await scope.StopAsync().WaitAsync(Bound);
+        Assert.Equal([new WorkFault("unasked", unasked)], faults);
+    }
+
+    [Fact]
+    public async Task WaitForCompletionAsync_ReturnsImmediatelyWhenIdle_AndSetsAnyThrewFalseWhenClean()
+    {
+        var scope = new WorkScope();
+        await scope.WaitForCompletionAsync().WaitAsync(Bound);
+        Assert.False(scope.AnyThrew);
+
+        Assert.True(scope.TryStart("ok", _ => Task.CompletedTask));
+        await scope.WaitForCompletionAsync().WaitAsync(Bound);
+        Assert.False(scope.AnyThrew);
+        Assert.Empty(scope.Pending);
+    }
+
+    [Fact]
+    public async Task TryStartInline_RunsPrefixOnCallerThread_HandlesSyncAndAsyncPaths()
+    {
+        var scope = new WorkScope();
+        var ends = new WorkEnds(scope);
+        var callerThread = Environment.CurrentManagedThreadId;
+        int prefixThread = -1;
+        bool syncRan = false;
+        var release = Signal();
+
+        // Sync prefix + async continuation.
+        Assert.True(scope.TryStartInline("async-inline", async _ =>
+        {
+            prefixThread = Environment.CurrentManagedThreadId;
+            await release.Task;
+        }));
+        Assert.Equal(callerThread, prefixThread);
+        Assert.Equal(["async-inline"], scope.Pending);
+
+        // Sync completion.
+        Assert.True(scope.TryStartInline("sync-ok", _ =>
+        {
+            syncRan = true;
+            return Task.CompletedTask;
+        }));
+        Assert.True(syncRan);
+        Assert.Equal(["async-inline"], scope.Pending);
+
+        // Sync throw.
+        var syncBoom = new InvalidOperationException("sync throw");
+        Assert.True(scope.TryStartInline("sync-throw", _ => throw syncBoom));
+        await ends.For("sync-throw");
+        Assert.True(scope.AnyThrew);
+
+        // Async fault.
+        var asyncBoom = new InvalidOperationException("async throw");
+        Assert.True(scope.TryStartInline("async-throw", async _ =>
+        {
+            await Task.Yield();
+            throw asyncBoom;
+        }));
+        await ends.For("async-throw");
+
+        release.TrySetResult();
+        var faults = await scope.StopAsync().WaitAsync(Bound);
+        Assert.Equal(
+            [new WorkFault("sync-throw", syncBoom), new WorkFault("async-throw", asyncBoom)],
+            faults
+        );
+
+        // Stopped scope refuses start without calling work.
+        bool lateCalled = false;
+        Assert.False(scope.TryStartInline("late", _ =>
+        {
+            lateCalled = true;
+            return Task.CompletedTask;
+        }));
+        Assert.False(lateCalled);
+    }
+
+    [Fact]
+    public async Task TryStartInline_RacingStopAsync_HoldsWorkAndWaitsForPrefixToFinish()
+    {
+        var scope = new WorkScope();
+        var enteredPrefix = Signal();
+        var releasePrefix = Signal();
+        var releaseAsync = Signal();
+        var cancelledDuringPrefix = false;
+
+        var startTask = Task.Run(() =>
+            scope.TryStartInline("inline-race", ct =>
+            {
+                enteredPrefix.TrySetResult();
+                releasePrefix.Task.GetAwaiter().GetResult();
+                cancelledDuringPrefix = ct.IsCancellationRequested;
+                return releaseAsync.Task;
+            })
+        );
+
+        await enteredPrefix.Task.WaitAsync(Bound);
+        var stopping = scope.StopAsync();
+
+        // Stop cannot finish while the synchronous prefix still holds the slot.
+        Assert.False(stopping.IsCompleted);
+        Assert.Equal(["inline-race"], scope.Pending);
+
+        releasePrefix.TrySetResult();
+        Assert.True(await startTask.WaitAsync(Bound));
+        Assert.True(cancelledDuringPrefix);
+        Assert.False(stopping.IsCompleted);
+
+        releaseAsync.TrySetResult();
+        Assert.Empty(await stopping.WaitAsync(Bound));
+        Assert.Empty(scope.Pending);
+    }
+
+    [Fact]
+    public async Task TryStartInline_SyncThrowWithCancelOnFirstFault_CancelsSibling()
+    {
+        var scope = new WorkScope(cancelOnFirstFault: true);
+        var siblingWaiting = Signal();
+        var siblingCancelled = Signal();
+        var boom = new InvalidOperationException("inline sync boom");
+
+        Assert.True(scope.TryStart("sibling", async ct =>
+        {
+            siblingWaiting.TrySetResult();
+            using var _ = ct.Register(() => siblingCancelled.TrySetResult());
+            await UntilCancelled(ct);
+        }));
+        await siblingWaiting.Task.WaitAsync(Bound);
+
+        Assert.True(scope.TryStartInline("sync-faulter", _ => throw boom));
+
+        await siblingCancelled.Task.WaitAsync(Bound);
+        await scope.WaitForCompletionAsync().WaitAsync(Bound);
+        Assert.Equal([new WorkFault("sync-faulter", boom)], await scope.StopAsync().WaitAsync(Bound));
+    }
+
+    [Fact]
+    public async Task TryReserve_ThenStopBeforeStart_HoldsSlotAndDeliversCancelledToken()
+    {
+        var scope = new WorkScope();
+        var reservation = scope.TryReserve("reserved");
+        Assert.NotNull(reservation);
+        Assert.Equal(["reserved"], scope.Pending);
+
+        var stopping = scope.StopAsync();
+        Assert.False(stopping.IsCompleted);
+
+        var sawCancelled = false;
+        var invoked = false;
+        reservation.Start(ct =>
+        {
+            invoked = true;
+            sawCancelled = ct.IsCancellationRequested;
+            return Task.CompletedTask;
+        });
+
+        Assert.True(invoked);
+        Assert.True(sawCancelled);
+        Assert.Empty(await stopping.WaitAsync(Bound));
+        Assert.Empty(scope.Pending);
+        Assert.Throws<InvalidOperationException>(() => reservation.Start(_ => Task.CompletedTask));
+    }
+
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
 
     private static TaskCompletionSource Signal() => new(TaskCreationOptions.RunContinuationsAsynchronously);

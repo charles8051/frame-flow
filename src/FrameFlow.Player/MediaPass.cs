@@ -406,18 +406,17 @@ public sealed class MediaPass : IAsyncDisposable
     /// </remarks>
     private async Task RunPumpAndGraphAsync(Graph.Graph graph, CancellationToken ct)
     {
-        var work = new WorkScope();
-        var watch = new FirstEnd(2);
+        var work = new WorkScope(cancelOnFirstFault: true);
         Volatile.Write(ref _pumpAndGraph, work);
         try
         {
-            work.TryStart("demux pump", watch.Watch(PumpAsync), ct);
-            work.TryStart("graph", watch.Watch(graph.RunAsync), ct);
+            work.TryStart("demux pump", PumpAsync, ct);
+            work.TryStart("graph", graph.RunAsync, ct);
 
-            // Until one of them throws, or both have completed. The stop then cancels whatever
-            // still runs and waits for it, and returns each fault in the order it came. A
-            // cancellation the stop or ct asked for is not one.
-            await watch.Ended.ConfigureAwait(false);
+            // Until both have ended. A fault in either cancels the other immediately via
+            // cancelOnFirstFault. The stop then ensures the scope is stopped and returns each
+            // fault in the order it ended. A cancellation the stop or ct asked for is not one.
+            await work.WaitForCompletionAsync(CancellationToken.None).ConfigureAwait(false);
             var faults = await work.StopAsync(CancellationToken.None).ConfigureAwait(false);
 
             if (faults.Count > 0)
@@ -427,8 +426,8 @@ public sealed class MediaPass : IAsyncDisposable
                 ExceptionDispatchInfo.Throw(faults[0].Error);
             }
 
-            // Both ended without a fault, and one of them did not complete: ct cancelled it.
-            if (!watch.AllCompleted)
+            // Both ended without a fault, and one of them threw: ct cancelled it.
+            if (work.AnyThrew)
                 throw new OperationCanceledException(ct);
         }
         finally
@@ -464,46 +463,6 @@ public sealed class MediaPass : IAsyncDisposable
                 _logger.LogDebug(ex, "Finalizing the decoders after the pass's demux pump threw.");
             }
         }
-    }
-
-    /// <summary>
-    /// Watches the work of one run: <see cref="Ended"/> completes once a piece of it has thrown,
-    /// or once all of it has completed, so the run can stop the rest at the first fault rather
-    /// than after everything has ended (#713).
-    /// </summary>
-    private sealed class FirstEnd(int count)
-    {
-        private readonly TaskCompletionSource _ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private readonly int _count = count;
-        private int _running = count;
-        private int _completed;
-
-        /// <summary>Completes once a piece has thrown, or all have ended. Never faults.</summary>
-        public Task Ended => _ended.Task;
-
-        /// <summary>Whether every piece completed without throwing.</summary>
-        public bool AllCompleted => Volatile.Read(ref _completed) == _count;
-
-        /// <summary><paramref name="work"/>, reporting its end here and ending as it ends.</summary>
-        public Func<CancellationToken, Task> Watch(Func<CancellationToken, Task> work) =>
-            async ct =>
-            {
-                try
-                {
-                    await work(ct).ConfigureAwait(false);
-                    Interlocked.Increment(ref _completed);
-                }
-                catch
-                {
-                    _ended.TrySetResult();
-                    throw;
-                }
-                finally
-                {
-                    if (Interlocked.Decrement(ref _running) == 0)
-                        _ended.TrySetResult();
-                }
-            };
     }
 
     /// <summary>
