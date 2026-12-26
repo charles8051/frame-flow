@@ -766,6 +766,8 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
         var previousSeekCancellation = _activeSeekCancellation;
 
         _activeSeekCancellation = seekCancellation;
+        if (_dispose.HasBegun)
+            CancelSeek(seekCancellation);
 
         var seeking = SeekSessionAsync(session, position, frameRequest, seekCancellation.Token);
         var held = _seekRunners.TryStart(
@@ -2015,33 +2017,37 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
                                 break;
                         }
 
-                        var expectedBeforeAdvance = Volatile.Read(ref _coordination);
+                        // DispatchLoopAsync is the sole writer of _coordination until TearDownAsync
+                        // finishes awaiting loopStopped; only then does DisposeCoordination() run.
                         if (seekDecision.FirstTransition is { } firstSeekTransition)
                         {
                             // Expose the intermediate SeekPending state to observers before advancing to SeekInProgress.
-                            expectedBeforeAdvance = seekDecision.Next with { SeekState = firstSeekTransition.Destination };
-                            Volatile.Write(ref _coordination, expectedBeforeAdvance);
-                            EmitSeekTransition(firstSeekTransition);
-                        }
-                        if (
-                            _dispose.HasBegun
-                            || !ReferenceEquals(
-                                Interlocked.CompareExchange(
-                                    ref _coordination,
-                                    seekDecision.Next,
-                                    expectedBeforeAdvance
-                                ),
-                                expectedBeforeAdvance
-                            )
-                        )
-                        {
-                            cmd.Completion.TrySetResult(
-                                Result.Fail(ErrorCategory.System, DisposeFailureMessage)
+                            Volatile.Write(
+                                ref _coordination,
+                                seekDecision.Next with { SeekState = firstSeekTransition.Destination }
                             );
-                            continue;
+                            EmitSeekTransition(firstSeekTransition);
+                            if (_dispose.HasBegun)
+                            {
+                                cmd.Completion.TrySetResult(
+                                    Result.Fail(ErrorCategory.System, DisposeFailureMessage)
+                                );
+                                continue;
+                            }
                         }
+
+                        Volatile.Write(ref _coordination, seekDecision.Next);
                         if (seekDecision.SecondTransition is { } secondSeekTransition)
+                        {
                             EmitSeekTransition(secondSeekTransition);
+                            if (_dispose.HasBegun)
+                            {
+                                cmd.Completion.TrySetResult(
+                                    Result.Fail(ErrorCategory.System, DisposeFailureMessage)
+                                );
+                                continue;
+                            }
+                        }
                         StartSeekRunner(
                             _session!,
                             sc.Position,
