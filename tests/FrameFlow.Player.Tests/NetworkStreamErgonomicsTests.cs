@@ -216,8 +216,8 @@ public sealed class NetworkStreamErgonomicsTests
             attempts++;
             return Task.FromResult(Result.Fail(ErrorCategory.Network, "still down"));
         });
-        Assert.False(task1.IsCompleted);
         await time.Armed(1);
+        Assert.False(task1.IsCompleted);
         time.Advance(TimeSpan.FromSeconds(1));
         Assert.False(await task1);
         Assert.Equal(1, attempts);
@@ -260,8 +260,8 @@ public sealed class NetworkStreamErgonomicsTests
                 : Task.FromResult(Result.Ok());
         });
 
-        Assert.False(loop.IsCompleted);
         await time.Armed(1);
+        Assert.False(loop.IsCompleted);
         time.Advance(TimeSpan.FromSeconds(1)); // attempt 1 -> fails
         await time.Armed(2);
         Assert.False(loop.IsCompleted);

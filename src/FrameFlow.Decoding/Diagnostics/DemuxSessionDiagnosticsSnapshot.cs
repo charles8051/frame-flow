@@ -25,9 +25,10 @@ namespace FrameFlow.Decoding.Diagnostics;
 /// it. Use the seek count to disambiguate when needed.
 /// </param>
 /// <param name="LatestPacketPts">
-/// Media-time timestamp (PTS, falling back to DTS when PTS is absent) of the most
-/// recently read packet since session open or the last seek, or <see langword="null"/>
-/// if no timestamped packet has been observed yet (#940).
+/// Monotonic high-water mark of media-time packet timestamps (PTS, falling back to DTS when
+/// PTS is absent) observed since session open or the last seek, or <see langword="null"/>
+/// if no timestamped packet has been observed yet (#940). Note: this tracks the greatest
+/// timestamp read rather than strict gap-free contiguity across interleaved streams.
 /// </param>
 public sealed record DemuxSessionDiagnosticsSnapshot(
     long PacketsRead,

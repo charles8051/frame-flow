@@ -4,7 +4,7 @@
 namespace FrameFlow.Media;
 
 /// <summary>
-/// A contiguous buffered time span in media coordinates (#940).
+/// A buffered time span in media coordinates (#940).
 /// </summary>
 public readonly record struct BufferedRange
 {

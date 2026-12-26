@@ -202,8 +202,9 @@ public interface IMediaTransport : IAsyncDisposable
     TimeSpan Duration { get; }
 
     /// <summary>
-    /// Contiguous buffered range derived from demux packet progress relative to
-    /// <see cref="Position"/>, or <see langword="null"/> when unknown (#940).
+    /// Estimated buffered range derived from the demux high-water mark relative to
+    /// <see cref="Position"/>, or <see langword="null"/> when unknown (#940). Does not
+    /// guarantee absence of mid-stream discontinuities or sparse gaps.
     /// </summary>
     BufferedRange? BufferedRange { get; }
 

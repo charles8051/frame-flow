@@ -6,7 +6,8 @@ using FrameFlow.Media;
 namespace FrameFlow.Playback.Core;
 
 /// <summary>
-/// Pure calculation projecting demux packet progress onto a <see cref="BufferedRange"/> (#940).
+/// Pure calculation projecting demux packet progress (high-water mark) onto an estimated
+/// <see cref="BufferedRange"/> (#940). Does not detect mid-stream holes or sparse gaps.
 /// </summary>
 internal static class BufferedRangeCalculator
 {
