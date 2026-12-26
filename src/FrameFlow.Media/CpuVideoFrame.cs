@@ -200,7 +200,7 @@ public sealed class CpuVideoFrame : IVideoFrame
     /// <param name="duration">How long the frame is displayed.</param>
     /// <param name="timeline">
     /// The timeline the frame belongs to (ADR-0084): the run that decoded it, or, for a frame made
-    /// from another item, that item's <see cref="Graph.IFrame.Timeline"/>.
+    /// from another item, that item's <see cref="Graph.IHasTimeline.Timeline"/>.
     /// </param>
     /// <param name="state">Passed to <paramref name="fill"/>, so it can be a static lambda that allocates nothing.</param>
     /// <param name="fill">Writes the pixels. It runs once, before the frame exists.</param>

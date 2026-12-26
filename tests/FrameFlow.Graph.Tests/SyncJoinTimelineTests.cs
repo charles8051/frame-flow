@@ -118,6 +118,7 @@ public sealed class SyncJoinTimelineTests
 
         Assert.Equal(timeline, keys.TimelineOfPrimary(new StampedFrame(timeline)));
         Assert.Equal(timeline, keys.TimelineOfSecondary(new StampedBuffer(timeline)));
+        Assert.Equal(timeline, keys.TimelineOfSecondary(new StampedItem(timeline)));
         Assert.Equal(TimelineId.None, keys.TimelineOfPrimary(RefBox.Of(timeline)));
     }
 
@@ -283,6 +284,15 @@ public sealed class SyncJoinTimelineTests
                 return ValueTask.CompletedTask;
             }
         );
+
+    private sealed class StampedItem(TimelineId timeline) : IRefCounted, IHasTimeline
+    {
+        public TimelineId Timeline => timeline;
+
+        public IRefCounted AddRef() => this;
+
+        public void Dispose() { }
+    }
 
     private sealed class StampedFrame(TimelineId timeline) : IFrame, IRefCounted
     {

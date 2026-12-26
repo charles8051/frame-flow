@@ -23,7 +23,7 @@ namespace FrameFlow.Media;
 public readonly record struct FramePresentedInfo(TimeSpan PresentationTime, DateTime PresentedAtUtc)
 {
     /// <summary>
-    /// The presented frame's <see cref="IFrame.Timeline"/>: which timeline is on screen, in order
+    /// The presented frame's <see cref="IHasTimeline.Timeline"/>: which timeline is on screen, in order
     /// with the frames, without listening to transport events (ADR-0084, decision 4).
     /// <see cref="TimelineId.None"/> when the frame names none, or the sink does not say.
     /// </summary>

@@ -51,7 +51,7 @@ namespace FrameFlow.Graph;
 /// rare, but the seam is the same shape a device tensor would take).
 /// </para>
 /// </remarks>
-public interface IAudioBuffer : IRefCounted
+public interface IAudioBuffer : IRefCounted, IHasTimeline
 {
     /// <summary>Presentation timestamp of the first audio frame in this buffer.</summary>
     TimeSpan Timestamp { get; }
@@ -82,13 +82,6 @@ public interface IAudioBuffer : IRefCounted
 
     /// <summary>Memory domain where the audio buffer resides.</summary>
     FrameMemoryDomain MemoryDomain { get; }
-
-    /// <summary>
-    /// The timeline the buffer belongs to (ADR-0084): the run that produced it, or the run of the
-    /// buffer it was derived from. <see cref="TimelineId.None"/> unless the implementation stores
-    /// one, so an implementation from before timelines keeps compiling and reports none.
-    /// </summary>
-    TimelineId Timeline => TimelineId.None;
 
     /// <summary>
     /// Atomically adds one reference and returns the same instance for
