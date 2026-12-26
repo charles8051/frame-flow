@@ -74,21 +74,6 @@ internal enum SwsPlanDecision
 /// </remarks>
 internal static class SwsPlan
 {
-    /// <summary>
-    /// Decide whether a context configured for <paramref name="current"/> can be reused for
-    /// <paramref name="requested"/>, or must be rebuilt.
-    /// </summary>
-    /// <param name="current">
-    /// The key the shell's live context was last built for, or <see langword="null"/> when the
-    /// shell holds no usable context (never built, disposed, or invalidated). A null current
-    /// always forces a <see cref="SwsPlanDecision.Rebuild"/>.
-    /// </param>
-    /// <param name="requested">The conversion the current frame needs.</param>
-    /// <returns>
-    /// <see cref="SwsPlanDecision.Reuse"/> iff a context exists and every field of
-    /// <paramref name="current"/> equals <paramref name="requested"/>; otherwise
-    /// <see cref="SwsPlanDecision.Rebuild"/>.
-    /// </returns>
     /// <summary>True for YUV pixel formats whose conversion depends on matrix and range metadata.</summary>
     public static bool IsYuvFormat(PixelFormat format) =>
         format is PixelFormat.Yuv420P or PixelFormat.Nv12 or PixelFormat.Yuyv422 or PixelFormat.Uyvy422;
@@ -121,6 +106,21 @@ internal static class SwsPlan
             ColorRanges.Resolve(srcRange));
     }
 
+    /// <summary>
+    /// Decide whether a context configured for <paramref name="current"/> can be reused for
+    /// <paramref name="requested"/>, or must be rebuilt.
+    /// </summary>
+    /// <param name="current">
+    /// The key the shell's live context was last built for, or <see langword="null"/> when the
+    /// shell holds no usable context (never built, disposed, or invalidated). A null current
+    /// always forces a <see cref="SwsPlanDecision.Rebuild"/>.
+    /// </param>
+    /// <param name="requested">The conversion the current frame needs.</param>
+    /// <returns>
+    /// <see cref="SwsPlanDecision.Reuse"/> iff a context exists and every field of
+    /// <paramref name="current"/> equals <paramref name="requested"/>; otherwise
+    /// <see cref="SwsPlanDecision.Rebuild"/>.
+    /// </returns>
     public static SwsPlanDecision Decide(SwsConfigKey? current, SwsConfigKey requested) =>
         current is { } key && key == requested
             ? SwsPlanDecision.Reuse
