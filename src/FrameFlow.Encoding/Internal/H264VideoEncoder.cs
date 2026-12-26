@@ -3,6 +3,7 @@
 
 using System.Buffers;
 using System.Runtime.InteropServices;
+using FrameFlow.Encoding.Core;
 using FrameFlow.Media;
 using FrameFlow.Media.Diagnostics;
 using FrameFlow.Native.Interop;

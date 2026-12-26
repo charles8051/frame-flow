@@ -1,6 +1,7 @@
 // Copyright 2026 Charles Lee
 // SPDX-License-Identifier: AGPL-3.0-only
 
+using FrameFlow.Decoding.Core;
 using FrameFlow.Decoding.Diagnostics;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;

@@ -3,8 +3,9 @@
 
 using System.Collections.Immutable;
 using FrameFlow.Media;
+using FrameFlow.Playback;
 
-namespace FrameFlow.Playback;
+namespace FrameFlow.Playback.Core;
 
 /// <summary>
 /// The playlist session's decisions as a pure step function: a state, the queue and one input give

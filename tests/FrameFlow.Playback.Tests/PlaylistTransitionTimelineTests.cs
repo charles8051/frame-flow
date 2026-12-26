@@ -1,3 +1,5 @@
+using FrameFlow.Playback.Core;
+
 namespace FrameFlow.Playback.Tests;
 
 /// <summary>

@@ -1,7 +1,10 @@
 // Copyright 2026 Charles Lee
 // SPDX-License-Identifier: AGPL-3.0-only
 
-namespace FrameFlow.Playback;
+using FrameFlow.Media;
+using FrameFlow.Playback;
+
+namespace FrameFlow.Playback.Core;
 
 /// <summary>
 /// The rule that decides when a <see cref="PlaylistSession"/> stops skipping failed items and ends

@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 using FrameFlow.Media;
-using FrameFlow.Playback.Core;
+using FrameFlow.Playback;
 
-namespace FrameFlow.Playback;
+namespace FrameFlow.Playback.Core;
 
 /// <summary>
 /// The side-effect vocabulary of the primary playback state machine — the Mealy

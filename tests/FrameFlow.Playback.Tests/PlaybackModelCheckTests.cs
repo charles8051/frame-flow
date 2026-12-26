@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 using System.Collections.Immutable;
+using FrameFlow.Playback.Core;
 using Xunit.Abstractions;
 
 namespace FrameFlow.Playback.Tests;

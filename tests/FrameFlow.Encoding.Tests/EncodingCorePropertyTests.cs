@@ -1,4 +1,5 @@
 using CsCheck;
+using FrameFlow.Encoding.Core;
 using FrameFlow.Encoding.Internal;
 using FrameFlow.Native.Interop;
 using Xunit;

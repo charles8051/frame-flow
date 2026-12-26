@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 using System.Collections.Generic;
+using FrameFlow.Encoding.Core;
 using FrameFlow.Native.Interop;
 
 namespace FrameFlow.Encoding.Internal;
