@@ -1,14 +1,37 @@
 #nullable enable
+FrameFlow.Video.FrameColor
+FrameFlow.Video.FrameColor.A.get -> byte
+FrameFlow.Video.FrameColor.A.init -> void
+FrameFlow.Video.FrameColor.B.get -> byte
+FrameFlow.Video.FrameColor.B.init -> void
+FrameFlow.Video.FrameColor.FrameColor() -> void
+FrameFlow.Video.FrameColor.FrameColor(byte R, byte G, byte B, byte A = 255) -> void
+FrameFlow.Video.FrameColor.G.get -> byte
+FrameFlow.Video.FrameColor.G.init -> void
+FrameFlow.Video.FrameColor.R.get -> byte
+FrameFlow.Video.FrameColor.R.init -> void
+static FrameFlow.Video.FrameColor.Black.get -> FrameFlow.Video.FrameColor
+static FrameFlow.Video.FrameColor.Transparent.get -> FrameFlow.Video.FrameColor
 FrameFlow.Video.IVideoConverter
 FrameFlow.Video.IVideoConverter.Process(FrameFlow.Media.IVideoFrame! source) -> FrameFlow.Media.CpuVideoFrame!
 FrameFlow.Video.IVideoConverter.TargetFormat.get -> FrameFlow.Media.PixelFormat?
 FrameFlow.Video.IVideoConverter.TargetHeight.get -> int?
 FrameFlow.Video.IVideoConverter.TargetWidth.get -> int?
 FrameFlow.Video.VideoConverter
+FrameFlow.Video.VideoFlip
+FrameFlow.Video.VideoFlip.Both = FrameFlow.Video.VideoFlip.Horizontal | FrameFlow.Video.VideoFlip.Vertical -> FrameFlow.Video.VideoFlip
+FrameFlow.Video.VideoFlip.Horizontal = 1 -> FrameFlow.Video.VideoFlip
+FrameFlow.Video.VideoFlip.None = 0 -> FrameFlow.Video.VideoFlip
+FrameFlow.Video.VideoFlip.Vertical = 2 -> FrameFlow.Video.VideoFlip
 FrameFlow.Video.VideoOperators
 static FrameFlow.Video.VideoConverter.Create(int? targetWidth = null, int? targetHeight = null, FrameFlow.Media.PixelFormat? targetFormat = null) -> FrameFlow.Video.IVideoConverter!
 static FrameFlow.Video.VideoOperators.ConvertPixelFormat(string! id, FrameFlow.Media.PixelFormat target) -> FrameFlow.Graph.OperatorNode<FrameFlow.Media.IVideoFrame!, FrameFlow.Media.IVideoFrame!>!
+static FrameFlow.Video.VideoOperators.Crop(string! id, int x, int y, int width, int height) -> FrameFlow.Graph.OperatorNode<FrameFlow.Media.IVideoFrame!, FrameFlow.Media.IVideoFrame!>!
+static FrameFlow.Video.VideoOperators.Flip(string! id, FrameFlow.Video.VideoFlip flip) -> FrameFlow.Graph.OperatorNode<FrameFlow.Media.IVideoFrame!, FrameFlow.Media.IVideoFrame!>!
+static FrameFlow.Video.VideoOperators.Pad(string! id, int width, int height, FrameFlow.Video.FrameColor? fill = null, int? offsetX = null, int? offsetY = null) -> FrameFlow.Graph.OperatorNode<FrameFlow.Media.IVideoFrame!, FrameFlow.Media.IVideoFrame!>!
 static FrameFlow.Video.VideoOperators.Resize(string! id, int width, int height) -> FrameFlow.Graph.OperatorNode<FrameFlow.Media.IVideoFrame!, FrameFlow.Media.IVideoFrame!>!
 static FrameFlow.Video.VideoOperators.ResizeAndConvert(string! id, int width, int height, FrameFlow.Media.PixelFormat targetFormat) -> FrameFlow.Graph.OperatorNode<FrameFlow.Media.IVideoFrame!, FrameFlow.Media.IVideoFrame!>!
+static FrameFlow.Video.VideoOperators.Rotate(string! id, FrameFlow.Media.VideoRotation rotation) -> FrameFlow.Graph.OperatorNode<FrameFlow.Media.IVideoFrame!, FrameFlow.Media.IVideoFrame!>!
+static FrameFlow.Video.VideoOperators.SampleFps(string! id, double maxFps) -> FrameFlow.Graph.OperatorNode<FrameFlow.Media.IVideoFrame!, FrameFlow.Media.IVideoFrame!>!
 static FrameFlow.Video.VideoOperators.ToCpu(string! id) -> FrameFlow.Graph.OperatorNode<FrameFlow.Media.IVideoFrame!, FrameFlow.Media.IVideoFrame!>!
 static FrameFlow.Video.VideoOperators.ToGpu(string! id, FrameFlow.Decoding.HardwareDevice! device) -> FrameFlow.Graph.OperatorNode<FrameFlow.Media.IVideoFrame!, FrameFlow.Media.IVideoFrame!>!
