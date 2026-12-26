@@ -64,6 +64,7 @@ public sealed class ArchitectureConventionTests
         Assert.Contains(typeof(SinkFailureRun), coreTypes);
         Assert.Contains(typeof(PassRange), coreTypes);
         Assert.Contains(coreTypes, t => t.FullName == "FrameFlow.Decoding.Core.DecodeProtocol");
+        Assert.Contains(typeof(ClockSelectProtocol), coreTypes);
 
         var violations = coreTypes.SelectMany(FindCoreViolations).ToArray();
         Assert.Empty(violations);

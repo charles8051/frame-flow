@@ -142,8 +142,7 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
     // Production cost is one lock acquisition per blocking wait, on a path that is about
     // to block anyway.
     private readonly object _parkGate = new();
-    private long _parkGeneration;
-    private bool _isParked;
+    private ClockSelectParkState _park = ClockSelectParkState.Initial;
     private Func<bool>? _parkWaitCompleted;
     private readonly List<(long AfterGeneration, TaskCompletionSource Signal)> _parkWaiters = [];
 
@@ -157,7 +156,7 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
         get
         {
             lock (_gate)
-                return _starvationWait;
+                return _state.StarvationWait;
         }
     }
 
@@ -178,7 +177,7 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
         get
         {
             lock (_parkGate)
-                return _parkGeneration;
+                return _park.Generation;
         }
     }
 
@@ -207,10 +206,17 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
         TaskCompletionSource signal;
         lock (_parkGate)
         {
-            if (_isParked && _parkGeneration > generation && !(_parkWaitCompleted?.Invoke() ?? false))
-                return Task.CompletedTask;
-            signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            _parkWaiters.Add((generation, signal));
+            switch (_park.EvaluateWait(generation, _parkWaitCompleted?.Invoke() ?? false))
+            {
+                case ClockSelectParkWaitAction.FaultDisposed:
+                    return Task.FromException(DisposedParkWaitException());
+                case ClockSelectParkWaitAction.CompleteImmediately:
+                    return Task.CompletedTask;
+                default:
+                    signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    _parkWaiters.Add((generation, signal));
+                    break;
+            }
         }
         return signal.Task;
     }
@@ -338,14 +344,15 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
     // all signals use RunContinuationsAsynchronously so TrySetResult never re-enters this lock.
     private void PublishPark(Func<bool> isWaitCompleted)
     {
-        _parkGeneration++;
-        _isParked = true;
+        (_park, var releaseBelow) = _park.EnterPark();
+        if (releaseBelow is not { } generation)
+            return;
         _parkWaitCompleted = isWaitCompleted;
         for (int i = _parkWaiters.Count - 1; i >= 0; i--)
         {
             if (isWaitCompleted())
                 break;
-            if (_parkGeneration > _parkWaiters[i].AfterGeneration)
+            if (generation > _parkWaiters[i].AfterGeneration)
             {
                 var signal = _parkWaiters[i].Signal;
                 _parkWaiters.RemoveAt(i);
@@ -358,7 +365,7 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
     {
         lock (_parkGate)
         {
-            _isParked = false;
+            _park = _park.ExitPark();
             _parkWaitCompleted = null;
         }
     }
@@ -367,23 +374,29 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
     // never going to reach. Faulting them turns that into a named failure instead of a hang.
     private void FailPendingParkWaiters()
     {
-        List<TaskCompletionSource> pending;
+        List<TaskCompletionSource>? pending = null;
         lock (_parkGate)
         {
-            if (_parkWaiters.Count == 0)
-                return;
-            pending = [.. _parkWaiters.Select(w => w.Signal)];
-            _parkWaiters.Clear();
+            (_park, _) = _park.Dispose();
+            _parkWaitCompleted = null;
+            if (_parkWaiters.Count > 0)
+            {
+                pending = [.. _parkWaiters.Select(w => w.Signal)];
+                _parkWaiters.Clear();
+            }
         }
+        if (pending is null)
+            return;
         foreach (var signal in pending)
-            signal.TrySetException(
-                new InvalidOperationException(
-                    "ClockSelectVideoSink was disposed while a caller awaited WaitForParkAfterAsync. "
-                        + "The action before the wait did not wake the delivery loop; see the remarks "
-                        + "on WaitForParkAfterAsync."
-                )
-            );
+            signal.TrySetException(DisposedParkWaitException());
     }
+
+    private static InvalidOperationException DisposedParkWaitException() =>
+        new(
+            "ClockSelectVideoSink was disposed while a caller awaited WaitForParkAfterAsync. "
+                + "The action before the wait did not wake the delivery loop; see the remarks "
+                + "on WaitForParkAfterAsync."
+        );
 
     // Cap source for a pacing wait, armed through _timeProvider because CancelAfter on a
     // linked source always uses the platform timer queue regardless of the provider.
@@ -436,7 +449,7 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
     /// already due to end, which leaves the bare slack and the pre-existing behaviour.
     /// </summary>
     internal static TimeSpan HoldCapFor(TimeSpan remaining, TimeSpan maxWait) =>
-        (remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero) + maxWait;
+        ClockSelectProtocol.HoldCapFor(remaining, maxWait);
 
     private long _lastHoldCapTicks;
 
@@ -469,10 +482,15 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
     // the very frame the loop is currently waiting on. Cancel-and-replaced under
     // _gate; the loop links it into WaitUntilAsync and treats its cancellation as
     // "re-evaluate", not an error.
+    // Disposed by FinishLoopStop inside TearDownAsync (run once via _dispose).
+#pragma warning disable CA2213
     private CancellationTokenSource _recheck = new();
-    private bool _recheckDisposed;
-    private int _activeFlushes;
+#pragma warning restore CA2213
     private TaskCompletionSource? _flushesDrained;
+
+    // Pure coordination state for flush, recheck, run boundaries, settle holds, still/first-frame
+    // requests, drain, starvation, and disposal. Guarded by _gate.
+    private ClockSelectState _state = ClockSelectState.Initial;
 
     // Cancelled first thing in the dispose: it wakes a producer waiting for room in the ring, and
     // is the token the delivery loop was started with, so the loop's cancellation is as prompt.
@@ -494,10 +512,6 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
     private int _droppedLate;
     private int _droppedBeforeTarget;
 
-    // Pre-target frames discarded since the floor was set, so the count can be logged once
-    // when the floor is spent rather than once per frame. Guarded by _gate.
-    private int _droppedThisSeek;
-
     // Completes with the PTS of the first frame admitted at or past this run's seek floor,
     // or with null when the run ends without one arriving. Replaced per run by BeginRun,
     // and already completed for a run that has no floor, so a caller can await it
@@ -508,34 +522,6 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
     // clocks onto it, so no frame is delivered against the clock the seek is about to
     // correct. Open at every other moment.
     private readonly AsyncManualResetEvent _settled = new(initiallySet: true);
-
-    // Whether this run's caller will reseat, and so whether its destination frame should
-    // close the gate at all. Guarded by _gate.
-    private bool _holdForSettle;
-
-    // The authoritative "delivery is held" flag, guarded by _gate and read in the same
-    // critical section that selects a frame. _settled is only how a waiter is woken: an
-    // event read outside the lock cannot order against an admission inside it, which is the
-    // race a check on the event alone leaves open.
-    private bool _settleHeld;
-
-    // Identifies the run that armed the hold, so a settle that finishes late — after its
-    // cap, or after a scheduler delay — cannot open the gate a newer run has since closed.
-    // Guarded by _gate.
-    private long _runId;
-
-    // Whether delivery is stopped on purpose — the session's pause gate is closed. The wait
-    // cap is a backstop for a misaligned or stalled master clock, and a clock held still by a
-    // pause is neither. Arming it against one walked the ring out a frame at a time and logged
-    // a warning every maxWait for a non-fault (#127). Guarded by _gate.
-    private bool _paused;
-
-    // Whether an empty ring has been reported as an underrun (#547), and the display interval
-    // of the last frame presented, which sets how long an empty ring waits before it is.
-    // Guarded by _gate.
-    private PacerStarvation _starvation;
-    private TimeSpan _lastPresentedDuration;
-    private TimeSpan? _starvationWait;
 
     // Report an underrun and its end to the session. Raised on the delivery loop, outside _gate.
     private readonly Action? _onStarved;
@@ -574,44 +560,13 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
     // Without this, a video-only clip (no audio pump to gate the graph) would
     // signal Ended at decode speed and a RepeatMode.One loop would fire every
     // few ms instead of every clip-duration. State is reset per run by BeginRun.
-    private bool _inputComplete;
     private TaskCompletionSource _drained =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    // End instant (Pts + Duration) of the latest frame handed to the inner sink,
-    // i.e. when the final presented frame FINISHES its on-screen display. The
-    // drain (→ EOS → Ended) is gated on the clock reaching this, not on the last
-    // frame merely being SELECTED (Pts ≤ now): selecting it only begins its
-    // display. Draining at selection time cut the final frame's display short and
-    // fired Ended ~one frame-duration early, and on a video-only
-    // wall-clock master that early/again-racy EOS is what left a single-item loop
-    // wedged with no terminal Ended. Guarded by _gate; reset per
-    // run by BeginRun.
-    private TimeSpan _lastFrameEndPts;
-
-    // Same instant as _lastFrameEndPts, but null until a frame has actually been
-    // presented in THIS run. PresentationLag needs that distinction and the drain
-    // gate does not: the gate resets to Zero so a fresh run drains immediately,
-    // whereas a lag measured against Zero would read as the whole seek target
-    // until the first frame of the new run landed.
-    private TimeSpan? _presentedEndPts;
-
-    // Whether the current run is a still one, and the request it has not answered. Guarded by _gate.
-    private bool _still;
+    // Delegates for pending still-frame and first-frame requests. Presence/eligibility is tracked
+    // by _state (HasStillRequest / HasFirstFrameWaiter). Guarded by _gate.
     private (StillFrameRequest Request, Action<StillFrameLanding> Answer)? _stillRequest;
-
-    // Who is told of the first frame of a run that plays, until it is, and whether that run is known to
-    // bring no frame. Guarded by _gate. [[frame-step-adr/D6]]
     private Action<StillFrameLanding>? _firstFrame;
-    private bool _noFrames;
-
-    // The time of the frame _presentedEndPts is the end of. Guarded by _gate.
-    private TimeSpan? _presentedPts;
-
-    // The last frame a still run handed over: its time, and how long its display lasts. Kept apart
-    // from _presentedEndPts until the run plays, because the clock of a still run stands wherever the
-    // seek left it, which says nothing about how late the pacer is.
-    private (TimeSpan Pts, TimeSpan Duration)? _stillShown;
 
     // Shared with every other pacer over the same sink, so an unchanged format is announced
     // once for the queue rather than once per item (#287).
@@ -771,26 +726,20 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
             long runId;
             lock (_gate)
             {
-                end = _presentedEndPts;
-                runId = _runId;
+                end = _state.PresentedEndPts;
+                runId = _state.RunId;
             }
 
-            if (end is not { } presentedEnd)
+            if (end is null)
                 return null;
 
             var now = _clock.Latest;
 
+            long currentRunId;
             lock (_gate)
-            {
-                // A run change between the two reads means this clock belongs to a
-                // different timeline than that frame. The new run has presented
-                // nothing yet, and null is what that is.
-                if (runId != _runId)
-                    return null;
-            }
+                currentRunId = _state.RunId;
 
-            var lag = now - presentedEnd;
-            return lag > TimeSpan.Zero ? lag : TimeSpan.Zero;
+            return ClockSelectProtocol.ComputePresentationLag(runId, currentRunId, end, now);
         }
     }
 
@@ -808,7 +757,7 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
         get
         {
             lock (_gate)
-                return _presentedPts;
+                return _state.PresentedPts;
         }
     }
 
@@ -854,37 +803,27 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
 
         // Read Pts before admitting transfers frame ownership to the buffer (#820).
         var pts = frame.Pts;
-        bool admitted;
-        bool floorSpent;
-        bool disposed;
-        int droppedThisSeek;
+        FrameOfferEffect effect;
         TaskCompletionSource<TimeSpan?>? reachedAt = null;
         lock (_gate)
         {
-            disposed = _dispose.HasBegun;
+            var disposeBegun = _dispose.HasBegun;
             reachedAt = _seekTargetReached;
-            var hadFloor = !disposed && _buffer.HasFloor;
-            admitted = !disposed && _buffer.Admit(frame);
-            floorSpent = hadFloor && admitted;
-            if (floorSpent && _holdForSettle)
-            {
-                _settleHeld = true;
+            var closed = _state.Disposed || disposeBegun;
+            var hadFloor = !closed && _buffer.HasFloor;
+            var admitted = !closed && _buffer.Admit(frame);
+            (_state, effect) = ClockSelectProtocol.OnFrameOffer(_state, disposeBegun, hadFloor, admitted);
+            if (effect.ResetSettled)
                 _settled.Reset();
-            }
-            if (!disposed && !admitted)
-                _droppedThisSeek++;
-            droppedThisSeek = _droppedThisSeek;
-            if (floorSpent)
-                _droppedThisSeek = 0;
         }
 
-        if (disposed)
+        if (effect.Kind == FrameOfferKind.DisposeOnly)
         {
             frame.Dispose();
             return;
         }
 
-        if (!admitted)
+        if (effect.Kind == FrameOfferKind.DropBeforeTarget)
         {
             frame.Dispose();
             _space.Release();
@@ -892,14 +831,15 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
             return;
         }
 
-        if (floorSpent)
+        if (effect.FloorSpent)
         {
-            if (droppedThisSeek > 0)
-                LogDroppedBeforeTarget(_logger, droppedThisSeek, pts.TotalSeconds);
+            if (effect.DroppedToLog > 0)
+                LogDroppedBeforeTarget(_logger, effect.DroppedToLog, pts.TotalSeconds);
             reachedAt?.TrySetResult(pts);
         }
 
-        _arrival.Set();
+        if (effect.SetArrival)
+            _arrival.Set();
     }
 
     /// <summary>
@@ -918,18 +858,18 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
         List<IVideoFrame>? toDispose = null;
         lock (_gate)
         {
-            // Single admission check under _gate: teardown sets HasBegun before running, so a
-            // Flush that enters after teardown begins returns without touching _buffer or _recheck.
-            if (_dispose.HasBegun)
+            (_state, var start) = ClockSelectProtocol.BeginFlush(_state, _dispose.HasBegun, _buffer.Count);
+            if (!start.Accepted)
                 return;
-            if (_buffer.Count > 0)
+            if (start.DrainBuffer)
             {
                 toDispose = new List<IVideoFrame>(_buffer.Count);
                 _buffer.DrainInto(toDispose);
-                _activeFlushes++;
             }
-            _arrival.Reset();
-            TriggerRecheckLocked();
+            if (start.ResetArrival)
+                _arrival.Reset();
+            if (start.TriggerRecheck)
+                TriggerRecheckLocked();
         }
 
         if (toDispose is not null)
@@ -945,7 +885,8 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
             {
                 lock (_gate)
                 {
-                    if (--_activeFlushes == 0)
+                    (_state, var done) = ClockSelectProtocol.CompleteFlush(_state, _dispose.HasBegun);
+                    if (done.SignalFlushesDrained)
                         _flushesDrained?.TrySetResult();
                 }
             }
@@ -953,7 +894,7 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
     }
 
     // Cancel-and-replace the recheck CTS so a loop blocked in WaitUntilAsync wakes
-    // and re-evaluates. Must hold _gate.
+    // and re-evaluates. Must hold _gate; caller checks protocol's TriggerRecheck flag.
     //
     // The old one is not disposed. The loop takes the token under _gate and links to it after, so it can be
     // registering on it here. A registration that finds its source not cancelled, and then disposed, is dropped
@@ -961,8 +902,6 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
     // nothing in the source to release.
     private void TriggerRecheckLocked()
     {
-        if (_recheckDisposed)
-            return;
         var old = _recheck;
         _recheck = new CancellationTokenSource();
         old.Cancel();
@@ -983,11 +922,9 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
     {
         lock (_gate)
         {
-            if (_paused)
-                return;
-            _paused = true;
-            _starvation = _starvation.Forgotten();
-            TriggerRecheckLocked();
+            (_state, var recheck) = ClockSelectProtocol.Pause(_state);
+            if (recheck)
+                TriggerRecheckLocked();
         }
     }
 
@@ -1000,10 +937,9 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
     {
         lock (_gate)
         {
-            if (!_paused)
-                return;
-            _paused = false;
-            TriggerRecheckLocked();
+            (_state, var recheck) = ClockSelectProtocol.Resume(_state);
+            if (recheck)
+                TriggerRecheckLocked();
         }
     }
 
@@ -1040,34 +976,18 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
     {
         lock (_gate)
         {
-            _runId++;
-            _still = still;
+            (_state, var effect) = ClockSelectProtocol.BeginRun(_state, seekFloor, holdForSettle, still);
             _stillRequest = null;
-            _stillShown = null;
             _firstFrame = null;
-            _noFrames = false;
-            _settleHeld = false;
-            _settled.Set();
+            if (effect.SetSettled)
+                _settled.Set();
             _buffer.SetFloor(seekFloor);
-            _droppedThisSeek = 0;
-            // Only a run whose caller is going to reseat the clocks may hold delivery for
-            // it. A run that arms a floor without settling — first play after a seek, the
-            // resume after a paused seek — would otherwise close the gate when its
-            // destination frame lands, long after the caller has moved on, and be recovered
-            // only by the backstop.
-            _holdForSettle = holdForSettle && _buffer.HasFloor;
-            // Armed only when there is a floor to reach. A run with no floor leaves this
-            // already completed so a caller can await it without knowing which it is.
-            _seekTargetReached = _buffer.HasFloor
+            _seekTargetReached = effect.ArmSeekTargetWaiter
                 ? new TaskCompletionSource<TimeSpan?>(
                     TaskCreationOptions.RunContinuationsAsynchronously
                 )
                 : Completed();
-            _inputComplete = false;
-            _lastFrameEndPts = TimeSpan.Zero;
-            _presentedEndPts = null;
-            _presentedPts = null;
-            if (_drained.Task.IsCompleted)
+            if (effect.ResetDrainedSignal && _drained.Task.IsCompleted)
                 _drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         }
     }
@@ -1084,10 +1004,12 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
         ArgumentNullException.ThrowIfNull(answer);
         lock (_gate)
         {
-            if (!_still)
+            (_state, var accepted, var recheck) = ClockSelectProtocol.RequestStillFrame(_state);
+            if (!accepted)
                 return;
             _stillRequest = (request, answer);
-            TriggerRecheckLocked();
+            if (recheck)
+                TriggerRecheckLocked();
         }
     }
 
@@ -1102,13 +1024,20 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
     public void RequestFirstFrame(Action<StillFrameLanding> answer)
     {
         ArgumentNullException.ThrowIfNull(answer);
+        Action<StillFrameLanding>? answerNone = null;
         lock (_gate)
         {
-            if (_still)
+            (_state, var accepted, var noneNow) = ClockSelectProtocol.RequestFirstFrame(_state, _buffer.IsEmpty);
+            if (!accepted)
                 return;
             _firstFrame = answer;
+            if (noneNow)
+            {
+                answerNone = _firstFrame;
+                _firstFrame = null;
+            }
         }
-        AnswerIfNoFrameComes();
+        Raise(answerNone, StillFrameLanding.None, "first frame");
     }
 
     /// <summary>
@@ -1117,24 +1046,17 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
     /// </summary>
     public void SignalNoFrames()
     {
-        lock (_gate)
-            _noFrames = true;
-        AnswerIfNoFrameComes();
-    }
-
-    // Answers the request for the first frame of a run that plays once none can come: whichever of the
-    // request and the end of the input is the later.
-    private void AnswerIfNoFrameComes()
-    {
-        Action<StillFrameLanding>? answer;
+        Action<StillFrameLanding>? answerNone = null;
         lock (_gate)
         {
-            if (_presentedEndPts is not null || !(_noFrames || (_inputComplete && _buffer.IsEmpty)))
-                return;
-            answer = _firstFrame;
-            _firstFrame = null;
+            (_state, var noneNow) = ClockSelectProtocol.SignalNoFrames(_state, _buffer.IsEmpty);
+            if (noneNow)
+            {
+                answerNone = _firstFrame;
+                _firstFrame = null;
+            }
         }
-        Raise(answer, StillFrameLanding.None, "first frame");
+        Raise(answerNone, StillFrameLanding.None, "first frame");
     }
 
     /// <summary>
@@ -1145,6 +1067,7 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
     {
         lock (_gate)
         {
+            _state = ClockSelectProtocol.RetireStillFrame(_state);
             _stillRequest = null;
             _firstFrame = null;
         }
@@ -1162,16 +1085,13 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
     {
         lock (_gate)
         {
-            if (!_still)
-                return;
-            _still = false;
-            _stillRequest = null;
-            if (_stillShown is var (pts, duration))
+            (_state, var recheck) = ClockSelectProtocol.PlayStillRun(_state);
+            if (!recheck)
             {
-                _presentedPts = pts;
-                _presentedEndPts = pts + duration;
-                _lastPresentedDuration = duration;
+                _stillRequest = null;
+                return;
             }
+            _stillRequest = null;
             TriggerRecheckLocked();
         }
     }
@@ -1185,23 +1105,31 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
     public void SignalInputComplete()
     {
         TaskCompletionSource<TimeSpan?> reachedAt;
+        Action<StillFrameLanding>? answerNone = null;
+        InputCompleteEffect effect;
         lock (_gate)
         {
             reachedAt = _seekTargetReached;
-            _inputComplete = true;
-            // Drain only once the last presented frame has FINISHED displaying
-            // (clock ≥ Pts+Duration), not the instant it was selected. If the
-            // clock hasn't reached that yet, the delivery loop holds until it does.
-            if (_buffer.IsEmpty && _clock.Latest >= _lastFrameEndPts)
+            var empty = _buffer.IsEmpty;
+            TimeSpan? now = empty ? _clock.Latest : null;
+            (_state, effect) = ClockSelectProtocol.SignalInputComplete(_state, empty, now);
+            if (effect.SignalDrained)
                 _drained.TrySetResult();
+            if (effect.AnswerFirstFrameNone)
+            {
+                answerNone = _firstFrame;
+                _firstFrame = null;
+            }
         }
         // No more frames are coming, so a target not reached by now never will be. Releases
         // a session waiting on it rather than leaving it to time out (#161).
-        reachedAt.TrySetResult(null);
-        AnswerIfNoFrameComes();
+        if (effect.CompleteSeekTargetNull)
+            reachedAt.TrySetResult(null);
+        Raise(answerNone, StillFrameLanding.None, "first frame");
 
         // Wake the loop so it re-evaluates the drained condition promptly.
-        _arrival.Set();
+        if (effect.SetArrival)
+            _arrival.Set();
     }
 
     /// <summary>
@@ -1227,10 +1155,9 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
     {
         lock (_gate)
         {
-            if (runId != _runId)
-                return;
-            _settleHeld = false;
-            _settled.Set();
+            (_state, var setSettled) = ClockSelectProtocol.ReleaseSeekSettle(_state, runId);
+            if (setSettled)
+                _settled.Set();
         }
     }
 
@@ -1244,7 +1171,7 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
         get
         {
             lock (_gate)
-                return _settleHeld;
+                return _state.SettleHeld;
         }
     }
 
@@ -1254,7 +1181,7 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
         get
         {
             lock (_gate)
-                return _runId;
+                return _state.RunId;
         }
     }
 
@@ -1283,7 +1210,7 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
         Task<TimeSpan?> reached;
         lock (_gate)
         {
-            if (runId != _runId)
+            if (runId != _state.RunId)
                 return null;
             reached = _seekTargetReached.Task;
         }
@@ -1324,10 +1251,9 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
         {
             lock (_gate)
             {
-                if (runId != _runId)
-                    return;
-                _settleHeld = false;
-                _settled.Set();
+                (_state, var setSettled) = ClockSelectProtocol.ReleaseSeekSettle(_state, runId);
+                if (setSettled)
+                    _settled.Set();
             }
         }
     }
@@ -1342,125 +1268,68 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
         {
             while (!ct.IsCancellationRequested)
             {
-                // Park until at least one frame is buffered.
-                TimeSpan? earliest;
-                bool inputComplete;
-                TimeSpan lastFrameEnd;
-                bool held;
-                long heldRun;
-                bool still;
-                bool fed = false;
+                DeliveryTurnDecision turn;
                 lock (_gate)
                 {
-                    still = _still;
-                    // Read here rather than before the lock. Admission closes the gate
-                    // inside this same critical section, so checking it out here is what
-                    // makes "the frame is visible" and "delivery is held" one observation
-                    // instead of two.
-                    held = _settleHeld;
-                    heldRun = _runId;
-                    earliest = _buffer.EarliestPts;
-                    inputComplete = _inputComplete;
-                    lastFrameEnd = _lastFrameEndPts;
-                    // Buffer empty + input complete ⇒ this run is delivered once the
-                    // LAST frame has finished displaying (clock ≥ Pts+Duration), not
-                    // the instant it was selected. Gating here makes Ended fire at
-                    // true end-of-content rather than ~one frame early.
-                    if (earliest is null && inputComplete && _clock.Latest >= lastFrameEnd)
+                    var earliest = _buffer.EarliestPts;
+                    TimeSpan? nowWhenEmptyComplete =
+                        earliest is null && _state.InputComplete && !_state.Drained
+                            ? _clock.Latest
+                            : null;
+                    (_state, turn) = ClockSelectProtocol.EvaluateDeliveryTurn(
+                        _state,
+                        earliest,
+                        nowWhenEmptyComplete
+                    );
+                    if (turn.SignalDrained)
                         _drained.TrySetResult();
-                    if (_starvation.Starved && (earliest is not null || inputComplete))
-                        (_starvation, fed) = _starvation.Resolved();
                 }
-                if (fed)
+                if (turn.RaiseFed)
                 {
                     LogFed(_logger);
                     Raise(_onFed, "fed");
                 }
-                if (held)
+                if (turn.Kind == DeliveryTurnKind.WaitForSettle)
                 {
                     // Held only across a post-seek reseat, and bounded so a missed release
                     // cannot freeze the picture.
-                    await WaitForSettleAsync(heldRun, ct).ConfigureAwait(false);
+                    await WaitForSettleAsync(turn.HeldRunId, ct).ConfigureAwait(false);
                     continue;
                 }
 
-                if (still)
+                if (turn.Kind == DeliveryTurnKind.DeliverStill)
                 {
                     if (!await DeliverStillAsync(times, dropped, ct).ConfigureAwait(false))
                         break;
                     continue;
                 }
 
-                if (earliest is null)
+                if (turn.Kind == DeliveryTurnKind.BufferEmpty)
                 {
-                    // Decide under the lock whether the end-of-content hold is needed:
-                    // input complete, not already drained, last frame still mid-display.
-                    bool holdForFrameEnd;
-                    TimeSpan holdTarget;
-                    TimeSpan holdRemaining = TimeSpan.Zero;
+                    EmptyBufferWaitDecision emptyWait;
+                    CancellationToken emptyRecheckToken;
                     lock (_gate)
                     {
-                        // The clock is read only once the first two are true, as it was before
-                        // the remaining interval was needed here. _gate is held across this
-                        // call, and an IClockSource is free to do what it likes inside Latest —
-                        // a seek reseating the run is the case the tests model — so reading it
-                        // on every idle turn of the loop rather than on the turns that end a
-                        // run is a re-entrancy the short-circuit was avoiding.
-                        holdForFrameEnd = _inputComplete && !_drained.Task.IsCompleted;
-                        holdTarget = _lastFrameEndPts;
-                        if (holdForFrameEnd)
-                        {
-                            var latest = _clock.Latest;
-                            holdForFrameEnd = latest < _lastFrameEndPts;
-                            holdRemaining = _lastFrameEndPts - latest;
-                        }
+                        emptyRecheckToken = _recheck.Token;
+                        // Read the clock only when input is complete and not yet drained to avoid
+                        // re-entrancy on idle turns of the loop.
+                        TimeSpan? clockLatest =
+                            _state.InputComplete && !_state.Drained ? _clock.Latest : null;
+                        (_state, emptyWait) = ClockSelectProtocol.EvaluateEmptyBufferWait(_state, clockLatest);
                     }
-                    if (holdForFrameEnd)
+                    if (emptyWait.Kind == EmptyBufferWaitKind.HoldForFrameEnd)
                     {
-                        // The clip is decoded out but the final frame is still within its
-                        // display interval. Hold until the clock reaches its end, then
-                        // drain — no more frames arrive this run, so parking on _arrival
-                        // would wedge EOS forever (the single-item-loop freeze). Bounded by _maxWait
-                        // and linked to the recheck token exactly like the normal wait
-                        // below, so a stalled/stopped master (e.g. audio EOS before the
-                        // video tail) caps out instead of hanging, and a concurrent
-                        // Flush/seek breaks the hold rather than stranding the next frame.
-                        // Uncapped while paused: pausing over the last frame's display must
-                        // not end the clip (#127). While running, the cap is the frame's own
-                        // remaining interval plus _maxWait, so a long display interval is
-                        // waited out rather than truncated (#249).
-                        CancellationToken holdRecheckToken;
-                        bool holdPaused;
-                        lock (_gate)
-                        {
-                            holdRecheckToken = _recheck.Token;
-                            holdPaused = _paused;
-                        }
                         bool holdRechecked = false;
-                        // The cap is its own source so it can be armed through _timeProvider;
-                        // CancelAfter on a linked source always uses the platform timer queue.
-                        using var holdCap = CreateHoldCapSource(holdPaused, holdRemaining);
-
-                        // The hold is waited in probe slices rather than in one call, so a
-                        // master that STOPS short of the target ends the run when it stops
-                        // instead of when the cap expires (#359). The cap has to stay generous
-                        // — a slow master must not be cut off mid-display (#249) — and a
-                        // liveness probe separates the two cases without trading one for the
-                        // other: a slow clock still advances, a stopped one does not. The cap
-                        // below is unchanged and still bounds the hold if the probe never
-                        // trips.
+                        using var holdCap = CreateHoldCapSource(emptyWait.Paused, emptyWait.HoldRemaining);
                         var probe = MasterClockProbe.From(_clock.Latest);
-                        // Wall time in the hold, so the probe's verdict cannot end the run
-                        // before the last frame has had its display interval. Through
-                        // _timeProvider, like every other timer here, so a test drives it.
                         long holdStarted = _timeProvider.GetTimestamp();
                         while (true)
                         {
-                            using var holdSlice = CreateHoldProbeSource(holdPaused);
+                            using var holdSlice = CreateHoldProbeSource(emptyWait.Paused);
                             using (
                                 var holdCts = LinkedCancellation.Create(
                                     ct,
-                                    holdRecheckToken,
+                                    emptyRecheckToken,
                                     holdCap.Token,
                                     holdSlice.Token
                                 )
@@ -1469,30 +1338,22 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
                                 try
                                 {
                                     await ParkedAwaitAsync(
-                                            _clock.WaitUntilAsync(holdTarget, holdCts.Token)
+                                            _clock.WaitUntilAsync(emptyWait.HoldTarget, holdCts.Token)
                                         )
                                         .ConfigureAwait(false);
                                 }
                                 catch (OperationCanceledException)
                                     when (!ct.IsCancellationRequested)
                                 {
-                                    // Flush/seek (recheck) ⇒ re-evaluate; never EOS on a
-                                    // discontinuity. Cap fired (master not advancing) ⇒ end
-                                    // the run anyway via the drain below.
-                                    holdRechecked = holdRecheckToken.IsCancellationRequested;
+                                    holdRechecked = emptyRecheckToken.IsCancellationRequested;
                                 }
                             }
 
                             if (ct.IsCancellationRequested || holdRechecked)
                                 break;
-                            // The backstop fired, or the clock arrived: either way the hold is
-                            // over and the drain below decides the run, exactly as before.
-                            if (holdCap.IsCancellationRequested || _clock.Latest >= holdTarget)
+                            if (holdCap.IsCancellationRequested || _clock.Latest >= emptyWait.HoldTarget)
                                 break;
-                            // Only the probe slice expired. While paused the clock is stopped
-                            // because the user stopped it, so no verdict is drawn (#127) and
-                            // the hold waits for the resume as it always did.
-                            if (holdPaused)
+                            if (emptyWait.Paused)
                                 continue;
 
                             bool stopped;
@@ -1500,7 +1361,7 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
                                 probe,
                                 _clock.Latest,
                                 _timeProvider.GetElapsedTime(holdStarted),
-                                holdRemaining
+                                emptyWait.HoldRemaining
                             );
                             if (stopped)
                                 break;
@@ -1509,35 +1370,24 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
                             continue;
                         lock (_gate)
                         {
-                            // Genuine end-of-run: buffer empty + input complete, reached
-                            // either by the clock hitting frame-end or by the cap (a
-                            // master that stopped short). A recheck never reaches here.
-                            if (_buffer.IsEmpty && _inputComplete)
+                            (_state, var signalDrained) = ClockSelectProtocol.CompleteFrameEndHold(
+                                _state,
+                                holdRechecked,
+                                _buffer.IsEmpty
+                            );
+                            if (signalDrained)
                                 _drained.TrySetResult();
                         }
                         continue;
                     }
-                    // Nothing buffered and more to come. The wait is timed while it can be an
-                    // underrun, so a source that stops delivering is reported rather than
-                    // playing on in silence (#547). It is linked to the recheck token so a
-                    // pause, resume or flush re-evaluates whether it is timed.
-                    TimeSpan? starveAfter;
-                    CancellationToken arrivalRecheck;
-                    lock (_gate)
-                    {
-                        arrivalRecheck = _recheck.Token;
-                        starveAfter = _starvation.Times(_paused, _inputComplete, _presentedEndPts is not null)
-                            ? PacerStarvation.Threshold(_lastPresentedDuration)
-                            : null;
-                        _starvationWait = starveAfter;
-                    }
+
                     bool timedOut = false;
-                    using (var starveTimer = starveAfter is { } after
+                    using (var starveTimer = emptyWait.StarveAfter is { } after
                         ? new CancellationTokenSource(after, _timeProvider)
                         : null)
                     using (var arrivalCts = LinkedCancellation.Create(
                         ct,
-                        arrivalRecheck,
+                        emptyRecheckToken,
                         starveTimer?.Token ?? CancellationToken.None))
                     {
                         try
@@ -1547,38 +1397,32 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
                         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                         {
                             timedOut = starveTimer is { IsCancellationRequested: true }
-                                && !arrivalRecheck.IsCancellationRequested;
+                                && !emptyRecheckToken.IsCancellationRequested;
                         }
                     }
-                    bool starved = false;
+                    bool starved;
                     lock (_gate)
                     {
-                        // Re-checked under the lock: a frame, a pause or the end of input can
-                        // land as the timer fires.
-                        if (timedOut
-                            && _buffer.IsEmpty
-                            && _starvation.Times(_paused, _inputComplete, _presentedEndPts is not null))
-                            (_starvation, starved) = _starvation.TimedOut();
-                        // Reset only if still empty — a frame may have landed
-                        // between Set and here; we want the next iteration to see
-                        // it, not to re-park.
-                        if (_buffer.IsEmpty)
+                        (_state, starved, var resetArrival) = ClockSelectProtocol.CompleteArrivalWait(
+                            _state,
+                            timedOut,
+                            _buffer.IsEmpty
+                        );
+                        if (resetArrival)
                             _arrival.Reset();
                     }
                     if (starved)
                     {
-                        LogStarved(_logger, starveAfter!.Value.TotalMilliseconds);
+                        LogStarved(_logger, emptyWait.StarveAfter!.Value.TotalMilliseconds);
                         Raise(_onStarved, "starved");
                     }
                     continue;
                 }
 
                 // Wait until the earliest buffered frame is due on the master
-                // clock, bounded by the cap. WaitUntilAsync is the same
-                // starvation-immune pull PaceUntil used (ADR-0057 Stage 1). The
-                // wait is linked to a "recheck" token so a concurrent Flush (which
-                // may drain the very frame being waited on) breaks it and forces a
-                // fresh "earliest" pick.
+                // clock, bounded by the cap. Capture paused and recheck token together
+                // under _gate so a concurrent Pause/Resume cannot pair a stale pause flag
+                // with an uncancelled token.
                 bool capFired = false;
                 bool rechecked = false;
                 CancellationToken recheckToken;
@@ -1586,21 +1430,10 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
                 lock (_gate)
                 {
                     recheckToken = _recheck.Token;
-                    paused = _paused;
+                    paused = _state.Paused;
                 }
                 waitSw.Restart();
-                // No cap while paused (#127): the clock is stopped because the user stopped
-                // it, so the frame waits for the resume. Pause and Resume each fire a
-                // recheck, so a wait armed on the other side of either transition is
-                // re-entered here and re-armed against the current state.
-                //
-                // Its own source rather than CancelAfter on the linked one, so the cap is
-                // armed through _timeProvider; CancelAfter always uses the platform queue.
-                //
-                // The loop's waits link their tokens through LinkedCancellation rather than a
-                // linked source, so leaving a cancelled wait never waits for the thread that
-                // cancelled it to finish its callbacks (#785).
-                if (paused || earliest.Value > _clock.Latest)
+                if (paused || turn.EarliestPts > _clock.Latest)
                 {
                     using var cap = CreateCapSource(paused);
                     using var capCts = LinkedCancellation.Create(
@@ -1611,20 +1444,15 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
                     try
                     {
                         await ParkedAwaitAsync(
-                                _clock.WaitUntilAsync(earliest.Value, capCts.Token)
+                                _clock.WaitUntilAsync(turn.EarliestPts, capCts.Token)
                             )
                             .ConfigureAwait(false);
                     }
                     catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                     {
                         if (recheckToken.IsCancellationRequested)
-                            // Flush (or other buffer change) fired — re-evaluate
-                            // from the top; do NOT treat this as a cap/force-present.
                             rechecked = true;
                         else
-                            // The cap fired: the clock did not reach this frame's
-                            // PTS within the bound (misaligned/stalled master).
-                            // Present it anyway rather than buffer forever.
                             capFired = true;
                     }
                 }
@@ -1635,33 +1463,34 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
                 if (rechecked)
                     continue;
 
-                // Select-by-clock under the lock (pure core). On a cap fire,
-                // advance "now" to the earliest PTS so it (the freshest due at
-                // that instant) is presented and anything older is dropped.
-                IVideoFrame? present;
+                IVideoFrame? present = null;
                 Action<StillFrameLanding>? firstFrame = null;
                 dropped.Clear();
                 lock (_gate)
                 {
-                    // A still run can begin after the wait was set up for a frame that a flush has
-                    // drained since. The clock then stands on its target, and would present its
-                    // frame unasked.
-                    var now = capFired ? Max(_clock.Latest, earliest.Value) : _clock.Latest;
-                    present = _still ? null : _buffer.Select(now, dropped);
-                    // Track when the frame we're about to present finishes its
-                    // on-screen display (Pts + Duration). The drain gate above waits
-                    // for the clock to reach this for the LAST frame, so Ended fires
-                    // at true end-of-content (the final frame gets its full display).
-                    if (present is not null)
+                    var outcome = ClockSelectProtocol.EvaluateFrameWaitOutcome(
+                        _state,
+                        turn.EarliestPts,
+                        _clock.Latest,
+                        rechecked,
+                        capFired
+                    );
+                    if (outcome.Kind == FrameWaitOutcomeKind.Select)
                     {
-                        var end = present.Pts + present.Duration;
-                        if (end > _lastFrameEndPts)
-                            _lastFrameEndPts = end;
-                        _presentedEndPts = end;
-                        _presentedPts = present.Pts;
-                        _lastPresentedDuration = present.Duration;
-                        firstFrame = _firstFrame;
-                        _firstFrame = null;
+                        present = _buffer.Select(outcome.SelectNow, dropped);
+                        if (present is not null)
+                        {
+                            (_state, var consumeFirstFrame) = ClockSelectProtocol.RecordFrameSelected(
+                                _state,
+                                present.Pts,
+                                present.Duration
+                            );
+                            if (consumeFirstFrame)
+                            {
+                                firstFrame = _firstFrame;
+                                _firstFrame = null;
+                            }
+                        }
                     }
                 }
 
@@ -1752,7 +1581,7 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
         lock (_gate)
         {
             // A run that plays has begun since the loop looked.
-            if (!_still)
+            if (!_state.Still)
                 return true;
 
             _buffer.TimesInto(times);
@@ -1760,7 +1589,7 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
                 _stillRequest?.Request,
                 CollectionsMarshal.AsSpan(times),
                 presentInFlight: false,
-                _inputComplete
+                _state.InputComplete
             );
             var presents = decision.Action == StillFrameDeliveryAction.Present;
             _buffer.TakeInto(decision.Release + (presents ? 1 : 0), taken);
@@ -1770,10 +1599,16 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
             if (presents)
             {
                 var frame = taken[^1];
-                var end = frame.Pts + frame.Duration;
-                if (end > _lastFrameEndPts)
-                    _lastFrameEndPts = end;
-                _stillShown = (frame.Pts, frame.Duration);
+                _state = ClockSelectProtocol.RecordStillFrameSelected(
+                    _state,
+                    frame.Pts,
+                    frame.Duration,
+                    answersRequest: decision.Answers is not null
+                );
+            }
+            else if (decision.Answers is not null)
+            {
+                _state = ClockSelectProtocol.RecordStillRequestAnsweredNone(_state);
             }
             answer = _stillRequest?.Answer;
             if (decision.Answers is not null)
@@ -2015,14 +1850,18 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
     {
         _shutdownCts.Cancel();
         FailPendingParkWaiters();
+        DisposeStartEffect disposeEffect;
         lock (_gate)
         {
-            _settleHeld = false;
-            _settled.Set();
-            _seekTargetReached.TrySetResult(null);
+            (_state, disposeEffect) = ClockSelectProtocol.BeginDispose(_state);
+            if (disposeEffect.SetSettled)
+                _settled.Set();
+            if (disposeEffect.CompleteSeekTargetNull)
+                _seekTargetReached.TrySetResult(null);
         }
         // Wake a parked loop so it observes cancellation and runs its finally.
-        _arrival.Set();
+        if (disposeEffect.SetArrival)
+            _arrival.Set();
 
         // The loop reports a fault in its delivery through onFaulted and ends without one, and a
         // cancellation the stop asked for is not one, so what the stop returns is what its
@@ -2041,9 +1880,10 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
         Task? flushWait = null;
         lock (_gate)
         {
-            _recheckDisposed = true;
-            _recheck.Dispose();
-            if (_activeFlushes > 0)
+            (_state, var stopEffect) = ClockSelectProtocol.FinishLoopStop(_state);
+            if (stopEffect.DisposeRecheck)
+                _recheck.Dispose();
+            if (stopEffect.AwaitActiveFlushes)
                 flushWait = (_flushesDrained ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
         }
         if (flushWait is not null)
@@ -2054,8 +1894,6 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
 
     /// <summary>How long a dispose waits for the delivery loop before it says what it waits for.</summary>
     internal static TimeSpan DisposeWarningInterval => SlowWorkWarning.DefaultInterval;
-
-    private static TimeSpan Max(TimeSpan a, TimeSpan b) => a >= b ? a : b;
 
     [LoggerMessage(
         Level = LogLevel.Warning,
