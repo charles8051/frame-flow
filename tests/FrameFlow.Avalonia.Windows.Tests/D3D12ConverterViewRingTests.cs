@@ -92,6 +92,73 @@ public sealed class D3D12ConverterViewRingTests
     }
 
     [RequiresD3D12HardwareFact]
+    public void TryResize_SameRing_UpdatesFrameSizeAndResetsSourceWithoutRetiring()
+    {
+        using var source = new SyntheticD3D12Nv12(Width, Height, (x, _) => x % 2 == 0 ? Black : White);
+        var ring = new RingSize(640, 360);
+        using var converter = Build(source, ring);
+        converter.SetSource(new SourceRect(100, 100, 500, 300));
+
+        Assert.True(converter.TryResize(1280, 720, ring, out var retired));
+        Assert.Null(retired);
+        Assert.Equal(1280, converter.Width);
+        Assert.Equal(720, converter.Height);
+        Assert.Equal(ring, converter.Ring);
+        Assert.Equal(SourceRect.Whole(1280, 720), converter.Source);
+    }
+
+    [RequiresD3D12HardwareFact]
+    public void TryResize_NewRing_RetiresOldRingAndUpdatesDimensions()
+    {
+        using var source = new SyntheticD3D12Nv12(Width, Height, (x, _) => x % 2 == 0 ? Black : White);
+        using var converter = Build(source, new RingSize(Width, Height));
+        converter.SetSource(new SourceRect(100, 100, 500, 300));
+
+        var newRing = new RingSize(384, 216);
+        Assert.True(converter.TryResize(1280, 720, newRing, out var retired));
+        using (retired)
+            Assert.NotNull(retired);
+
+        Assert.Equal(1280, converter.Width);
+        Assert.Equal(720, converter.Height);
+        Assert.Equal(newRing, converter.Ring);
+        Assert.Equal(SourceRect.Whole(1280, 720), converter.Source);
+    }
+
+    [RequiresD3D12HardwareFact]
+    public void TryResize_AfterDispose_ReturnsFalse()
+    {
+        using var source = new SyntheticD3D12Nv12(Width, Height, (x, _) => x % 2 == 0 ? Black : White);
+        var converter = Build(source, new RingSize(Width, Height));
+        converter.Dispose();
+
+        Assert.False(converter.TryResize(1280, 720, new RingSize(384, 216), out var retired));
+        Assert.Null(retired);
+    }
+
+    [Fact]
+    public void ShaderBytecode_IsCachedOncePerProcess()
+    {
+        Assert.Same(
+            D3D11Nv12SharedConverter.GetVertexShaderBytecode(),
+            D3D11Nv12SharedConverter.GetVertexShaderBytecode()
+        );
+        Assert.Same(
+            D3D11Nv12SharedConverter.GetPixelShaderBytecode(),
+            D3D11Nv12SharedConverter.GetPixelShaderBytecode()
+        );
+
+        var d3d12Vs1 = D3D12YuvSharedConverter.GetVertexShaderBytecode();
+        var d3d12Vs2 = D3D12YuvSharedConverter.GetVertexShaderBytecode();
+        var d3d12Ps1 = D3D12YuvSharedConverter.GetPixelShaderBytecode();
+        var d3d12Ps2 = D3D12YuvSharedConverter.GetPixelShaderBytecode();
+        Assert.True(d3d12Vs1.Length > 0);
+        Assert.True(d3d12Ps1.Length > 0);
+        Assert.Equal(d3d12Vs1.Span.Length, d3d12Vs2.Span.Length);
+        Assert.Equal(d3d12Ps1.Span.Length, d3d12Ps2.Span.Length);
+    }
+
+    [RequiresD3D12HardwareFact]
     public void Shrunk_AnAlignedTexture_IsReadOnlyWhereTheFrameIs()
     {
         // A D3D12VA 1080p frame decodes into 1088 rows. Here the eight below the frame are white and

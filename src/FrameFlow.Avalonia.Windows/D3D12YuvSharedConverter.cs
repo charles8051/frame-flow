@@ -81,6 +81,21 @@ internal sealed unsafe class D3D12YuvSharedConverter : IViewSizedRing, IDisposab
     // The D3D11 converter's conversion (ADR-0063), with the sample levels, the frame's part of the
     // texture, the part of the frame the ring holds and the frame's matrix (#841) as root constants,
     // so NV12 and P010, and every matrix, share one pipeline.
+    private static readonly Lazy<ReadOnlyMemory<byte>> VertexShaderBytecode = new(
+        () => Compile("VSMain", "vs_5_0"),
+        LazyThreadSafetyMode.ExecutionAndPublication
+    );
+    private static readonly Lazy<ReadOnlyMemory<byte>> PixelShaderBytecode = new(
+        () => Compile("PSMain", "ps_5_0"),
+        LazyThreadSafetyMode.ExecutionAndPublication
+    );
+
+    /// <summary>Cached bytecode for the D3D12 vertex shader (compiled once per process).</summary>
+    internal static ReadOnlyMemory<byte> GetVertexShaderBytecode() => VertexShaderBytecode.Value;
+
+    /// <summary>Cached bytecode for the D3D12 pixel shader (compiled once per process).</summary>
+    internal static ReadOnlyMemory<byte> GetPixelShaderBytecode() => PixelShaderBytecode.Value;
+
     private const string Hlsl = """
         cbuffer Constants : register(b0)
         {
@@ -321,19 +336,26 @@ internal sealed unsafe class D3D12YuvSharedConverter : IViewSizedRing, IDisposab
         Source = SourceRect.Whole(width, height);
 
         _owned.Add(_fenceReached);
+        long started = Stopwatch.GetTimestamp();
+        long deviceDone, shadersDone, pipelineDone, bridgeDone, ringDone;
         try
         {
             using (var resource = Borrow<ID3D12Resource>(texture))
                 _device12 = Own(resource.GetDevice<ID3D12Device>());
             _deviceIdentity = Identity(_device12.NativePointer);
+            deviceDone = Stopwatch.GetTimestamp();
 
             _queue = Own(_device12.CreateCommandQueue(new CommandQueueDescription(CommandListType.Direct)));
             _rootSignature = Own(_device12.CreateRootSignature(RootSignature()));
+            var vs = VertexShaderBytecode.Value;
+            var ps = PixelShaderBytecode.Value;
+            shadersDone = Stopwatch.GetTimestamp();
+
             _pipeline = Own(_device12.CreateGraphicsPipelineState(new GraphicsPipelineStateDescription
             {
                 RootSignature = _rootSignature,
-                VertexShader = Compile("VSMain", "vs_5_0"),
-                PixelShader = Compile("PSMain", "ps_5_0"),
+                VertexShader = vs,
+                PixelShader = ps,
                 BlendState = Vortice.Direct3D12.BlendDescription.Opaque,
                 SampleMask = uint.MaxValue,
                 RasterizerState = Vortice.Direct3D12.RasterizerDescription.CullNone,
@@ -355,6 +377,7 @@ internal sealed unsafe class D3D12YuvSharedConverter : IViewSizedRing, IDisposab
                 list.Close();
                 _slots[i] = new DrawSlot { Allocator = allocator, List = list, FirstDescriptor = 2 * i };
             }
+            pipelineDone = Stopwatch.GetTimestamp();
 
             // The fence the two devices signal in turn, shared so the D3D11 device can open it.
             _fence = Own(_device12.CreateFence(0, Vortice.Direct3D12.FenceFlags.Shared));
@@ -374,9 +397,11 @@ internal sealed unsafe class D3D12YuvSharedConverter : IViewSizedRing, IDisposab
             using (var device5 = device11.QueryInterface<ID3D11Device5>())
             using (var handle = new SafeFileHandle(_device12.CreateSharedHandle(_fence, null, Unnamed), ownsHandle: true))
                 _fenceOn11 = Own(device5.OpenSharedFence<ID3D11Fence>(handle.DangerousGetHandle()));
+            bridgeDone = Stopwatch.GetTimestamp();
 
             _sized = CreateSized(ring);
             _device12.CreateRenderTargetView(_sized.Drawn, null, _rtvHeap.GetCPUDescriptorHandleForHeapStart());
+            ringDone = Stopwatch.GetTimestamp();
         }
         catch
         {
@@ -387,15 +412,23 @@ internal sealed unsafe class D3D12YuvSharedConverter : IViewSizedRing, IDisposab
 
         _logger.LogInformation(
             "D3D12 presenter converter ready (#429): {W}x{H} frames, pixel shader on the decoder's D3D12 device "
-                + "0x{Device:X}, copied by an own D3D11 device into a {N}-buffer {RW}x{RH} shared keyed-mutex ring.",
-            width, height, _deviceIdentity, BufferCount, ring.Width, ring.Height);
+                + "0x{Device:X}, copied by an own D3D11 device into a {N}-buffer {RW}x{RH} shared keyed-mutex ring. "
+                + "Built in {BuildMs:F1} ms: device {DeviceMs:F1}, shaders {ShaderMs:F1}, pipeline {PipelineMs:F1}, "
+                + "bridge {BridgeMs:F1}, ring {RingMs:F1}.",
+            width, height, _deviceIdentity, BufferCount, ring.Width, ring.Height,
+            Stopwatch.GetElapsedTime(started, ringDone).TotalMilliseconds,
+            Stopwatch.GetElapsedTime(started, deviceDone).TotalMilliseconds,
+            Stopwatch.GetElapsedTime(deviceDone, shadersDone).TotalMilliseconds,
+            Stopwatch.GetElapsedTime(shadersDone, pipelineDone).TotalMilliseconds,
+            Stopwatch.GetElapsedTime(pipelineDone, bridgeDone).TotalMilliseconds,
+            Stopwatch.GetElapsedTime(bridgeDone, ringDone).TotalMilliseconds);
     }
 
     /// <summary>The frame's width.</summary>
-    public int Width { get; }
+    public int Width { get; private set; }
 
     /// <summary>The frame's height.</summary>
-    public int Height { get; }
+    public int Height { get; private set; }
 
     /// <summary>The ring's size, and the draw target's (#774).</summary>
     public RingSize Ring { get; private set; }
@@ -558,6 +591,42 @@ internal sealed unsafe class D3D12YuvSharedConverter : IViewSizedRing, IDisposab
                 TryDo(() => buffer.KeyedMutex.ReleaseSync(copied ? 1ul : 0ul));
         }
 
+        return true;
+    }
+
+    /// <summary>
+    /// Updates the converter in place for a frame of another size (#806), resizing its ring only when
+    /// <paramref name="ring"/> differs from <see cref="Ring"/>. The devices, pipeline state, and
+    /// shaders are kept.
+    /// </summary>
+    /// <returns>
+    /// <see langword="true"/> when the converter was updated (with <paramref name="retired"/> set
+    /// to the replaced ring when <paramref name="ring"/> differed from <see cref="Ring"/>);
+    /// <see langword="false"/> when the converter is disposed, lost, or resizing the ring failed,
+    /// leaving the converter unchanged.
+    /// </returns>
+    public bool TryResize(int width, int height, RingSize ring, out IDisposable? retired)
+    {
+        if (_disposed || _deviceLost)
+        {
+            retired = null;
+            return false;
+        }
+
+        if (ring != Ring)
+        {
+            retired = TryResizeRing(ring);
+            if (retired is null)
+                return false;
+        }
+        else
+        {
+            retired = null;
+        }
+
+        Width = width;
+        Height = height;
+        Source = SourceRect.Whole(width, height);
         return true;
     }
 

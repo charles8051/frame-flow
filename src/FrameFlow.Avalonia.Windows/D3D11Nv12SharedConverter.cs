@@ -123,6 +123,21 @@ internal sealed class D3D11Nv12SharedConverter : IViewSizedRing, IDisposable
     // VideoProcessor path set: DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709 → RgbFullG22NoneP709).
     // Input and output share the G22 transfer, so there is no gamma/primary conversion — only
     // the YCbCr→RGB matrix with the limited→full range expansion folded in.
+    private static readonly Lazy<byte[]> VertexShaderBytecode = new(
+        () => CompileShader("VSMain", "vs_4_0"),
+        LazyThreadSafetyMode.ExecutionAndPublication
+    );
+    private static readonly Lazy<byte[]> PixelShaderBytecode = new(
+        () => CompileShader("PSMain", "ps_4_0"),
+        LazyThreadSafetyMode.ExecutionAndPublication
+    );
+
+    /// <summary>Cached bytecode for the D3D11 vertex shader (compiled once per process).</summary>
+    internal static byte[] GetVertexShaderBytecode() => VertexShaderBytecode.Value;
+
+    /// <summary>Cached bytecode for the D3D11 pixel shader (compiled once per process).</summary>
+    internal static byte[] GetPixelShaderBytecode() => PixelShaderBytecode.Value;
+
     private const string Hlsl = """
         cbuffer Constants : register(b0)
         {
@@ -469,8 +484,8 @@ internal sealed class D3D11Nv12SharedConverter : IViewSizedRing, IDisposable
         long deviceDone = Stopwatch.GetTimestamp();
 
         // ── Shader pipeline objects (shared across all ring buffers) on the own device ──
-        _vertexShader = _device.CreateVertexShader(CompileShader("VSMain", "vs_4_0"), null);
-        _pixelShader = _device.CreatePixelShader(CompileShader("PSMain", "ps_4_0"), null);
+        _vertexShader = _device.CreateVertexShader(VertexShaderBytecode.Value, null);
+        _pixelShader = _device.CreatePixelShader(PixelShaderBytecode.Value, null);
         long shadersDone = Stopwatch.GetTimestamp();
 
         _sampler = _device.CreateSamplerState(
