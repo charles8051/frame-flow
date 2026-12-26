@@ -446,7 +446,6 @@ public sealed partial class AvaloniaVideoSink
     string? IClaimableSink.Claimant => _claims.Claimant;
 
     /// <inheritdoc />
-    long IClaimableSink.ClaimOrder => _claims.ClaimOrder;
 
     /// <inheritdoc />
     /// <remarks>

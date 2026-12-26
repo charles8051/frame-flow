@@ -116,7 +116,8 @@ public sealed class FanOutVideoSinkClaimTests
 
         var order = SinkClaimSet.InClaimOrder([outer]);
 
-        Assert.Equal([v1, v2, v3], order.OfType<ClaimableRecordingSink>());
+        Assert.Equal([v3, v2, v1], order.OfType<ClaimableRecordingSink>());
+        Assert.Equal(order, SinkClaimSet.InClaimOrder([v1, v2, v3, outer]));
         Assert.DoesNotContain(order, sink => sink is FanOutVideoSink);
     }
 
@@ -225,7 +226,6 @@ public sealed class FanOutVideoSinkClaimTests
 
         public string? Claimant => _claims.Claimant;
 
-        public long ClaimOrder => _claims.ClaimOrder;
 
         public ValueTask PresentAsync(IVideoFrame frame, CancellationToken ct)
         {

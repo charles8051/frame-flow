@@ -138,5 +138,4 @@ internal sealed class ClaimableRecordingSink(string name, List<string>? log = nu
 
     public string? Claimant => _claims.Claimant;
 
-    public long ClaimOrder => _claims.ClaimOrder;
 }

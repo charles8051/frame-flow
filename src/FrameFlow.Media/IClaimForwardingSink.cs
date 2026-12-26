@@ -17,9 +17,7 @@ namespace FrameFlow.Media;
 /// </para>
 /// <para>
 /// The forwarding sink's own <see cref="IClaimableSink.TryClaim"/> claims
-/// <see cref="ClaimTargets"/> through <see cref="SinkClaimSet"/>. The
-/// <see cref="IClaimableSink.ClaimOrder"/> it reports is its own, from a
-/// <see cref="SinkClaimGate"/> or the same sequence, and a claim set never uses it. A forwarding
+/// <see cref="ClaimTargets"/> through <see cref="SinkClaimSet"/>. A forwarding
 /// sink that guards state of its own lists a claimable for that state among its targets, as
 /// <see cref="FanOutVideoSink"/> lists one that refuses a claim once it is disposed.
 /// </para>

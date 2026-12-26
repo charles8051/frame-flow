@@ -25,9 +25,9 @@ public sealed class SinkClaimSetTests
 
         Assert.NotNull(claims);
         Assert.Null(held);
-        Assert.Equal(["first", "second"], log);
-        Assert.Equal([first, second], SinkClaimSet.InClaimOrder([second, first]));
-        Assert.Equal([first, second], SinkClaimSet.InClaimOrder([first, second]));
+        Assert.Equal([second, first], SinkClaimSet.InClaimOrder([second, first]));
+        Assert.Equal([second, first], SinkClaimSet.InClaimOrder([first, second]));
+        Assert.Equal(["second", "first"], log);
     }
 
     [Fact]
@@ -104,7 +104,7 @@ public sealed class SinkClaimSetTests
         var second = new ForwardingSink(v2, v3);
 
         Assert.Equal([v1, v2, audio], SinkClaimSet.InClaimOrder([first, audio]));
-        Assert.Equal([v2, v3, audio], SinkClaimSet.InClaimOrder([audio, second]));
+        Assert.Equal([v2, audio, v3], SinkClaimSet.InClaimOrder([audio, second]));
     }
 
     [Fact]
@@ -160,7 +160,6 @@ public sealed class SinkClaimSetTests
 
         public string? Claimant => null;
 
-        public long ClaimOrder => _gate.ClaimOrder;
     }
 
     /// <summary>A claimable sink that records each claim it grants, in order, to a shared log.</summary>
@@ -178,7 +177,6 @@ public sealed class SinkClaimSetTests
 
         public string? Claimant => _gate.Claimant;
 
-        public long ClaimOrder => _gate.ClaimOrder;
 
         public ValueTask DisposeAsync()
         {

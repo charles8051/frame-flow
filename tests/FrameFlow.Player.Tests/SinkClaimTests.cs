@@ -253,7 +253,6 @@ public sealed class SinkClaimTests
 
         public string? Claimant => _claims.Claimant;
 
-        public long ClaimOrder => _claims.ClaimOrder;
 
         public ValueTask PresentAsync(IAudioBuffer buffer, CancellationToken ct)
         {
