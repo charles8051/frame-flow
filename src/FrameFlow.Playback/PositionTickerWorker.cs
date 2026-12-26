@@ -74,7 +74,7 @@ internal sealed partial class PositionTickerWorker : IStateBoundWorker
         try
         {
             using var timer = new PeriodicTimer(TickInterval, _timeProvider);
-            while (await timer.WaitForNextTickAsync(cancellationToken))
+            while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
             {
                 _positionTickSubject.OnNext(_clock.Position);
 

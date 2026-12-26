@@ -138,6 +138,7 @@ internal sealed class PlaylistSessionFactory : IPlaybackSessionFactory, IDisposa
     public IPlaybackSession CreateSession(IPlaybackClock clock, SessionCallbacks callbacks)
     {
         ArgumentNullException.ThrowIfNull(clock);
+        (_itemFactory as SubstrateSessionFactory)?.ResetSinkFailures();
 
         return new PlaylistSession(
             _coordinator,

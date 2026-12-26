@@ -54,4 +54,11 @@ internal sealed class VideoSinkFailures
         lock (_gate)
             _run = _run.Presented();
     }
+
+    /// <summary>Resets consecutive failures (e.g. on item reload) while keeping report throttling.</summary>
+    internal void Reset()
+    {
+        lock (_gate)
+            _run = _run.Reset();
+    }
 }

@@ -389,15 +389,6 @@ internal sealed class PlaylistMediaPlayerCore : IMediaPlayer
             (failures ??= []).Add(ex);
         }
 
-        switch (failures)
-        {
-            case null:
-                break;
-            case [var one]:
-                ExceptionDispatchInfo.Throw(one);
-                break;
-            default:
-                throw new AggregateException(failures);
-        }
+        WorkScope.ThrowIfAny(failures);
     }
 }

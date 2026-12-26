@@ -2338,16 +2338,7 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
 
         // What the seek's cancellation and the ticker's stops threw and what the loop and the seek
         // runners ended with, once everything is torn down (ADR-0086, decision 3.4).
-        switch (failures)
-        {
-            case []:
-                break;
-            case [var one]:
-                ExceptionDispatchInfo.Throw(one);
-                break;
-            default:
-                throw new AggregateException(failures);
-        }
+        WorkScope.ThrowIfAny(failures);
     }
 
     /// <summary>

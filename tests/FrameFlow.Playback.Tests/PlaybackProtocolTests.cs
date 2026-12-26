@@ -327,7 +327,6 @@ public class PlaybackProtocolTests
     {
         PlaybackTrigger[] rejected =
         [
-            PlaybackTrigger.Play,
             PlaybackTrigger.Seek,
             PlaybackTrigger.BufferReady,
             PlaybackTrigger.HeadersReceived,
@@ -656,6 +655,7 @@ public class PlaybackProtocolTests
         [(InternalPlaybackState.Paused, PlaybackTrigger.Unload)] = Always,
         [(InternalPlaybackState.Paused, PlaybackTrigger.FatalError)] = Always,
 
+        [(InternalPlaybackState.Playing, PlaybackTrigger.Play)] = Always,
         [(InternalPlaybackState.Playing, PlaybackTrigger.LastFrameRendered)] = Always,
         [(InternalPlaybackState.Playing, PlaybackTrigger.Pause)] = Always,
         [(InternalPlaybackState.Playing, PlaybackTrigger.BufferUnderrun)] = Always,
