@@ -456,6 +456,40 @@ public sealed class ChromeReattachTests
         }
     }
 
+    // ── Volume control ───────────────────────────────────────────────────────
+
+    [AvaloniaFact]
+    public void VolumeControl_FollowsOnAttach_DropsOnDetach_AndRefreshesOnReturn()
+    {
+        var transport = new FakeTransport();
+        var control = new FrameFlowVolumeControl { Transport = transport };
+        var window = Show(control);
+        try
+        {
+            Assert.Equal(1, transport.VolumeChangedSubject.Count);
+            Assert.Equal(1, transport.MutedChangedSubject.Count);
+
+            Detach(window, control);
+            Assert.Equal(0, transport.VolumeChangedSubject.Count);
+            Assert.Equal(0, transport.MutedChangedSubject.Count);
+
+            transport.SetVolume(0.3f);
+            transport.SetMuted(true);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(1.0, control.Children.OfType<Slider>().Single().Value, precision: 3);
+
+            Attach(window, control);
+            Assert.Equal(1, transport.VolumeChangedSubject.Count);
+            Assert.Equal(1, transport.MutedChangedSubject.Count);
+            Assert.Equal(0.3, control.Children.OfType<Slider>().Single().Value, precision: 3);
+            Assert.Equal(true, control.Children.OfType<ToggleButton>().Single().IsChecked);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
     // ── Seek bar ─────────────────────────────────────────────────────────────
     // A Value the test writes stands in for a drag: the bar seeks it, and the fake records the
     // seek before the write returns. The bar's own writes are suppressed and seek nothing.
@@ -783,6 +817,8 @@ public sealed class ChromeReattachTests
     {
         public Subject<PlaybackState> StateChangedSubject { get; } = new();
         public Subject<StateTransition<RepeatMode>> RepeatModeChangedSubject { get; } = new();
+        public Subject<float> VolumeChangedSubject { get; } = new();
+        public Subject<bool> MutedChangedSubject { get; } = new();
 
         public PlaybackState State { get; set; } = PlaybackState.Paused;
         public RepeatMode RepeatMode { get; set; }
@@ -829,6 +865,8 @@ public sealed class ChromeReattachTests
         {
             StateChangedSubject.Dispose();
             RepeatModeChangedSubject.Dispose();
+            VolumeChangedSubject.Dispose();
+            MutedChangedSubject.Dispose();
         }
 
         /// <summary>The targets of the seeks asked of it, in order.</summary>
@@ -839,9 +877,23 @@ public sealed class ChromeReattachTests
 
         public TimeSpan Position => TimeSpan.Zero;
         public TimeSpan Duration => TimeSpan.Zero;
-        public bool SupportsVolumeControl => false;
+        public bool SupportsVolumeControl => true;
         public float Volume { get; set; } = 1.0f;
         public bool Muted { get; set; }
+        public IObservable<float> VolumeChanged => VolumeChangedSubject;
+        public IObservable<bool> MutedChanged => MutedChangedSubject;
+
+        public void SetVolume(float value)
+        {
+            Volume = value;
+            VolumeChangedSubject.OnNext(value);
+        }
+
+        public void SetMuted(bool value)
+        {
+            Muted = value;
+            MutedChangedSubject.OnNext(value);
+        }
 
         public IObservable<TimeSpan> PositionTick { get; } = new Subject<TimeSpan>();
         public IObservable<LoopRestarted> LoopRestarted { get; } = new Subject<LoopRestarted>();

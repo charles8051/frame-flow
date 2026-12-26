@@ -131,6 +131,27 @@ public sealed class FrameFlowVolumeControlTests
         Assert.Equal(false, MuteButton(control).IsChecked);
     }
 
+    [AvaloniaFact]
+    public void ExternalVolumeAndMuteChanges_UpdateUiWithoutRefresh()
+    {
+        var transport = new FakeTransport { SupportsVolumeControl = true };
+        var control = new FrameFlowVolumeControl { Transport = transport };
+
+        transport.Volume = 0.25f;
+        global::Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        Assert.Equal(0.25, SliderOf(control).Value, precision: 3);
+        Assert.Equal("25%", LabelOf(control).Text);
+
+        transport.Muted = true;
+        global::Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        Assert.Equal(true, MuteButton(control).IsChecked);
+        Assert.Equal("mute", LabelOf(control).Text);
+        Assert.Equal("🔇", MuteButton(control).Content);
+    }
+
+    private static TextBlock LabelOf(FrameFlowVolumeControl c) =>
+        c.Children.OfType<TextBlock>().Single();
+
     private static ToggleButton MuteButton(FrameFlowVolumeControl c) =>
         c.Children.OfType<ToggleButton>().Single();
 
@@ -143,9 +164,38 @@ public sealed class FrameFlowVolumeControlTests
     /// </summary>
     private sealed class FakeTransport : IMediaTransport
     {
+        private readonly Subject<float> _volumeChanged = new();
+        private readonly Subject<bool> _mutedChanged = new();
+        private float _volume = 1.0f;
+        private bool _muted;
+
         public bool SupportsVolumeControl { get; init; }
-        public float Volume { get; set; } = 1.0f;
-        public bool Muted { get; set; }
+        public float Volume
+        {
+            get => _volume;
+            set
+            {
+                if (_volume == value)
+                    return;
+                _volume = value;
+                _volumeChanged.OnNext(value);
+            }
+        }
+
+        public bool Muted
+        {
+            get => _muted;
+            set
+            {
+                if (_muted == value)
+                    return;
+                _muted = value;
+                _mutedChanged.OnNext(value);
+            }
+        }
+
+        public IObservable<float> VolumeChanged => _volumeChanged;
+        public IObservable<bool> MutedChanged => _mutedChanged;
 
         public PlaybackState State => PlaybackState.Idle;
         public TimeSpan Position => TimeSpan.Zero;
@@ -182,6 +232,28 @@ public sealed class FrameFlowVolumeControlTests
             Task.FromResult(Result.Ok());
 
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class Subject<T> : IObservable<T>
+    {
+        private readonly List<IObserver<T>> _observers = [];
+
+        public IDisposable Subscribe(IObserver<T> observer)
+        {
+            _observers.Add(observer);
+            return new Subscription(() => _observers.Remove(observer));
+        }
+
+        public void OnNext(T value)
+        {
+            foreach (var observer in _observers.ToArray())
+                observer.OnNext(value);
+        }
+
+        private sealed class Subscription(Action dispose) : IDisposable
+        {
+            public void Dispose() => dispose();
+        }
     }
 
     private sealed class Never<T> : IObservable<T>

@@ -120,6 +120,63 @@ public sealed class VolumeControlDiscoveryTests
         Assert.Equal(1.0f, player.Volume);
     }
 
+    [Fact]
+    public async Task VolumeChanged_FiresOnlyOnEffectiveChange_AndCompletesOnDispose()
+    {
+        var sink = new GainAudioSink();
+        var seen = new List<float>();
+        var completed = false;
+        var player = NewPlayer(sink);
+        using var sub = player.VolumeChanged.Subscribe(new DelegateObserver<float>(seen.Add, () => completed = true));
+
+        player.Volume = 1.0f; // unchanged
+        Assert.Empty(seen);
+
+        player.Volume = 0.5f;
+        player.Volume = 0.5f; // unchanged
+        Assert.Throws<ArgumentOutOfRangeException>(() => player.Volume = float.NaN);
+        player.Volume = 0.2f;
+
+        Assert.Equal([0.5f, 0.2f], seen);
+
+        await player.DisposeAsync();
+        Assert.True(completed);
+        Assert.Throws<ObjectDisposedException>(() => player.VolumeChanged.Subscribe(new DelegateObserver<float>(_ => { })));
+    }
+
+    [Fact]
+    public async Task VolumeAndMutedChanged_FireOnDetachedWrites_OnlyWhenChanged()
+    {
+        var volumes = new List<float>();
+        var mutes = new List<bool>();
+        var muteCompleted = false;
+        var player = NewPlayer(new GainlessAudioSink());
+        using var vSub = player.VolumeChanged.Subscribe(new DelegateObserver<float>(volumes.Add));
+        using var mSub = player.MutedChanged.Subscribe(new DelegateObserver<bool>(mutes.Add, () => muteCompleted = true));
+
+        player.Volume = 1.0f;
+        player.Volume = 0.3f;
+        player.Volume = 0.3f;
+        Assert.Throws<ArgumentOutOfRangeException>(() => player.Volume = -0.1f);
+        player.Muted = false;
+        player.Muted = true;
+        player.Muted = true;
+        player.Muted = false;
+
+        Assert.Equal([0.3f], volumes);
+        Assert.Equal([true, false], mutes);
+
+        await player.DisposeAsync();
+        Assert.True(muteCompleted);
+    }
+
+    private sealed class DelegateObserver<T>(Action<T> onNext, Action? onCompleted = null) : IObserver<T>
+    {
+        public void OnNext(T value) => onNext(value);
+        public void OnError(Exception error) { }
+        public void OnCompleted() => onCompleted?.Invoke();
+    }
+
     private static PlaylistMediaPlayerCore NewPlayer(IAudioSink? audioSink) =>
         new(
             new StubController(),
@@ -153,7 +210,16 @@ public sealed class VolumeControlDiscoveryTests
     /// <summary>A sink that owns a gain stage.</summary>
     private sealed class GainAudioSink : IAudioSink, IVolumeControl
     {
-        public float Volume { get; set; } = 1.0f;
+        private float _volume = 1.0f;
+
+        public float Volume
+        {
+            get => _volume;
+            set => _volume = float.IsNaN(value) || value < 0f
+                ? throw new ArgumentOutOfRangeException(nameof(value))
+                : value;
+        }
+
         public bool Muted { get; set; }
 
         public ValueTask PresentAsync(IAudioBuffer buffer, CancellationToken ct)

@@ -80,6 +80,11 @@ internal sealed class PlaylistMediaPlayerCore : IMediaPlayer
     // IVolumeControl, otherwise keep the write locally so the getters
     // round-trip for UI that reads the value back.
     private readonly IVolumeControl? _volumeControl;
+    private readonly object _volumeGate = new();
+#pragma warning disable CA2213 // Disposed in TearDownAsync via FaultCollector.
+    private readonly PlaybackSubject<float> _volumeChanged = new();
+    private readonly PlaybackSubject<bool> _mutedChanged = new();
+#pragma warning restore CA2213
     private float _detachedVolume = 1.0f;
 
     // Validation is the sink's contract, not the player's, but a write that
@@ -98,27 +103,65 @@ internal sealed class PlaylistMediaPlayerCore : IMediaPlayer
 
     public bool SupportsVolumeControl => _volumeControl is not null;
 
+    public IObservable<float> VolumeChanged => _volumeChanged;
+
+    public IObservable<bool> MutedChanged => _mutedChanged;
+
     public float Volume
     {
-        get => _volumeControl?.Volume ?? _detachedVolume;
+        get => _volumeControl?.Volume ?? Volatile.Read(ref _detachedVolume);
         set
         {
-            if (_volumeControl is not null)
-                _volumeControl.Volume = value;
-            else
-                _detachedVolume = ValidatedVolume(value);
+            float current;
+            bool changed;
+            lock (_volumeGate)
+            {
+                float previous = _volumeControl?.Volume ?? _detachedVolume;
+                if (_volumeControl is not null)
+                {
+                    _volumeControl.Volume = value;
+                    current = _volumeControl.Volume;
+                }
+                else
+                {
+                    current = ValidatedVolume(value);
+                    _detachedVolume = current;
+                }
+
+                changed = current != previous;
+            }
+
+            if (changed)
+                _volumeChanged.OnNext(current);
         }
     }
 
     public bool Muted
     {
-        get => _volumeControl?.Muted ?? _detachedMuted;
+        get => _volumeControl?.Muted ?? Volatile.Read(ref _detachedMuted);
         set
         {
-            if (_volumeControl is not null)
-                _volumeControl.Muted = value;
-            else
-                _detachedMuted = value;
+            bool current;
+            bool changed;
+            lock (_volumeGate)
+            {
+                bool previous = _volumeControl?.Muted ?? _detachedMuted;
+                if (_volumeControl is not null)
+                {
+                    _volumeControl.Muted = value;
+                    current = _volumeControl.Muted;
+                }
+                else
+                {
+                    current = value;
+                    _detachedMuted = current;
+                }
+
+                changed = current != previous;
+            }
+
+            if (changed)
+                _mutedChanged.OnNext(current);
         }
     }
 
@@ -359,6 +402,8 @@ internal sealed class PlaylistMediaPlayerCore : IMediaPlayer
         var failures = new FaultCollector();
         await failures.RunAsync(() => _controller.DisposeAsync()).ConfigureAwait(false);
         failures.Run(_coordinator.Dispose);
+        failures.Run(_volumeChanged.Dispose);
+        failures.Run(_mutedChanged.Dispose);
         failures.ThrowIfAny();
     }
 }
