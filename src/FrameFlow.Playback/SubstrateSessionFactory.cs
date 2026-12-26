@@ -157,6 +157,7 @@ internal sealed class SubstrateSessionFactory
             _loggerFactory
         )
         {
+            LatenessRecovery = _openSettings.LatenessRecovery,
             DeviceCache = _deviceCache,
             Detached = detached,
         };
