@@ -110,40 +110,25 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
     [System.Diagnostics.CodeAnalysis.SuppressMessage(
         "Reliability", "CA2213", Justification = "Disposed by FinishTeardownAsync, which StopPresenting hands it to.")]
     private D3D12YuvSharedConverter? _d3d12Converter;
+    [System.Diagnostics.CodeAnalysis.SuppressMessage(
+        "Reliability", "CA2213", Justification = "Disposed by FinishTeardownAsync, which StopPresenting hands it to.")]
     private D3D11BgraUploader? _cpuUploader; // CPU upload fallback source
-    private bool? _activeIsGpu; // which source the imported[] ring is currently bound to
+
+    // Pure non-COM choreography state (converter backend, ring cursor/size, super-resolution
+    // settle/status, ring-settle hysteresis, in-flight conversion ID, redraw coalescing,
+    // frame geometry, and one-shot log latches). UI thread only.
+    private CompositionInteropState _driver = CompositionInteropState.Initial(D3D11Nv12SharedConverter.BufferCount);
 
     private readonly ICompositionImportedGpuImage?[] _imported =
         new ICompositionImportedGpuImage?[D3D11Nv12SharedConverter.BufferCount];
     private readonly Task?[] _presentTasks = new Task?[D3D11Nv12SharedConverter.BufferCount];
-    private int _nextBuffer;
-    private int _videoWidth;
-    private int _videoHeight;
-
-    // ── Driver super resolution (#560). UI thread only, except the status. ──
-    private bool _driverSuperResolution;
-    private bool _superResolutionToggled;
-    private bool _superResolutionFailed;
-    private OutputSettle _outputSettle;
-    private int _superResolutionStatus; // a SuperResolutionStatus, read from any thread
-    private nint _vendorDevice;
-    private uint _vendorId;
+    private int _superResolutionStatus; // a SuperResolutionStatus, mirrored for cross-thread reads
 
     // How long a new output has to be wanted, unchanged, before the converter is rebuilt for it.
     private static readonly long OutputSettleTicks = Stopwatch.Frequency / 5;
 
-    // ── The view-sized ring (#767). UI thread only. ──
-    private RingSettle _ringSettle;
-    private bool _redrawPosted;
-    private bool _redrawing; // a redraw of the frame presented last: its commit is not announced again
-
     // How long a smaller ring has to be wanted, unchanged, before the ring shrinks to it.
     private static readonly TimeSpan RingShrinkHold = TimeSpan.FromMilliseconds(500);
-
-    // How the frames are meant to be shown (#542): the layout fits the display shape and turns
-    // the surface upright. UI thread only, like the size above.
-    private SampleAspectRatio _videoShape = SampleAspectRatio.Square;
-    private VideoRotation _videoRotation;
 
     // ── Two-stage present accounting (ADR-0064 §Observability) ────────────────
     // _framesPresented counts at ENQUEUE: the frame's UpdateWithKeyedMutexAsync hand-off was
@@ -165,12 +150,6 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
     // hand-off). -1 = none yet. Pairs with _framesCommitted for the
     // ADR-0064 §Observability "output stalled" view.
     private long _lastCommittedAtUtcTicks = -1;
-
-    private bool _loggedGpuLive;
-    private bool _loggedD3D12Live;
-    private bool _loggedCpuLive;
-    private bool _warnedUnpresentable;
-    private bool _warnedPresentFailure;
 
     // Where the view is in its life, its binding number with it; the pure core decides every
     // move (ADR-0085). Only the UI thread moves it, and only under _presentGate, so work that
@@ -241,11 +220,8 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
     private readonly PresenterTickMeter _tickMeter = new(Stopwatch.Frequency);
 
     // The present whose conversion runs on the thread pool, from the UI thread's decisions to its
-    // hand-off to the compositor (#781). At most one per view: a frame that arrives meanwhile waits
-    // in the sink, which keeps the newest, and nothing on the UI thread touches the producers until
-    // it has run. UI thread only.
+    // hand-off to the compositor (#781). At most one per view; _driver.ActiveConvertId tracks it.
     private ConvertJob? _converting;
-    private bool _redrawAfterConvert;
 
     // How long the last conversion took, in Stopwatch ticks; -1 before the first. Read from any thread.
     private long _lastConvertTicks = -1;
@@ -488,15 +464,13 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
     /// </remarks>
     public bool DriverSuperResolution
     {
-        get => _driverSuperResolution;
+        get => _driver.DriverSuperResolution;
         set
         {
-            if (_driverSuperResolution == value)
-                return;
-            _driverSuperResolution = value;
-            _superResolutionToggled = true;
-            if (!value)
-                Volatile.Write(ref _superResolutionStatus, (int)SuperResolutionStatus.Off);
+            (_driver, var changed, var statusToWrite) =
+                CompositionInteropDriver.SetDriverSuperResolution(_driver, value);
+            if (changed && statusToWrite is { } status)
+                Volatile.Write(ref _superResolutionStatus, (int)status);
         }
     }
 
@@ -1137,14 +1111,8 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
         lock (_presentGate)
             _presentPosted = false;
 
-        // Leave the frame pending rather than taking it: Present would drop it. Before the view
-        // presents, and until the compositor side of this attachment is ready, the sink keeps the
-        // newest frame, or none, by its own rule; the attach and the interop's readiness sweep it.
-        if (!_lifecycle.Presents || _interop is null || _surface is null)
-            return;
-
         // A conversion in flight presents first; its completion sweeps the sink again (#781).
-        if (_converting is not null)
+        if (!CompositionInteropDriver.TryBeginPresentPending(_driver, _lifecycle.Presents, _interop is not null && _surface is not null))
             return;
 
         var entered = Stopwatch.GetTimestamp();
@@ -1225,87 +1193,6 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
     }
 
     private void OnStallRecovered(PresenterRecoveryInfo info) => PresenterRecovered?.Invoke(this, info);
-
-    /// <summary>What to do with the cached GPU converter for an incoming frame (ADR-0064).</summary>
-    internal enum ConverterAction
-    {
-        /// <summary>Reuse the cached converter as-is.</summary>
-        Reuse = 0,
-        /// <summary>Device-loss (TDR / DEVICE_REMOVED) was observed — drop + rebuild it (step 6 guard).</summary>
-        RebuildForDeviceLoss = 1,
-        /// <summary>
-        /// The incoming frame's decode device differs from the one the converter is bound to — a
-        /// warm-sink player swap. The converter owns its own device (ADR-0064 Decision 2), so it
-        /// <b>rebinds its decode bridge in place</b> rather than being rebuilt; the ring and its
-        /// compositor imports stay warm. (Only if that in-place rebind fails does the presenter
-        /// fall back to a full rebuild.)
-        /// </summary>
-        RebindDecodeDevice = 2,
-        /// <summary>
-        /// The incoming frame's dimensions differ from the cached converter's, and the converter
-        /// cannot be resized: it is in the video processor mode, or the sample format changed too.
-        /// The ring + staging textures are sized by the frame, so a resolution change <b>cannot</b>
-        /// be an in-place rebind (the per-frame copy Box and the BGRA ring would be the wrong size).
-        /// Takes priority over a device change, since a mixed-resolution playlist swap changes both
-        /// at once.
-        /// </summary>
-        RebuildForResolutionChange = 3,
-        /// <summary>
-        /// The incoming frame's sample format differs from the one the converter was built for, as
-        /// when an 8-bit item follows a 10-bit one (#559). The staging texture and its plane views
-        /// are built for one format, so the converter is rebuilt. Takes priority over a device change.
-        /// </summary>
-        RebuildForFormatChange = 4,
-        /// <summary>
-        /// The incoming frame's dimensions differ from the cached converter's, in the same sample
-        /// format, and the converter is in the shader mode. It replaces its staging texture, ring and
-        /// decode bridge at the new size and keeps its device and shader pipeline. A device change
-        /// at the same boundary is covered, since the new bridge opens on the frame's device.
-        /// </summary>
-        ResizeInPlace = 5,
-    }
-
-    /// <summary>
-    /// Pure decision for how to handle the cached zero-copy converter for an incoming frame
-    /// (ADR-0064): reuse it, rebuild it after device-loss, resize or rebuild it on a resolution
-    /// change, or rebind its decode bridge after a same-size warm-sink player swap. Priority is
-    /// device-loss, then resolution change (the ring/staging are sized by the frame, so a rebind
-    /// cannot serve it), then a same-size device change (rebind in place). A resolution change
-    /// resizes in place when <paramref name="cachedResizable"/> and the format is unchanged, and
-    /// rebuilds otherwise. A <paramref name="frameDevice"/> of <see cref="nint.Zero"/>
-    /// means the frame's device identity is unknown (chain unavailable) and is never treated as a
-    /// mismatch — reuse rather than thrash on missing telemetry. A format change rebuilds after a
-    /// resolution change; a null format, as the D3D12 converter passes since it reads the format
-    /// per frame, is never a change. Extracted as a static so the swap-detection logic is
-    /// unit-testable without a GPU.
-    /// </summary>
-    internal static ConverterAction EvaluateConverterAction(
-        bool hasCached, nint cachedDevice, bool cachedDeviceLost, nint frameDevice,
-        int cachedWidth, int cachedHeight, int frameWidth, int frameHeight,
-        FrameFlow.Media.PixelFormat? cachedFormat = null, FrameFlow.Media.PixelFormat? frameFormat = null,
-        bool cachedResizable = false)
-    {
-        if (!hasCached)
-            return ConverterAction.Reuse;
-        if (cachedDeviceLost)
-            return ConverterAction.RebuildForDeviceLoss;
-        bool formatChanged = cachedFormat is { } built && frameFormat is { } arriving && built != arriving;
-        // A resolution change cannot be served by a rebind, whatever the device: the converter's ring
-        // + staging textures and the per-frame copy Box are sized by the frame. Checked before the
-        // device change so a mixed-resolution swap (new device AND new size) resizes or rebuilds
-        // rather than rebinding onto a wrong-sized ring.
-        if (frameWidth != cachedWidth || frameHeight != cachedHeight)
-        {
-            return cachedResizable && !formatChanged
-                ? ConverterAction.ResizeInPlace
-                : ConverterAction.RebuildForResolutionChange;
-        }
-        if (formatChanged)
-            return ConverterAction.RebuildForFormatChange;
-        if (frameDevice != nint.Zero && cachedDevice != frameDevice)
-            return ConverterAction.RebindDecodeDevice;
-        return ConverterAction.Reuse;
-    }
 
     // ── Composition / interop setup ────────────────────────────────
     // Runs once per attachment, from StartPresenting: once the view is initialized, attached (the
@@ -1399,7 +1286,9 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
             return;
 
         var b = Bounds;
-        var placement = VideoPlacement.Of(Placement, b.Width, b.Height, _videoWidth, _videoHeight, _videoShape, _videoRotation);
+        var videoWidth = _driver.Present.VideoWidth;
+        var videoHeight = _driver.Present.VideoHeight;
+        var placement = VideoPlacement.Of(Placement, b.Width, b.Height, videoWidth, videoHeight, _driver.VideoShape, _driver.VideoRotation);
         if (placement.IsEmpty)
         {
             _surfaceVisual.Size = new Vector(b.Width, b.Height);
@@ -1410,8 +1299,8 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
 
         // The part of the frame the ring holds, drawn where the whole placed frame would draw it.
         var converter = RingConverter;
-        var source = converter?.Source ?? SourceRect.Whole(_videoWidth, _videoHeight);
-        var shown = placement.Shown(source.X, source.Y, source.Width, source.Height, _videoWidth, _videoHeight);
+        var source = converter?.Source ?? SourceRect.Whole(videoWidth, videoHeight);
+        var shown = placement.Shown(source.X, source.Y, source.Width, source.Height, videoWidth, videoHeight);
         double x = shown.DrawX, y = shown.DrawY;
         double w = shown.DrawWidth, h = shown.DrawHeight;
 
@@ -1420,7 +1309,7 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
         // pixel. A ring of another size, mid-resize or held to the frame's size, is scaled as
         // before, and so is a quarter turn, which moves the corner the snap aligns.
         double scaling = RenderScaling;
-        if (_videoRotation is VideoRotation.None or VideoRotation.Clockwise180
+        if (_driver.VideoRotation is VideoRotation.None or VideoRotation.Clockwise180
             && converter is not null
             && SuperResolutionPolicy.TargetSize(w, h, scaling) == (converter.Ring.Width, converter.Ring.Height))
         {
@@ -1444,48 +1333,13 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
     /// size.
     /// </summary>
     private IViewSizedRing? RingConverter =>
-        _activeIsGpu != false && ((IViewSizedRing?)_gpuConverter ?? _d3d12Converter) is { } c
-            && c.Width == _videoWidth && c.Height == _videoHeight
+        _driver.Present.ActiveIsGpu != false && ((IViewSizedRing?)_gpuConverter ?? _d3d12Converter) is { } c
+            && c.Width == _driver.Present.VideoWidth && c.Height == _driver.Present.VideoHeight
             ? c
             : null;
 
-    /// <summary>The ring a view of the current layout wants for a frame (#767).</summary>
-    /// <param name="Source">The part of the frame the view shows, in coded pixels.</param>
-    /// <param name="Wanted">The ring's size for it, or null when nothing shows.</param>
-    /// <param name="Cap">The largest ring for it: its coded size.</param>
-    internal readonly record struct RingPlan(SourceRect Source, RingSize? Wanted, RingSize Cap)
-    {
-        /// <summary>The ring to build at once, with no hysteresis: as wanted, or the cap when nothing shows.</summary>
-        public RingSize Immediate => Wanted ?? Cap;
-    }
-
-    /// <summary>
-    /// The ring a <paramref name="boundsWidth"/> x <paramref name="boundsHeight"/> view placing by
-    /// <paramref name="mode"/> on a display scaled by <paramref name="scaling"/> wants for a
-    /// <paramref name="frameWidth"/> x <paramref name="frameHeight"/> frame (#767). Pure.
-    /// </summary>
-    internal static RingPlan PlanRing(
-        VideoPlacementMode mode,
-        double boundsWidth,
-        double boundsHeight,
-        double scaling,
-        int frameWidth,
-        int frameHeight,
-        SampleAspectRatio sampleAspectRatio,
-        VideoRotation rotation)
-    {
-        var visible = VideoPlacement.Of(mode, boundsWidth, boundsHeight, frameWidth, frameHeight, sampleAspectRatio, rotation)
-            .Visible(boundsWidth, boundsHeight, frameWidth, frameHeight);
-        var source = visible.IsEmpty
-            ? SourceRect.Whole(frameWidth, frameHeight)
-            : new SourceRect(visible.SourceX, visible.SourceY, visible.SourceWidth, visible.SourceHeight);
-        var cap = ViewSizedRingPolicy.Cap(source, frameWidth, frameHeight);
-        var (drawWidth, drawHeight) = visible.PhysicalSize(scaling);
-        return new RingPlan(source, ViewSizedRingPolicy.Wanted(drawWidth, drawHeight, cap), cap);
-    }
-
     private RingPlan PlanRing(IVideoFrame frame) =>
-        PlanRing(Placement, Bounds.Width, Bounds.Height, RenderScaling, frame.Width, frame.Height, frame.SampleAspectRatio, frame.Rotation);
+        CompositionInteropDriver.PlanRing(Placement, Bounds.Width, Bounds.Height, RenderScaling, frame.Width, frame.Height, frame.SampleAspectRatio, frame.Rotation);
 
     /// <summary>
     /// Fits a GPU converter's ring to the view for <paramref name="frame"/> (#767, #774): the part of
@@ -1496,24 +1350,23 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
     private void FitRingToView(IViewSizedRing converter, IVideoFrame frame)
     {
         var plan = PlanRing(frame);
+        (_driver, var fit) = CompositionInteropDriver.OnRingFit(
+            _driver,
+            converter.RingFollowsView,
+            converter.Ring,
+            converter.Source,
+            in plan,
+            RingSizeTime.GetTimestamp(),
+            (long)(RingShrinkHold.TotalSeconds * RingSizeTime.TimestampFrequency)
+        );
         bool changed = false;
-
-        if (converter.RingFollowsView)
+        if (fit.ResizeTo is { } size)
+            changed = ResizeRing(converter, size);
+        if (fit.NewSource is { } source)
         {
-            var (settle, resize) = _ringSettle.Advance(
-                converter.Ring, plan.Wanted, plan.Cap, RingSizeTime.GetTimestamp(),
-                (long)(RingShrinkHold.TotalSeconds * RingSizeTime.TimestampFrequency));
-            _ringSettle = settle;
-            if (resize is { } size)
-                changed = ResizeRing(converter, size);
-        }
-
-        if (plan.Source != converter.Source)
-        {
-            converter.SetSource(plan.Source);
+            converter.SetSource(source);
             changed = true;
         }
-
         if (changed)
             UpdateSurfaceLayout();
     }
@@ -1533,8 +1386,7 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
             return false;
 
         PresenterTeardownMetrics.RecordViewResize();
-        _nextBuffer = 0;
-        _activeIsGpu = null;
+        _driver = CompositionInteropDriver.OnViewRingResized(_driver);
         RetireProducers(holdsDecoderFrames: false, retired);
         return true;
     }
@@ -1546,49 +1398,50 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
     /// </summary>
     private void RedrawForLayout()
     {
-        if (_redrawPosted || (_gpuConverter is null && _d3d12Converter is null) || _lastPresented is null)
+        (_driver, var shouldPost) = CompositionInteropDriver.RequestRedraw(_driver, _lastPresented is not null);
+        if (!shouldPost)
             return;
         try
         {
             Dispatcher.UIThread.Post(RedrawLastPresented, DispatcherPriority.Render);
-            _redrawPosted = true;
         }
         catch
         {
             // A dispatcher shutting down: nothing is drawn again.
+            _driver = CompositionInteropDriver.ClearRedrawPosted(_driver);
         }
     }
 
     private void RedrawLastPresented()
     {
-        _redrawPosted = false;
-        if (_converting is not null)
-        {
-            _redrawAfterConvert = true;
-            return;
-        }
-        if (!_lifecycle.Presents || _interop is null || _surface is null || _sink is { HasPendingFrame: true })
-            return;
-        if (RingConverter is not { } converter || _lastPresented is not GpuVideoFrame frame)
-            return;
-        if (!frame.TryGetD3D11Texture(out _, out _, out _) && !frame.TryGetD3D12Texture(out _, out _, out _, out _))
+        var converter = RingConverter;
+        var gpuFrame = _lastPresented as GpuVideoFrame;
+        bool lastIsGpu = gpuFrame is not null
+            && (gpuFrame.TryGetD3D11Texture(out _, out _, out _) || gpuFrame.TryGetD3D12Texture(out _, out _, out _, out _));
+        var plan = converter is not null && lastIsGpu ? PlanRing(gpuFrame!) : default;
+        (_driver, var kind) = CompositionInteropDriver.BeginRedraw(
+            _driver,
+            _lifecycle.Presents,
+            _interop is not null && _surface is not null,
+            _sink is { HasPendingFrame: true },
+            converter is not null,
+            lastIsGpu,
+            converter?.RingFollowsView ?? false,
+            converter?.Ring ?? default,
+            converter?.Source ?? default,
+            in plan
+        );
+        if (kind != RedrawKind.PresentLastFrame)
             return;
 
-        var plan = PlanRing(frame);
-        bool tooSmall = converter.RingFollowsView
-            && plan.Wanted is { } wanted
-            && (wanted.Width > converter.Ring.Width || wanted.Height > converter.Ring.Height);
-        if (!tooSmall && plan.Source == converter.Source)
-            return;
-
-        _redrawing = true;
+        _driver = CompositionInteropDriver.SetRedrawing(_driver, true);
         try
         {
-            Present(frame.AddRef());
+            Present(gpuFrame!.AddRef());
         }
         finally
         {
-            _redrawing = false;
+            _driver = CompositionInteropDriver.SetRedrawing(_driver, false);
         }
     }
 
@@ -1607,48 +1460,27 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
             if (_interop is null || _surface is null)
                 return; // interop not ready yet — drop. PresentPending checked both; a guard.
 
-            if (frame.SampleAspectRatio != _videoShape || frame.Rotation != _videoRotation)
-            {
-                _videoShape = frame.SampleAspectRatio;
-                _videoRotation = frame.Rotation;
+            (_driver, var updateGeometry) = CompositionInteropDriver.UpdateFrameGeometry(_driver, frame.SampleAspectRatio, frame.Rotation);
+            if (updateGeometry)
                 UpdateSurfaceLayout();
-            }
 
             if (frame is GpuVideoFrame gpu && gpu.TryGetD3D11Texture(out var texture, out var slice, out var device))
             {
-                // The imported ring is bound to one converter's shared handles.
-                if (_d3d12Converter is not null)
+                var frameSpec = new D3D11FrameSpec(device, frame.Width, frame.Height, frame.Format);
+                var cached = new CachedConverterMetadata(
+                    HasCached: _gpuConverter is not null,
+                    Device: _gpuConverter?.SourceDevicePointer ?? nint.Zero,
+                    DeviceLost: _gpuConverter?.IsDeviceLost ?? false,
+                    Width: _gpuConverter?.Width ?? 0,
+                    Height: _gpuConverter?.Height ?? 0,
+                    Format: _gpuConverter?.InputFormat,
+                    Resizable: _gpuConverter is { Output.SuperResolution: false }
+                );
+                (_driver, var preStep) = CompositionInteropDriver.DecideD3D11PreStep(_driver, in frameSpec, in cached);
+                if (preStep.DropBackendFirst)
                     DropGpuConverter(GpuConverterDropReason.BackendChange);
 
-                // Zero-copy: the hardware D3D11VA surface stays on the GPU. Decide how to handle the
-                // cached converter for this frame:
-                //   (a) device-loss (TDR) seen on a previous frame  -> drop + rebuild (step 6), or
-                //   (b) the frame's decode device differs from the one the converter is bound to — a
-                //       player swap onto this warm sink brought a new decode device. The converter
-                //       owns its OWN device (ADR-0064 Decision 2), so it rebinds its decode bridge
-                //       in place — the ring + compositor imports stay warm, no rebuild (ADR-0064).
-                //       Only if that in-place rebind fails (a driver that won't open the shared NV12)
-                //       do we fall back to the full rebuild that
-                //       predates ADR-0064. device == 0 means "identity
-                //       unknown" (chain unavailable) — never treat that as a mismatch. A resolution
-                //       change resizes the shader-mode converter in place, keeping its device and
-                //       shader pipeline, and rebuilds it otherwise (a rebind can't resize).
-                //
-                //       Not while driver super resolution is on: there the output is chosen per frame
-                //       (#560), and a rebuild picks it at once, where a resize would build the shader's
-                //       ring only for the output settle to replace it.
-                switch (EvaluateConverterAction(
-                    hasCached: _gpuConverter is not null,
-                    cachedDevice: _gpuConverter?.SourceDevicePointer ?? nint.Zero,
-                    cachedDeviceLost: _gpuConverter?.IsDeviceLost ?? false,
-                    frameDevice: device,
-                    cachedWidth: _gpuConverter?.Width ?? 0,
-                    cachedHeight: _gpuConverter?.Height ?? 0,
-                    frameWidth: frame.Width,
-                    frameHeight: frame.Height,
-                    cachedFormat: _gpuConverter?.InputFormat,
-                    frameFormat: frame.Format,
-                    cachedResizable: _gpuConverter is { Output.SuperResolution: false } && !_driverSuperResolution))
+                switch (preStep.Action)
                 {
                     case ConverterAction.RebuildForDeviceLoss:
                         DropGpuConverter(GpuConverterDropReason.DeviceLost);
@@ -1664,27 +1496,14 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
                         break;
                     case ConverterAction.RebindDecodeDevice:
                         if (_gpuConverter!.TryRebindDecodeDevice(texture))
-                        {
-                            // The healthy gapless-playlist signature: a swap rebound the bridge with
-                            // no rebuild and no compositor re-import.
                             PresenterTeardownMetrics.RecordDeviceChangeRebind();
-                        }
                         else
-                        {
-                            // The converter could not rebind to the new device (driver rejected the
-                            // cross-device staging open; the converter logged the cause). Fall back to
-                            // the validated pre-ADR-0064 path: drop + rebuild on
-                            // the new device.
-                            // DropGpuConverter logs the rebuild and bumps device_change_rebuilds (the
-                            // otherwise-0 regression alarm).
                             DropGpuConverter(GpuConverterDropReason.DeviceChangeRebindFailed);
-                        }
                         break;
                 }
-                EnsureConverterOutput(frame, texture, device);
+                EnsureConverterOutput(frame, texture, device, preStep.DropForSuperResolutionToggle);
                 FitRingToView(_gpuConverter!, frame);
                 var converter = _gpuConverter!;
-                // The matrix the CPU path converts this frame with (#841).
                 converter.SetMatrix(gpu.Matrix);
                 PresentRing(
                     ref job,
@@ -1707,11 +1526,14 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
             }
             else if (frame.Format == FrameFlow.Media.PixelFormat.Bgra32 && frame.AsCpu() is { } cpu)
             {
-                // Upload fallback: software-decoded BGRA frame (no D3D11VA).
                 if (_cpuUploader is { IsDeviceLost: true })
                     DropCpuUploader();
                 ReportUnsupportedFrames();
-                _cpuUploader ??= new D3D11BgraUploader(frame.Width, frame.Height, _logger);
+                if (_cpuUploader is null)
+                {
+                    _cpuUploader = new D3D11BgraUploader(frame.Width, frame.Height, _logger);
+                    _driver = CompositionInteropDriver.OnBuiltCpuUploader(_driver);
+                }
                 var uploader = _cpuUploader;
                 PresentRing(
                     ref job,
@@ -1727,14 +1549,15 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
                     frame.Timeline
                 );
             }
-            else if (!_warnedUnpresentable)
+            else
             {
-                _warnedUnpresentable = true;
-                _logger.LogWarning(
-                    "Unpresentable frame: domain={Domain}, format={Format}, type={Type}. "
-                        + "Expected a D3D11VA or D3D12VA GpuVideoFrame or a Bgra32 CPU frame.",
-                    frame.MemoryDomain, frame.Format, frame.GetType().Name
-                );
+                (_driver, var shouldWarn) = CompositionInteropDriver.TryClaimUnpresentableWarning(_driver);
+                if (shouldWarn)
+                    _logger.LogWarning(
+                        "Unpresentable frame: domain={Domain}, format={Format}, type={Type}. "
+                            + "Expected a D3D11VA or D3D12VA GpuVideoFrame or a Bgra32 CPU frame.",
+                        frame.MemoryDomain, frame.Format, frame.GetType().Name
+                    );
             }
         }
         catch (Exception ex)
@@ -1754,9 +1577,9 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
 
     private void WarnPresentFailure(Exception ex)
     {
-        if (_warnedPresentFailure)
+        (_driver, var shouldWarn) = CompositionInteropDriver.TryClaimPresentFailureWarning(_driver);
+        if (!shouldWarn)
             return;
-        _warnedPresentFailure = true;
         _logger.LogWarning(
             ex,
             "Present failed after {Frames} frame(s); suppressing further per-frame errors.",
@@ -1770,27 +1593,19 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
     /// interval, and records the status. Runs after the device-loss, resolution and rebind decisions,
     /// so a converter they dropped is built here at once.
     /// </summary>
-    private void EnsureConverterOutput(IVideoFrame frame, nint texture, nint device)
+    private void EnsureConverterOutput(IVideoFrame frame, nint texture, nint device, bool dropForToggle)
     {
-        if (_superResolutionToggled)
-        {
-            _superResolutionToggled = false;
-            _superResolutionFailed = false;
-            if (_gpuConverter is not null)
-                DropGpuConverter(GpuConverterDropReason.SuperResolutionToggled);
-        }
+        if (dropForToggle && _gpuConverter is not null)
+            DropGpuConverter(GpuConverterDropReason.SuperResolutionToggled);
 
-        // The settle decides between the shader and the video processor. The shader's ring follows
-        // the view on its own (#767), so every shader ring counts as the shader at the frame's size.
-        var (wanted, decided) = SuperResolutionPolicy.Decide(SuperResolutionInputsFor(frame, texture, device));
+        var inputs = SuperResolutionInputsFor(frame, texture, device);
         var applied = _gpuConverter is { } built
             ? built.Output.SuperResolution ? built.Output : PresenterOutput.Shader(built.Width, built.Height)
             : (PresenterOutput?)null;
-        var (settle, apply) = (_outputSettle with { Applied = applied })
-            .Advance(wanted, Stopwatch.GetTimestamp(), OutputSettleTicks);
-        _outputSettle = settle;
+        (_driver, var wanted, var decided, var dropForOutputChange) =
+            CompositionInteropDriver.AdvanceSuperResolutionOutput(_driver, in inputs, applied, Stopwatch.GetTimestamp(), OutputSettleTicks);
 
-        if (apply && _gpuConverter is not null)
+        if (dropForOutputChange && _gpuConverter is not null)
             DropGpuConverter(GpuConverterDropReason.OutputChange);
 
         if (_gpuConverter is null)
@@ -1799,56 +1614,39 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
             if (output.SuperResolution && !SuperResolutionLease.Process.TryAcquire(this))
                 output = PresenterOutput.Shader(frame.Width, frame.Height);
 
-            // A new shader ring is built at the view's size at once (#767).
             if (!output.SuperResolution)
             {
                 var ring = PlanRing(frame).Immediate;
                 output = PresenterOutput.Shader(ring.Width, ring.Height);
             }
 
-            _ringSettle = default;
             _gpuConverter = new D3D11Nv12SharedConverter(texture, frame.Width, frame.Height, output, _logger);
+            _driver = CompositionInteropDriver.OnBuiltGpuConverter(_driver, ActiveGpuBackend.D3D11);
             if (!_gpuConverter.Output.SuperResolution)
                 SuperResolutionLease.Process.Release(this);
             UpdateSurfaceLayout();
         }
 
-        // A converter that could not set the video processor up, or lost it to a failed blit, is
-        // not retried until the property is toggled or the decode device changes.
-        if (_gpuConverter.SuperResolutionFailed)
-            _superResolutionFailed = true;
-
-        bool scaling = _gpuConverter.Output.SuperResolution && !_gpuConverter.SuperResolutionFailed;
-        var status = scaling
-            ? SuperResolutionStatus.Requested
-            : decided == SuperResolutionStatus.Requested
-                ? DriverSuperResolutionStatus // wanted, not applied yet: report what is on screen
-                : decided;
+        (_driver, var status) = CompositionInteropDriver.RecordSuperResolutionBuildStatus(
+            _driver,
+            _gpuConverter.Output.SuperResolution,
+            _gpuConverter.SuperResolutionFailed,
+            decided
+        );
         Volatile.Write(ref _superResolutionStatus, (int)status);
     }
 
     private SuperResolutionInputs SuperResolutionInputsFor(IVideoFrame frame, nint texture, nint device)
     {
-        // Off, only the frame's size matters: the wanted output is the shader at it.
-        if (!_driverSuperResolution)
+        if (!_driver.DriverSuperResolution)
             return new SuperResolutionInputs { FrameWidth = frame.Width, FrameHeight = frame.Height };
 
-        // Read once per decode device: a COM round trip to the adapter. A device whose identity is
-        // unknown (0) is read each time and never counts as a change.
-        if (device == nint.Zero || device != _vendorDevice)
+        if (device == nint.Zero || device != _driver.VendorDevice)
         {
-            _vendorId = D3D11Nv12SharedConverter.AdapterVendorOf(texture);
-            if (device != nint.Zero)
-            {
-                if (_vendorDevice != nint.Zero)
-                    _superResolutionFailed = false; // a new decode device gets a fresh attempt
-                _vendorDevice = device;
-            }
+            var vendorId = D3D11Nv12SharedConverter.AdapterVendorOf(texture);
+            _driver = CompositionInteropDriver.RecordAdapterVendor(_driver, device, vendorId);
         }
 
-        // The part of the frame the view shows, and the rectangle it is drawn at before rotation
-        // (#542): the video processor reads only that part, so a fill does not upscale what the
-        // bounds cut off (#772).
         var visible = VideoPlacement.Of(
                 Placement, Bounds.Width, Bounds.Height, frame.Width, frame.Height, frame.SampleAspectRatio, frame.Rotation)
             .Visible(Bounds.Width, Bounds.Height, frame.Width, frame.Height);
@@ -1867,42 +1665,42 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
             SourceHeight: source.Height,
             TargetWidth: targetWidth,
             TargetHeight: targetHeight,
-            AdapterVendorId: _vendorId,
+            AdapterVendorId: _driver.VendorId,
             RemoteSession: RemoteSession.IsActive,
             LeaseAvailable: SuperResolutionLease.Process.IsAvailableTo(this),
-            Failed: _superResolutionFailed);
+            Failed: _driver.SuperResolutionFailed);
     }
 
     private void ReportUnsupportedFrames()
     {
-        if (_driverSuperResolution)
-            Volatile.Write(ref _superResolutionStatus, (int)SuperResolutionStatus.UnsupportedFrames);
+        (_driver, var statusToWrite) = CompositionInteropDriver.ReportUnsupportedFrames(_driver);
+        if (statusToWrite is { } status)
+            Volatile.Write(ref _superResolutionStatus, (int)status);
     }
 
     private double RenderScaling => TopLevel.GetTopLevel(this)?.RenderScaling ?? 1.0;
 
     /// <summary>
     /// Presents a D3D12VA frame (#429): the same converter decisions as the D3D11VA path, except
-    /// that a new decode device rebuilds the converter. Its D3D12 half lives on that device, and
-    /// decoders on one adapter share a device unless it came from <c>ID3D12DeviceFactory</c>, so a
-    /// change is rare enough that an in-place rebind is not worth its code. A frame of another size
-    /// rebuilds it too; the view's own size changes resize its ring in place (#774).
+    /// that a new decode device rebuilds the converter.
     /// </summary>
     private void PresentD3D12(GpuVideoFrame frame, nint texture, ref ConvertJob? job)
     {
-        if (_gpuConverter is not null)
+        var frameSpec = new D3D12FrameSpec(D3D12YuvSharedConverter.DeviceIdentity(texture), frame.Width, frame.Height);
+        var cached = new CachedConverterMetadata(
+            HasCached: _d3d12Converter is not null,
+            Device: _d3d12Converter?.SourceDevicePointer ?? nint.Zero,
+            DeviceLost: _d3d12Converter?.IsDeviceLost ?? false,
+            Width: _d3d12Converter?.Width ?? 0,
+            Height: _d3d12Converter?.Height ?? 0,
+            Format: null,
+            Resizable: true
+        );
+        var preStep = CompositionInteropDriver.DecideD3D12PreStep(_driver, in frameSpec, in cached);
+        if (preStep.DropBackendFirst)
             DropGpuConverter(GpuConverterDropReason.BackendChange);
 
-        switch (EvaluateConverterAction(
-            hasCached: _d3d12Converter is not null,
-            cachedDevice: _d3d12Converter?.SourceDevicePointer ?? nint.Zero,
-            cachedDeviceLost: _d3d12Converter?.IsDeviceLost ?? false,
-            frameDevice: D3D12YuvSharedConverter.DeviceIdentity(texture),
-            cachedWidth: _d3d12Converter?.Width ?? 0,
-            cachedHeight: _d3d12Converter?.Height ?? 0,
-            frameWidth: frame.Width,
-            frameHeight: frame.Height,
-            cachedResizable: true))
+        switch (preStep.Action)
         {
             case ConverterAction.RebuildForDeviceLoss:
                 DropGpuConverter(GpuConverterDropReason.DeviceLost);
@@ -1913,16 +1711,15 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
             case ConverterAction.ResizeInPlace:
                 ResizeD3D12Converter(frame);
                 break;
-            case ConverterAction.RebindDecodeDevice:
+            case ConverterAction.RebindDecodeDevice when preStep.DropForDecodeDeviceChange:
                 DropGpuConverter(GpuConverterDropReason.DecodeDeviceChange);
                 break;
         }
 
         if (_d3d12Converter is null)
         {
-            // Built at the view's size at once (#774), as a new D3D11 shader ring is.
-            _ringSettle = default;
             _d3d12Converter = new D3D12YuvSharedConverter(texture, frame.Width, frame.Height, PlanRing(frame).Immediate, _logger);
+            _driver = CompositionInteropDriver.OnBuiltGpuConverter(_driver, ActiveGpuBackend.D3D12);
             UpdateSurfaceLayout();
         }
 
@@ -1939,7 +1736,6 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
             converter.GetSharedHandle,
             i =>
             {
-                // Both draws still on the GPU: the frame is dropped rather than waited for.
                 bool converted = converter.ConvertInto(i, frame);
                 if (!converted && !converter.IsDeviceLost)
                     Interlocked.Increment(ref _framesDropped);
@@ -1950,32 +1746,8 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
         );
     }
 
-    /// <summary>Which producer fills the ring for a frame.</summary>
-    private enum PresentSource
-    {
-        Cpu,
-        D3D11,
-        D3D12,
-    }
-
     /// <summary>
-    /// Snapshots the scattered mutable present fields (<see cref="_activeIsGpu"/>,
-    /// <see cref="_nextBuffer"/>, <see cref="_videoWidth"/>, <see cref="_videoHeight"/>) into the
-    /// immutable <see cref="PresentState"/> the pure <see cref="PresentPlanner"/> folds. The fields
-    /// remain the shell's source of truth — other paths (source-flip / device-loss rebuilds) reset
-    /// them — so the snapshot is rebuilt per frame rather than cached.
-    /// </summary>
-    private PresentState CurrentPresentState() =>
-        PresentState.Initial(D3D11Nv12SharedConverter.BufferCount)
-            .WithActiveSource(_activeIsGpu)
-            .WithNextBuffer(_nextBuffer)
-            .WithVideoSize(_videoWidth, _videoHeight);
-
-    /// <summary>
-    /// Whether ring slot <paramref name="i"/> has no present in flight — its previous
-    /// <c>UpdateWithKeyedMutexAsync</c> task is null or completed, so the next fill's
-    /// <c>AcquireSync(0)</c> won't contend with an in-flight compositor present. The freedom input
-    /// the planner reads on the non-flip path (a source flip clears the whole ring in the shell).
+    /// Whether ring slot <paramref name="i"/> has no present in flight.
     /// </summary>
     private bool SlotFree(int i)
     {
@@ -1983,21 +1755,6 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
         return t is null || t.IsCompleted;
     }
 
-    /// <summary>
-    /// Shared compositor present: pick a ring buffer whose previous present has completed and name
-    /// the conversion that fills it, which <see cref="StartConvert"/> runs off the UI thread
-    /// (#781). <paramref name="fill"/> does the GPU convert or the CPU upload, including the
-    /// keyed-mutex bracket. <paramref name="getSharedHandle"/> + <paramref name="fill"/> abstract over
-    /// the GPU vs CPU source — both produce the same shared keyed-mutex BGRA textures, so the present
-    /// + sequencing logic is identical. Sets <paramref name="job"/> to the conversion for
-    /// <paramref name="frame"/>; it stays <see langword="null"/> when the frame is dropped.
-    /// </summary>
-    /// <remarks>
-    /// The per-frame DECISION — which free slot, source-flip re-import, size-change layout update,
-    /// or drop — is the pure <see cref="PresentPlanner.Advance"/>. This method is the imperative
-    /// shell that performs the decision against the live D3D / compositor handles on the UI thread;
-    /// <see cref="HandOff"/> does the import and the present-task bookkeeping once the slot is filled.
-    /// </remarks>
     private void PresentRing(
         ref ConvertJob? job,
         IVideoFrame frame,
@@ -2012,39 +1769,13 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
         TimelineId timeline
     )
     {
-        // Decide the per-frame outcome purely (PresentPlanner): build the current ring/source/size
-        // state from the scattered fields, fold in the incoming frame's descriptor, and read back
-        // which free slot to fill (or to drop), whether the source flipped (re-import the ring),
-        // and whether the video size changed (update the layout). The decision touches no D3D /
-        // compositor / clock; this shell performs the named outcomes below in plan order.
-        var plan = PresentPlanner.Advance(
-            CurrentPresentState(),
-            new FrameDescriptor(source != PresentSource.Cpu, width, height),
-            SlotFree);
+        (_driver, var plan) = CompositionInteropDriver.AdvancePresentRing(_driver, source, width, height, SlotFree);
 
-        // Perform "source flip" first: the imported[] ring is bound to one source's shared handles.
-        // If the source switched (GPU<->CPU — only if decode flips mid-stream), re-import from
-        // scratch. Dispose the old imported images THROUGH the compositor first (§7.4): they hold
-        // the compositor's open copy of the old ring's keyed mutex; clearing the array without
-        // disposing leaks those opens and leaves the old ring co-owned. DetachImported also clears
-        // the present tasks, which is what frees the whole ring for the plan's index-0 pick. The old
-        // ring's producer stays, so nothing is retired: its release is kept for whatever disposes
-        // that producer later.
         if (plan.ReimportRing)
             DetachRing();
 
-        // Apply the planned source/size/cursor back onto the live fields so the rest of the shell
-        // (and the next frame's snapshot) sees the threaded-forward state. The plan advances the
-        // cursor only when a slot was claimed; on a drop it leaves it put.
-        _activeIsGpu = plan.NextState.ActiveIsGpu;
-        _nextBuffer = plan.NextState.NextBuffer;
-
         if (plan.UpdateLayout)
-        {
-            _videoWidth = width;
-            _videoHeight = height;
             UpdateSurfaceLayout();
-        }
 
         if (plan.Drop)
         {
@@ -2052,13 +1783,8 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
             return;
         }
 
-        // The sink this frame belongs to, and the binding it is presented under, captured now
-        // rather than read when the hand-off completes: the Sink setter can swap in a
-        // replacement while a present is still in flight, and the successor must not be told it
-        // presented a frame it never saw. Same rule the diagnostics attachment follows, where a
-        // replaced sink keeps reporting its own window.
-        // A redraw of the frame presented last for a new layout (#767) is not that frame's present.
         job = new ConvertJob(
+            0,
             frame,
             plan.SlotIndex,
             source,
@@ -2068,20 +1794,19 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
             fill,
             pts,
             timeline,
-            _redrawing ? null : _sink,
+            _driver.Redrawing ? null : _sink,
             _lifecycle.Binding
         );
     }
 
     /// <summary>
     /// Runs <paramref name="job"/>'s conversion on the thread pool and has its completion hand the
-    /// slot to the compositor on the UI thread (#781). UI thread. Until the completion runs, the UI
-    /// thread starts no other present and no redraw, so nothing it does touches the producer the
-    /// conversion fills: the converters, their devices' immediate contexts and the ring are used by
-    /// one thread at a time.
+    /// slot to the compositor on the UI thread (#781).
     /// </summary>
     private void StartConvert(ConvertJob job)
     {
+        (_driver, var convertId) = CompositionInteropDriver.BeginConvert(_driver);
+        job.ConvertId = convertId;
         _converting = job;
         job.Run = Task.Run(() => job.Execute(this));
         job.Run.ContinueWith(
@@ -2098,15 +1823,13 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
     }
 
     /// <summary>
-    /// Starts a conversion of <paramref name="frame"/> into ring slot 0 with <paramref name="fill"/>,
-    /// as a present does once it has decided. Returns a task that completes once the conversion's
-    /// completion has run on the UI thread. For tests: the headless backend has no GPU interop, so no
-    /// present gets this far, and the completion hands nothing off.
+    /// Starts a conversion of <paramref name="frame"/> into ring slot 0 with <paramref name="fill"/>.
+    /// For tests.
     /// </summary>
     internal Task ConvertForTest(IVideoFrame frame, Func<int, bool> fill)
     {
         var job = new ConvertJob(
-            frame, 0, PresentSource.Cpu, frame.Width, frame.Height, _ => nint.Zero, fill, frame.Pts, frame.Timeline, _sink, _lifecycle.Binding)
+            0, frame, 0, PresentSource.Cpu, frame.Width, frame.Height, _ => nint.Zero, fill, frame.Pts, frame.Timeline, _sink, _lifecycle.Binding)
         {
             Completed = new(TaskCreationOptions.RunContinuationsAsynchronously),
         };
@@ -2128,10 +1851,6 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
         }
     }
 
-    /// <summary>
-    /// A conversion has run. Hands its slot to the compositor when it filled it, keeps or disposes
-    /// its frame, and takes up what waited for it: a redraw, and a frame the sink holds. UI thread.
-    /// </summary>
     private void CompleteConvert(ConvertJob job)
     {
         try
@@ -2146,13 +1865,16 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
 
     private void CompleteConvertCore(ConvertJob job)
     {
-        // Every conversion is timed, one a teardown took included.
         Volatile.Write(ref _lastConvertTicks, job.ElapsedTicks);
         PresenterTeardownMetrics.RecordConvert(job.ElapsedTicks, SourceTag(job.Source));
 
-        // A teardown took the conversion: the ring it filled is going, and its frame was kept as
-        // the one presented last before the sink took it back.
-        if (!ReferenceEquals(_converting, job))
+        (_driver, var decision) = CompositionInteropDriver.CompleteConvert(
+            _driver,
+            job.ConvertId,
+            job.Error is not null,
+            job.Filled
+        );
+        if (decision.Outcome == ConvertCompletionOutcome.Stale)
         {
             job.Frame.Dispose();
             return;
@@ -2162,18 +1884,16 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
         var kept = false;
         try
         {
-            if (job.Error is { } error)
+            switch (decision.Outcome)
             {
-                WarnPresentFailure(error);
+                case ConvertCompletionOutcome.WarnAndDispose:
+                    WarnPresentFailure(job.Error!);
+                    break;
+                case ConvertCompletionOutcome.KeepAndHandOff:
+                    kept = true;
+                    HandOff(job);
+                    break;
             }
-            else if (job.Filled)
-            {
-                // Drawn into the ring: kept as the frame presented last even if the hand-off fails.
-                kept = true;
-                HandOff(job);
-            }
-            // Otherwise device loss was observed mid-fill: this present is skipped. The source has
-            // flagged itself IsDeviceLost; the next Present() drops + rebuilds it (and its ring).
         }
         catch (Exception ex)
         {
@@ -2186,12 +1906,10 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
             else
                 job.Frame.Dispose();
 
-            if (_redrawAfterConvert)
-            {
-                _redrawAfterConvert = false;
+            if (decision.TriggerRedraw)
                 RedrawForLayout();
-            }
-            SchedulePresentIfPending();
+            if (decision.SchedulePresentIfPending)
+                SchedulePresentIfPending();
         }
     }
 
@@ -2270,6 +1988,7 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
     /// reference to the frame until the UI thread keeps or disposes it.
     /// </summary>
     private sealed class ConvertJob(
+        long convertId,
         IVideoFrame frame,
         int slot,
         PresentSource source,
@@ -2283,6 +2002,8 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
         long binding
     )
     {
+        public long ConvertId { get; set; } = convertId;
+
         public IVideoFrame Frame { get; } = frame;
 
         public int Slot { get; } = slot;
@@ -2368,7 +2089,7 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
 
         bool current;
         lock (_presentGate)
-            current = binding == _lifecycle.Binding && _lifecycle.Presents;
+            current = CompositionInteropDriver.ShouldRaiseFramePresented(binding, _lifecycle.Binding, _lifecycle.Presents);
 
         if (current)
             sink?.RaiseFramePresented(pts, timeline);
@@ -2378,34 +2099,35 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
     {
         var presented = Volatile.Read(ref _framesPresented);
 
-        if (source == PresentSource.D3D11 && !_loggedGpuLive)
+        (_driver, var shouldLog) = CompositionInteropDriver.RecordPathLive(_driver, source);
+        if (shouldLog)
         {
-            _loggedGpuLive = true;
-            _logger.LogInformation(
-                "ZERO-COPY PATH LIVE: D3D11VA NV12/P010 → pixel-shader BGRA ({N}-buffer shared keyed-mutex "
-                    + "ring) → ICompositionGpuInterop.ImportImage → compositor. No CPU round-trip.",
-                D3D11Nv12SharedConverter.BufferCount
-            );
-        }
-        else if (source == PresentSource.D3D12 && !_loggedD3D12Live)
-        {
-            _loggedD3D12Live = true;
-            _logger.LogInformation(
-                "ZERO-COPY PATH LIVE: D3D12VA NV12/P010 → D3D12 pixel-shader BGRA → D3D11 copy ({N}-buffer "
-                    + "shared keyed-mutex ring) → ICompositionGpuInterop.ImportImage → compositor. No CPU round-trip.",
-                D3D12YuvSharedConverter.BufferCount
-            );
-        }
-        else if (source == PresentSource.Cpu && !_loggedCpuLive)
-        {
-            _loggedCpuLive = true;
-            _logger.LogInformation(
-                "CPU-UPLOAD FALLBACK LIVE: CPU BGRA frame → staging → shared keyed-mutex texture "
-                    + "({N}-buffer ring) → ICompositionGpuInterop.ImportImage → compositor (software "
-                    + "decode, or a hardware frame the decoder downloaded because the video path "
-                    + "does not take GPU frames).",
-                D3D11Nv12SharedConverter.BufferCount
-            );
+            if (source == PresentSource.D3D11)
+            {
+                _logger.LogInformation(
+                    "ZERO-COPY PATH LIVE: D3D11VA NV12/P010 -> pixel-shader BGRA ({N}-buffer shared keyed-mutex "
+                        + "ring) -> ICompositionGpuInterop.ImportImage -> compositor. No CPU round-trip.",
+                    D3D11Nv12SharedConverter.BufferCount
+                );
+            }
+            else if (source == PresentSource.D3D12)
+            {
+                _logger.LogInformation(
+                    "ZERO-COPY PATH LIVE: D3D12VA NV12/P010 -> D3D12 pixel-shader BGRA -> D3D11 copy ({N}-buffer "
+                        + "shared keyed-mutex ring) -> ICompositionGpuInterop.ImportImage -> compositor. No CPU round-trip.",
+                    D3D12YuvSharedConverter.BufferCount
+                );
+            }
+            else
+            {
+                _logger.LogInformation(
+                    "CPU-UPLOAD FALLBACK LIVE: CPU BGRA frame -> staging -> shared keyed-mutex texture "
+                        + "({N}-buffer ring) -> ICompositionGpuInterop.ImportImage -> compositor (software "
+                        + "decode, or a hardware frame the decoder downloaded because the video path "
+                        + "does not take GPU frames).",
+                    D3D11Nv12SharedConverter.BufferCount
+                );
+            }
         }
 
         // Report the same total the diagnostics snapshot does. Logging only the ring-full
@@ -2538,13 +2260,10 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
         var presentSnapshot = (Task?[])_presentTasks.Clone();
         Array.Clear(_presentTasks);
 
-        // A conversion in flight writes into this attachment's ring: the producers wait for it as
-        // they wait for the presents (#781). Its frame is the newest the view took, so it is kept as
-        // the one presented last, which the sink takes back. Its completion presents nothing.
         var converting = _converting;
         _converting = null;
-        _redrawAfterConvert = false;
-        if (converting is not null)
+        (_driver, var stopDecision) = CompositionInteropDriver.OnStopPresenting(_driver);
+        if (stopDecision.HadInFlightConvert && converting is not null)
             KeepPresented(converting.Frame.AddRef());
 
         var importedDisposal = DisposeImportedAsync();
@@ -2553,32 +2272,20 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
         catch (Exception ex) { _logger.LogDebug(ex, "Disposing the drawing surface on teardown faulted (ignored)."); }
         _surface = null;
 
-        // The interop belongs to the compositor this attachment ran on. A reattach asks its own
-        // compositor for one, and presents nothing until it has it.
         _interop = null;
         _compositor = null;
 
-        // Take this attachment's producers now, on the UI thread, and clear the fields. Taken
-        // after the wait instead, a teardown would pick up whatever a reattach built in the
-        // meantime and dispose it from the thread pool while the UI thread presents through it.
-        // Only the producers — the keyed-mutex rings whose native Release can block — are
-        // disposed off-thread; the surface is already gone (UI thread, above). The ring cursor
-        // and source go with them, so the next attachment imports its ring from scratch.
         var converter = _gpuConverter;
         var d3d12Converter = _d3d12Converter;
         var uploader = _cpuUploader;
         _gpuConverter = null;
         _d3d12Converter = null;
         _cpuUploader = null;
-        _nextBuffer = 0;
-        _activeIsGpu = null;
-        _outputSettle = default;
-        SuperResolutionLease.Process.Release(this);
+        if (stopDecision.ReleaseSuperResolutionLease)
+            SuperResolutionLease.Process.Release(this);
 
-        // The next attachment waits for this to present (InitInteropAsync): a D3D12 converter
-        // holds decoder frames for its draws until it is disposed (ADR-0085, decision 2).
         var producersDisposed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        _d3d12Retired = D3D12GateAfterTeardown(_d3d12Retired, d3d12Converter is not null, producersDisposed.Task);
+        _d3d12Retired = D3D12GateAfterTeardown(_d3d12Retired, stopDecision.GateD3D12NextAttachment || d3d12Converter is not null, producersDisposed.Task);
 
         // What this attachment let go of while presenting: the rings it detached, whose release the
         // producers taken above wait for, since a source flip kept their producer; and the producers
@@ -2680,16 +2387,6 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
                     .DisposeOffThreadAsync([converter, d3d12Converter, uploader])
                     .ConfigureAwait(false);
                 producersDisposed.TrySetResult();
-
-                if (fault is null)
-                {
-                    var elapsedMs = PresenterTeardownMetrics.RecordCompleted(teardownStart);
-                    logger.LogInformation(
-                        "Presenter teardown completed cleanly in {ElapsedMs:F0}ms: compositor drained in-flight "
-                            + "presents and the producer rings were disposed off the UI thread (no deadlock).",
-                        elapsedMs
-                    );
-                }
             }
             else
             {
@@ -2705,14 +2402,34 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
                 producersDisposed.TrySetResult();
             }
 
+            var drainDecision = CompositionInteropDriver.EvaluateTeardownDrain(
+                drainedBeforeTimeout: drained,
+                hasConversionFault: conversionFault is not null,
+                hasDisposeFault: fault is not null
+            );
+            if (drainDecision.RecordCompleted)
+            {
+                var elapsedMs = PresenterTeardownMetrics.RecordCompleted(teardownStart);
+                logger.LogInformation(
+                    "Presenter teardown completed cleanly in {ElapsedMs:F0}ms: compositor drained in-flight "
+                        + "presents and the producer rings were disposed off the UI thread (no deadlock).",
+                    elapsedMs
+                );
+            }
+
             // Full teardown waits for every producer dropped earlier by this attachment (#804).
             await retirements.ConfigureAwait(false);
-            if (conversionFault is not null && fault is not null)
-                throw new AggregateException(conversionFault, fault);
-            if (fault is not null)
-                ExceptionDispatchInfo.Throw(fault);
-            if (conversionFault is not null)
-                ExceptionDispatchInfo.Throw(conversionFault);
+            switch (drainDecision.FaultKind)
+            {
+                case TeardownFaultKind.Aggregate:
+                    throw new AggregateException(conversionFault!, fault!);
+                case TeardownFaultKind.DisposeOnly:
+                    ExceptionDispatchInfo.Throw(fault!);
+                    break;
+                case TeardownFaultKind.ConversionOnly:
+                    ExceptionDispatchInfo.Throw(conversionFault!);
+                    break;
+            }
         }
         finally
         {
@@ -2855,34 +2572,6 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
         : added.IsCompleted ? held
         : Task.WhenAll(held, added);
 
-    /// <summary>Why the cached GPU converter is being dropped + rebuilt (ADR-0064).</summary>
-    internal enum GpuConverterDropReason
-    {
-        /// <summary>Device-loss (TDR / DEVICE_REMOVED) was observed on it (step 6 guard).</summary>
-        DeviceLost,
-        /// <summary>A warm-sink swap whose in-place decode-bridge rebind failed on this GPU (the
-        /// otherwise-zero <c>device_change_rebuilds</c> regression alarm).</summary>
-        DeviceChangeRebindFailed,
-        /// <summary>An incoming frame's dimensions differ from the converter's — the fixed-size ring +
-        /// staging cannot rebind, so the converter is rebuilt at the new size.</summary>
-        ResolutionChange,
-        /// <summary>The frames switched between D3D11VA and D3D12VA, which have different converters.</summary>
-        BackendChange,
-        /// <summary>A D3D11VA frame's sample format differs from the one the converter was built for (#559).</summary>
-        FormatChange,
-        /// <summary>A D3D12VA frame came from another device; the D3D12 converter rebuilds rather than rebinds.</summary>
-        DecodeDeviceChange,
-        /// <summary>The output the super-resolution decision wants has settled on another one (#560).</summary>
-        OutputChange,
-        /// <summary><see cref="DriverSuperResolution"/> changed (#560).</summary>
-        SuperResolutionToggled,
-    }
-
-    /// <summary>Drops the GPU converter, D3D11 or D3D12, and its imported ring; a fresh converter is built on the
-    /// next frame. Triggered by device-loss (step 6), a resolution change (the fixed-size ring can't
-    /// rebind), or the warm-sink player-swap fallback (the converter owns its device and normally
-    /// rebinds in place across a swap — ADR-0064 — so the swap-fallback rebuild is only taken
-    /// when that in-place rebind fails on a driver).</summary>
     private void DropGpuConverter(GpuConverterDropReason reason)
     {
         switch (reason)
@@ -2920,15 +2609,15 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
             case GpuConverterDropReason.OutputChange:
                 _logger.LogInformation(
                     "Presenter output settled on {Mode} at {W}x{H}; rebuilding the converter for it (#560).",
-                    _outputSettle.Applied is { SuperResolution: true } ? "driver super resolution" : "the shader",
-                    _outputSettle.Applied?.Width ?? 0,
-                    _outputSettle.Applied?.Height ?? 0
+                    _driver.OutputSettle.Applied is { SuperResolution: true } ? "driver super resolution" : "the shader",
+                    _driver.OutputSettle.Applied?.Width ?? 0,
+                    _driver.OutputSettle.Applied?.Height ?? 0
                 );
                 break;
             case GpuConverterDropReason.SuperResolutionToggled:
                 _logger.LogInformation(
                     "Presenter driver super resolution turned {State}; rebuilding the converter (#560).",
-                    _driverSuperResolution ? "on" : "off"
+                    _driver.DriverSuperResolution ? "on" : "off"
                 );
                 break;
             default: // DeviceLost
@@ -2939,75 +2628,63 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
                 PresenterTeardownMetrics.RecordDeviceLostRebuild();
                 break;
         }
-        _nextBuffer = 0;
-        _activeIsGpu = null;
+        (_driver, var drop) = CompositionInteropDriver.OnDropGpuConverter(_driver);
         var conv = _gpuConverter;
         var d3d12 = _d3d12Converter;
         _gpuConverter = null;
         _d3d12Converter = null;
-        SuperResolutionLease.Process.Release(this);
-        // Disposed by the reaper, off the UI thread, once the compositor has released the ring: a
-        // lost device's Release can still stall in the driver, and the D3D12 converter waits for
-        // its GPU work before releasing anything.
-        RetireProducers(holdsDecoderFrames: d3d12 is not null, conv, d3d12);
+        if (drop.ReleaseSuperResolutionLease)
+            SuperResolutionLease.Process.Release(this);
+        RetireProducers(holdsDecoderFrames: drop.HoldsDecoderFrames || d3d12 is not null, conv, d3d12);
     }
 
-    /// <summary>
-    /// Resizes the D3D11 converter in place for a frame of another size, and rebuilds it when it
-    /// cannot be resized. Either way its ring is new, so the old ring's imports are detached and the
-    /// replaced parts go to the reaper, as a dropped converter does.
-    /// </summary>
     private void ResizeGpuConverter(IVideoFrame frame, nint texture)
     {
         // CA2000 is a false positive: the replaced parts are handed to the reaper below.
 #pragma warning disable CA2000
-        _ringSettle = default;
-        if (_gpuConverter!.TryResize(texture, frame.Width, frame.Height, PlanRing(frame).Immediate) is not { } retired)
+        var retired = _gpuConverter!.TryResize(texture, frame.Width, frame.Height, PlanRing(frame).Immediate);
 #pragma warning restore CA2000
+        (_driver, var decision) = CompositionInteropDriver.OnResizeGpuConverter(
+            _driver,
+            succeeded: retired is not null,
+            hasRetiredRing: retired is not null,
+            deviceLost: _gpuConverter.IsDeviceLost
+        );
+        if (decision.FallbackDropReason is { } reason)
         {
-            DropGpuConverter(ResizeFallbackReason(_gpuConverter.IsDeviceLost));
+            DropGpuConverter(reason);
             return;
         }
-
-        PresenterTeardownMetrics.RecordResolutionChangeResize();
-        _nextBuffer = 0;
-        _activeIsGpu = null;
-        RetireProducers(holdsDecoderFrames: false, retired);
+        if (decision.RecordResizeMetric)
+            PresenterTeardownMetrics.RecordResolutionChangeResize();
+        if (decision.RetireOldRing)
+            RetireProducers(holdsDecoderFrames: false, retired);
     }
 
-    /// <summary>
-    /// Updates the D3D12 converter in place for a frame of another size (#806), rebuilding it only
-    /// when the resize fails (for example after device loss).
-    /// </summary>
     private void ResizeD3D12Converter(IVideoFrame frame)
     {
-        _ringSettle = default;
-        if (!_d3d12Converter!.TryResize(frame.Width, frame.Height, PlanRing(frame).Immediate, out var retired))
+#pragma warning disable CA2000
+        bool ok = _d3d12Converter!.TryResize(frame.Width, frame.Height, PlanRing(frame).Immediate, out var retired);
+#pragma warning restore CA2000
+        (_driver, var decision) = CompositionInteropDriver.OnResizeGpuConverter(
+            _driver,
+            succeeded: ok,
+            hasRetiredRing: retired is not null,
+            deviceLost: _d3d12Converter.IsDeviceLost
+        );
+        if (decision.FallbackDropReason is { } reason)
         {
-            DropGpuConverter(ResizeFallbackReason(_d3d12Converter.IsDeviceLost));
+            DropGpuConverter(reason);
             return;
         }
-
-        PresenterTeardownMetrics.RecordResolutionChangeResize();
-        if (retired is not null)
-        {
-            _nextBuffer = 0;
-            _activeIsGpu = null;
+        if (decision.RecordResizeMetric)
+            PresenterTeardownMetrics.RecordResolutionChangeResize();
+        if (decision.RetireOldRing)
             RetireProducers(holdsDecoderFrames: false, retired);
-        }
-        UpdateSurfaceLayout();
+        if (decision.UpdateLayout)
+            UpdateSurfaceLayout();
     }
 
-    /// <summary>
-    /// Why a converter that could not be resized is dropped. A resize that failed on device loss
-    /// has marked the converter lost, and that drop is a device-loss rebuild, logged and counted as
-    /// one; any other failure is a resolution-change rebuild.
-    /// </summary>
-    internal static GpuConverterDropReason ResizeFallbackReason(bool converterDeviceLost) =>
-        converterDeviceLost ? GpuConverterDropReason.DeviceLost : GpuConverterDropReason.ResolutionChange;
-
-    /// <summary>Drops the CPU uploader and its imported ring after a device-loss; a fresh
-    /// uploader is built on the next frame (step 6).</summary>
     private void DropCpuUploader()
     {
         _logger.LogWarning(
@@ -3015,8 +2692,7 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
                 + "rebuilding on the next frame (step 6 guard)."
         );
         PresenterTeardownMetrics.RecordDeviceLostRebuild();
-        _nextBuffer = 0;
-        _activeIsGpu = null;
+        _driver = CompositionInteropDriver.OnDropCpuUploader(_driver);
         var upl = _cpuUploader;
         _cpuUploader = null;
         RetireProducers(holdsDecoderFrames: false, upl);

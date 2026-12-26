@@ -1,5 +1,6 @@
 using System.Diagnostics.Metrics;
 using FrameFlow.Avalonia.Windows;
+using FrameFlow.Avalonia.Windows.Core;
 using FrameFlow.Avalonia.Windows.Diagnostics;
 using FrameFlow.Media;
 
@@ -30,19 +31,19 @@ public sealed class ConverterActionTests
     [Fact]
     public void NoCachedConverter_BuildsFresh_Reuse()
     {
-        var r = CompositionInteropVideoView.EvaluateConverterAction(
+        var r = CompositionInteropDriver.EvaluateConverterAction(
             hasCached: false, cachedDevice: 0, cachedDeviceLost: false, frameDevice: DevA,
             cachedWidth: 0, cachedHeight: 0, frameWidth: W, frameHeight: H);
-        Assert.Equal(CompositionInteropVideoView.ConverterAction.Reuse, r);
+        Assert.Equal(ConverterAction.Reuse, r);
     }
 
     [Fact]
     public void SameDeviceSameSize_Reuses()
     {
-        var r = CompositionInteropVideoView.EvaluateConverterAction(
+        var r = CompositionInteropDriver.EvaluateConverterAction(
             hasCached: true, cachedDevice: DevA, cachedDeviceLost: false, frameDevice: DevA,
             cachedWidth: W, cachedHeight: H, frameWidth: W, frameHeight: H);
-        Assert.Equal(CompositionInteropVideoView.ConverterAction.Reuse, r);
+        Assert.Equal(ConverterAction.Reuse, r);
     }
 
     [Fact]
@@ -51,28 +52,28 @@ public sealed class ConverterActionTests
         // The crux of ADR-0064: a new player feeds the same warm sink on a new decode device, same
         // resolution. The converter rebinds its decode bridge in place — it does NOT rebuild (and
         // does NOT issue cross-device copies against the disposed device, the original freeze).
-        var r = CompositionInteropVideoView.EvaluateConverterAction(
+        var r = CompositionInteropDriver.EvaluateConverterAction(
             hasCached: true, cachedDevice: DevA, cachedDeviceLost: false, frameDevice: DevB,
             cachedWidth: W, cachedHeight: H, frameWidth: W, frameHeight: H);
-        Assert.Equal(CompositionInteropVideoView.ConverterAction.RebindDecodeDevice, r);
+        Assert.Equal(ConverterAction.RebindDecodeDevice, r);
     }
 
     [Fact]
     public void DeviceLost_RebuildsForDeviceLoss_EvenIfSameDeviceAndSize()
     {
-        var r = CompositionInteropVideoView.EvaluateConverterAction(
+        var r = CompositionInteropDriver.EvaluateConverterAction(
             hasCached: true, cachedDevice: DevA, cachedDeviceLost: true, frameDevice: DevA,
             cachedWidth: W, cachedHeight: H, frameWidth: W, frameHeight: H);
-        Assert.Equal(CompositionInteropVideoView.ConverterAction.RebuildForDeviceLoss, r);
+        Assert.Equal(ConverterAction.RebuildForDeviceLoss, r);
     }
 
     [Fact]
     public void DeviceLost_TakesPriorityOverEverything()
     {
-        var r = CompositionInteropVideoView.EvaluateConverterAction(
+        var r = CompositionInteropDriver.EvaluateConverterAction(
             hasCached: true, cachedDevice: DevA, cachedDeviceLost: true, frameDevice: DevB,
             cachedWidth: W, cachedHeight: H, frameWidth: 1280, frameHeight: 720);
-        Assert.Equal(CompositionInteropVideoView.ConverterAction.RebuildForDeviceLoss, r);
+        Assert.Equal(ConverterAction.RebuildForDeviceLoss, r);
     }
 
     [Fact]
@@ -80,10 +81,10 @@ public sealed class ConverterActionTests
     {
         // device == 0 means "identity unavailable" (chain not walkable) — must not be read as a
         // mismatch, or every frame with missing telemetry would rebind the converter.
-        var r = CompositionInteropVideoView.EvaluateConverterAction(
+        var r = CompositionInteropDriver.EvaluateConverterAction(
             hasCached: true, cachedDevice: DevA, cachedDeviceLost: false, frameDevice: 0,
             cachedWidth: W, cachedHeight: H, frameWidth: W, frameHeight: H);
-        Assert.Equal(CompositionInteropVideoView.ConverterAction.Reuse, r);
+        Assert.Equal(ConverterAction.Reuse, r);
     }
 
     [Fact]
@@ -94,10 +95,10 @@ public sealed class ConverterActionTests
         // resolution change — even on the same decode device.
         // (Pre-fix this same-size assumption was silently violated; the rebind path made it worse for
         // a different-device swap. The decision now catches both.)
-        var r = CompositionInteropVideoView.EvaluateConverterAction(
+        var r = CompositionInteropDriver.EvaluateConverterAction(
             hasCached: true, cachedDevice: DevA, cachedDeviceLost: false, frameDevice: DevA,
             cachedWidth: W, cachedHeight: H, frameWidth: 1280, frameHeight: 720);
-        Assert.Equal(CompositionInteropVideoView.ConverterAction.RebuildForResolutionChange, r);
+        Assert.Equal(ConverterAction.RebuildForResolutionChange, r);
     }
 
     [Fact]
@@ -106,10 +107,10 @@ public sealed class ConverterActionTests
         // A mixed-resolution playlist swap changes both the device AND the size at once. The size
         // change must win (rebuild), not the device change (rebind) — a rebind would leave a
         // wrong-sized ring presenting the new frames as garbage.
-        var r = CompositionInteropVideoView.EvaluateConverterAction(
+        var r = CompositionInteropDriver.EvaluateConverterAction(
             hasCached: true, cachedDevice: DevA, cachedDeviceLost: false, frameDevice: DevB,
             cachedWidth: W, cachedHeight: H, frameWidth: 1280, frameHeight: 720);
-        Assert.Equal(CompositionInteropVideoView.ConverterAction.RebuildForResolutionChange, r);
+        Assert.Equal(ConverterAction.RebuildForResolutionChange, r);
     }
 
     [Fact]
@@ -128,13 +129,13 @@ public sealed class ConverterActionTests
 
         foreach (var frameDevice in frameDevices)
         {
-            switch (CompositionInteropVideoView.EvaluateConverterAction(
+            switch (CompositionInteropDriver.EvaluateConverterAction(
                 hasCached: hasConverter, cachedDevice: boundDevice, cachedDeviceLost: false,
                 frameDevice: frameDevice, cachedWidth: W, cachedHeight: H, frameWidth: W, frameHeight: H))
             {
-                case CompositionInteropVideoView.ConverterAction.Reuse:
+                case ConverterAction.Reuse:
                     break;
-                case CompositionInteropVideoView.ConverterAction.RebindDecodeDevice:
+                case ConverterAction.RebindDecodeDevice:
                     rebinds++;
                     boundDevice = frameDevice; // rebind in place: the bound device follows the swap
                     break;
@@ -161,27 +162,27 @@ public sealed class ConverterActionTests
     {
         // An 8-bit item after a 10-bit one, at one size (#559): the staging texture and its plane
         // views are built for P010, and a rebind cannot change them.
-        var sameDevice = CompositionInteropVideoView.EvaluateConverterAction(
+        var sameDevice = CompositionInteropDriver.EvaluateConverterAction(
             hasCached: true, cachedDevice: DevA, cachedDeviceLost: false, frameDevice: DevA,
             cachedWidth: W, cachedHeight: H, frameWidth: W, frameHeight: H,
             cachedFormat: PixelFormat.P010, frameFormat: PixelFormat.Nv12);
-        var newDevice = CompositionInteropVideoView.EvaluateConverterAction(
+        var newDevice = CompositionInteropDriver.EvaluateConverterAction(
             hasCached: true, cachedDevice: DevA, cachedDeviceLost: false, frameDevice: DevB,
             cachedWidth: W, cachedHeight: H, frameWidth: W, frameHeight: H,
             cachedFormat: PixelFormat.P010, frameFormat: PixelFormat.Nv12);
 
-        Assert.Equal(CompositionInteropVideoView.ConverterAction.RebuildForFormatChange, sameDevice);
-        Assert.Equal(CompositionInteropVideoView.ConverterAction.RebuildForFormatChange, newDevice);
+        Assert.Equal(ConverterAction.RebuildForFormatChange, sameDevice);
+        Assert.Equal(ConverterAction.RebuildForFormatChange, newDevice);
     }
 
     [Fact]
     public void AResolutionChange_IsReportedBeforeAFormatChange()
     {
-        var r = CompositionInteropVideoView.EvaluateConverterAction(
+        var r = CompositionInteropDriver.EvaluateConverterAction(
             hasCached: true, cachedDevice: DevA, cachedDeviceLost: false, frameDevice: DevA,
             cachedWidth: W, cachedHeight: H, frameWidth: 1280, frameHeight: 720,
             cachedFormat: PixelFormat.Nv12, frameFormat: PixelFormat.P010);
-        Assert.Equal(CompositionInteropVideoView.ConverterAction.RebuildForResolutionChange, r);
+        Assert.Equal(ConverterAction.RebuildForResolutionChange, r);
     }
 
     [Fact]
@@ -190,17 +191,17 @@ public sealed class ConverterActionTests
         // The shader-mode converter keeps its device and shader pipeline across a size change and
         // replaces its staging texture, ring and bridge. The new bridge opens on the frame's device,
         // so a boundary that changes the device as well resizes too.
-        var sameDevice = CompositionInteropVideoView.EvaluateConverterAction(
+        var sameDevice = CompositionInteropDriver.EvaluateConverterAction(
             hasCached: true, cachedDevice: DevA, cachedDeviceLost: false, frameDevice: DevA,
             cachedWidth: W, cachedHeight: H, frameWidth: 1280, frameHeight: 720,
             cachedResizable: true);
-        var newDevice = CompositionInteropVideoView.EvaluateConverterAction(
+        var newDevice = CompositionInteropDriver.EvaluateConverterAction(
             hasCached: true, cachedDevice: DevA, cachedDeviceLost: false, frameDevice: DevB,
             cachedWidth: W, cachedHeight: H, frameWidth: 1280, frameHeight: 720,
             cachedResizable: true);
 
-        Assert.Equal(CompositionInteropVideoView.ConverterAction.ResizeInPlace, sameDevice);
-        Assert.Equal(CompositionInteropVideoView.ConverterAction.ResizeInPlace, newDevice);
+        Assert.Equal(ConverterAction.ResizeInPlace, sameDevice);
+        Assert.Equal(ConverterAction.ResizeInPlace, newDevice);
     }
 
     [Fact]
@@ -208,38 +209,38 @@ public sealed class ConverterActionTests
     {
         // A resize keeps the plane views' formats and the levels buffer, which are built for one
         // sample format (#559).
-        var r = CompositionInteropVideoView.EvaluateConverterAction(
+        var r = CompositionInteropDriver.EvaluateConverterAction(
             hasCached: true, cachedDevice: DevA, cachedDeviceLost: false, frameDevice: DevB,
             cachedWidth: W, cachedHeight: H, frameWidth: 1280, frameHeight: 720,
             cachedFormat: PixelFormat.Nv12, frameFormat: PixelFormat.P010,
             cachedResizable: true);
-        Assert.Equal(CompositionInteropVideoView.ConverterAction.RebuildForResolutionChange, r);
+        Assert.Equal(ConverterAction.RebuildForResolutionChange, r);
     }
 
     [Fact]
     public void ALostDevice_IsRebuilt_EvenWhenTheConverterCouldBeResized()
     {
-        var r = CompositionInteropVideoView.EvaluateConverterAction(
+        var r = CompositionInteropDriver.EvaluateConverterAction(
             hasCached: true, cachedDevice: DevA, cachedDeviceLost: true, frameDevice: DevA,
             cachedWidth: W, cachedHeight: H, frameWidth: 1280, frameHeight: 720,
             cachedResizable: true);
-        Assert.Equal(CompositionInteropVideoView.ConverterAction.RebuildForDeviceLoss, r);
+        Assert.Equal(ConverterAction.RebuildForDeviceLoss, r);
     }
 
     [Fact]
     public void ASameSizeFrame_IsNeverResized()
     {
-        var sameDevice = CompositionInteropVideoView.EvaluateConverterAction(
+        var sameDevice = CompositionInteropDriver.EvaluateConverterAction(
             hasCached: true, cachedDevice: DevA, cachedDeviceLost: false, frameDevice: DevA,
             cachedWidth: W, cachedHeight: H, frameWidth: W, frameHeight: H,
             cachedResizable: true);
-        var newDevice = CompositionInteropVideoView.EvaluateConverterAction(
+        var newDevice = CompositionInteropDriver.EvaluateConverterAction(
             hasCached: true, cachedDevice: DevA, cachedDeviceLost: false, frameDevice: DevB,
             cachedWidth: W, cachedHeight: H, frameWidth: W, frameHeight: H,
             cachedResizable: true);
 
-        Assert.Equal(CompositionInteropVideoView.ConverterAction.Reuse, sameDevice);
-        Assert.Equal(CompositionInteropVideoView.ConverterAction.RebindDecodeDevice, newDevice);
+        Assert.Equal(ConverterAction.Reuse, sameDevice);
+        Assert.Equal(ConverterAction.RebindDecodeDevice, newDevice);
     }
 
     [Fact]
@@ -265,17 +266,17 @@ public sealed class ConverterActionTests
 
         foreach (var frame in frames)
         {
-            switch (CompositionInteropVideoView.EvaluateConverterAction(
+            switch (CompositionInteropDriver.EvaluateConverterAction(
                 hasCached: hasConverter, cachedDevice: bound.Device, cachedDeviceLost: false,
                 frameDevice: frame.Device, cachedWidth: bound.Width, cachedHeight: bound.Height,
                 frameWidth: frame.Width, frameHeight: frame.Height, cachedResizable: true))
             {
-                case CompositionInteropVideoView.ConverterAction.Reuse:
+                case ConverterAction.Reuse:
                     break;
-                case CompositionInteropVideoView.ConverterAction.ResizeInPlace:
+                case ConverterAction.ResizeInPlace:
                     resizes++;
                     break;
-                case CompositionInteropVideoView.ConverterAction.RebindDecodeDevice:
+                case ConverterAction.RebindDecodeDevice:
                     rebinds++;
                     break;
                 default:
@@ -298,22 +299,22 @@ public sealed class ConverterActionTests
         // TryResize marks the converter lost when its allocation fails on device loss. That drop
         // belongs to the device-loss log line and counter, not the resolution-change ones.
         Assert.Equal(
-            CompositionInteropVideoView.GpuConverterDropReason.DeviceLost,
-            CompositionInteropVideoView.ResizeFallbackReason(converterDeviceLost: true));
+            GpuConverterDropReason.DeviceLost,
+            CompositionInteropDriver.ResizeFallbackReason(converterDeviceLost: true));
         Assert.Equal(
-            CompositionInteropVideoView.GpuConverterDropReason.ResolutionChange,
-            CompositionInteropVideoView.ResizeFallbackReason(converterDeviceLost: false));
+            GpuConverterDropReason.ResolutionChange,
+            CompositionInteropDriver.ResizeFallbackReason(converterDeviceLost: false));
     }
 
     [Fact]
     public void AnUntrackedFormat_IsNeverAChange()
     {
         // The D3D12 converter reads the format per frame and passes none.
-        var r = CompositionInteropVideoView.EvaluateConverterAction(
+        var r = CompositionInteropDriver.EvaluateConverterAction(
             hasCached: true, cachedDevice: DevA, cachedDeviceLost: false, frameDevice: DevA,
             cachedWidth: W, cachedHeight: H, frameWidth: W, frameHeight: H,
             cachedFormat: null, frameFormat: PixelFormat.P010);
-        Assert.Equal(CompositionInteropVideoView.ConverterAction.Reuse, r);
+        Assert.Equal(ConverterAction.Reuse, r);
     }
 
     [Fact]

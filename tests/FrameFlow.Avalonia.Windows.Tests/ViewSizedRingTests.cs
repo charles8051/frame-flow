@@ -91,7 +91,7 @@ public sealed class ViewSizedRingTests
     [InlineData(10.0, 1920, 1080)]
     public void AFittedView_WantsItsDrawnSizeInPhysicalPixels_UpToTheFrame(double scaling, int width, int height)
     {
-        var plan = CompositionInteropVideoView.PlanRing(
+        var plan = CompositionInteropDriver.PlanRing(
             VideoPlacementMode.Fit, 384, 216, scaling, 1920, 1080, SampleAspectRatio.Square, VideoRotation.None);
 
         Assert.Equal(SourceRect.Whole(1920, 1080), plan.Source);
@@ -102,13 +102,13 @@ public sealed class ViewSizedRingTests
     [Fact]
     public void AFilledView_ReadsItsCrop_AndCapsTheRingAtIt()
     {
-        var small = CompositionInteropVideoView.PlanRing(
+        var small = CompositionInteropDriver.PlanRing(
             VideoPlacementMode.Fill, 400, 400, 1.0, 1920, 1080, SampleAspectRatio.Square, VideoRotation.None);
         Assert.Equal(new SourceRect(420, 0, 1080, 1080), small.Source);
         Assert.Equal(new RingSize(400, 400), small.Wanted);
         Assert.Equal(new RingSize(1080, 1080), small.Cap);
 
-        var large = CompositionInteropVideoView.PlanRing(
+        var large = CompositionInteropDriver.PlanRing(
             VideoPlacementMode.Fill, 2000, 2000, 1.0, 1920, 1080, SampleAspectRatio.Square, VideoRotation.None);
         Assert.Equal(new RingSize(1080, 1080), large.Wanted);
     }
@@ -116,7 +116,7 @@ public sealed class ViewSizedRingTests
     [Fact]
     public void AQuarterTurn_SizesTheRingAsCoded()
     {
-        var plan = CompositionInteropVideoView.PlanRing(
+        var plan = CompositionInteropDriver.PlanRing(
             VideoPlacementMode.Fit, 216, 384, 1.0, 1920, 1080, SampleAspectRatio.Square, VideoRotation.Clockwise90);
 
         Assert.Equal(new RingSize(384, 216), plan.Wanted);
@@ -127,7 +127,7 @@ public sealed class ViewSizedRingTests
     [InlineData(384, 0)]
     public void AViewWithNoBounds_WantsNothing_AndAFirstBuildTakesTheFrame(double width, double height)
     {
-        var plan = CompositionInteropVideoView.PlanRing(
+        var plan = CompositionInteropDriver.PlanRing(
             VideoPlacementMode.Fit, width, height, 1.0, 1920, 1080, SampleAspectRatio.Square, VideoRotation.None);
 
         Assert.Null(plan.Wanted);
