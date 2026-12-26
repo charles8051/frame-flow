@@ -54,10 +54,15 @@ internal sealed class AsyncAutoResetEvent
     public AsyncAutoResetEvent(TimeProvider? timeProvider = null) =>
         _timeProvider = timeProvider ?? TimeProvider.System;
 
-    // The TCS the current waiter (if any) is parked on. Null when no one is
+    private sealed class Waiter() : TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+    {
+        public bool Signaled;
+    }
+
+    // The waiter the current caller (if any) is parked on. Null when no one is
     // waiting. RunContinuationsAsynchronously so completing under _gate never
     // runs the awaiter's continuation inline while the lock is held.
-    private TaskCompletionSource? _waiter;
+    private Waiter? _waiter;
 
     // A latched permit for a Set that arrived with no waiter parked. The next
     // WaitAsync consumes it and returns synchronously, so a buffer return that
@@ -72,11 +77,12 @@ internal sealed class AsyncAutoResetEvent
     /// </summary>
     public void Set()
     {
-        TaskCompletionSource? toRelease = null;
+        Waiter? toRelease = null;
         lock (_gate)
         {
             if (_waiter is { } w)
             {
+                w.Signaled = true;
                 _waiter = null;
                 toRelease = w;
             }
@@ -105,7 +111,7 @@ internal sealed class AsyncAutoResetEvent
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        Task waitTask;
+        Waiter waiter;
         lock (_gate)
         {
             if (_signaled)
@@ -115,38 +121,45 @@ internal sealed class AsyncAutoResetEvent
             }
 
             // Only one waiter at a time is expected (the single audio worker in
-            // the backpressure loop). Re-park onto a fresh TCS each wait.
-            _waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            waitTask = _waiter.Task;
+            // the backpressure loop). Re-park onto a fresh Waiter each wait.
+            waiter = new Waiter();
+            _waiter = waiter;
         }
 
-        using var timeoutCts = new CancellationTokenSource(timeout, _timeProvider);
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(
-            cancellationToken,
-            timeoutCts.Token
-        );
-
-        var delayTask = Task.Delay(Timeout.Infinite, linked.Token);
-        var completed = await Task.WhenAny(waitTask, delayTask).ConfigureAwait(false);
-
-        if (completed == waitTask)
+        try
         {
-            // Released by Set(). Observe completion (it never faults) and report.
-            await waitTask.ConfigureAwait(false);
+            await waiter.Task.WaitAsync(timeout, _timeProvider, cancellationToken).ConfigureAwait(false);
             return true;
         }
-
-        // Timed out or cancelled. Detach our waiter so a later Set() doesn't
-        // complete a stale TCS instead of latching a permit / releasing a real
-        // future waiter.
-        lock (_gate)
+        catch (TimeoutException)
         {
-            if (ReferenceEquals(_waiter?.Task, waitTask))
-                _waiter = null;
+            // Detach our waiter so a later Set() doesn't complete a stale TCS
+            // instead of latching a permit / releasing a future waiter.
+            // Only return true if Set() actually handed this waiter a signal;
+            // if displaced by another waiter, treat as timeout.
+            lock (_gate)
+            {
+                if (ReferenceEquals(_waiter, waiter))
+                {
+                    _waiter = null;
+                    return false;
+                }
+                return waiter.Signaled;
+            }
         }
-
-        // Distinguish caller cancellation (throw) from timeout (return false).
-        cancellationToken.ThrowIfCancellationRequested();
-        return false;
+        catch (OperationCanceledException)
+        {
+            lock (_gate)
+            {
+                if (ReferenceEquals(_waiter, waiter))
+                {
+                    _waiter = null;
+                    throw;
+                }
+                if (waiter.Signaled)
+                    return true;
+                throw;
+            }
+        }
     }
 }

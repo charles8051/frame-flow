@@ -33,27 +33,27 @@ internal static class DisplaySize
         if (fromWidth <= 0 || fromHeight <= 0 || toWidth <= 0 || toHeight <= 0)
             return SampleAspectRatio.Square;
         var known = sampleAspectRatio.IsKnown ? sampleAspectRatio : SampleAspectRatio.Square;
-        long numerator = (long)known.Numerator * fromWidth * toHeight;
-        long denominator = (long)known.Denominator * fromHeight * toWidth;
-        long divisor = GreatestCommonDivisor(numerator, denominator);
+        Int128 numerator = (Int128)known.Numerator * fromWidth * toHeight;
+        Int128 denominator = (Int128)known.Denominator * fromHeight * toWidth;
+        Int128 divisor = GreatestCommonDivisor(numerator, denominator);
         numerator /= divisor;
         denominator /= divisor;
         if (numerator == denominator)
             return SampleAspectRatio.Square;
         if (numerator <= int.MaxValue && denominator <= int.MaxValue)
             return new SampleAspectRatio((int)numerator, (int)denominator);
-        return Approximate((double)numerator / denominator);
+        return Approximate((double)numerator / (double)denominator);
     }
 
     // A ratio whose exact terms overflow an int, to four decimal places.
     private static SampleAspectRatio Approximate(double value)
     {
         long numerator = (long)Math.Round(value * 10_000);
-        long divisor = GreatestCommonDivisor(numerator, 10_000);
+        long divisor = (long)GreatestCommonDivisor(numerator, 10_000);
         return new SampleAspectRatio((int)(numerator / divisor), (int)(10_000 / divisor));
     }
 
-    private static long GreatestCommonDivisor(long a, long b)
+    private static Int128 GreatestCommonDivisor(Int128 a, Int128 b)
     {
         while (b != 0)
             (a, b) = (b, a % b);

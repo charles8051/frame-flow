@@ -444,17 +444,35 @@ public sealed class GpuVideoFrame : IVideoFrame
         if (h is null || h.IsInvalid)
             throw new ObjectDisposedException(nameof(GpuVideoFrame));
 
-        return GpuFrameReadback.ReadbackToBgra32(
-            h.DangerousGetHandle(),
-            Width,
-            Height,
-            Pts,
-            Duration,
-            Matrix,
-            SampleAspectRatio,
-            Rotation,
-            Timeline
-        );
+        bool held = false;
+        try
+        {
+            h.DangerousAddRef(ref held);
+            if (h.IsInvalid)
+                throw new ObjectDisposedException(nameof(GpuVideoFrame));
+
+            return GpuFrameReadback.ReadbackToBgra32(
+                h.DangerousGetHandle(),
+                Width,
+                Height,
+                Pts,
+                Duration,
+                Matrix,
+                SampleAspectRatio,
+                Rotation,
+                Timeline,
+                Backend
+            );
+        }
+        catch (ObjectDisposedException)
+        {
+            throw new ObjectDisposedException(nameof(GpuVideoFrame));
+        }
+        finally
+        {
+            if (held)
+                h.DangerousRelease();
+        }
     }
 
     /// <summary>

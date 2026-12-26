@@ -62,9 +62,9 @@ internal sealed unsafe class FfmpegAudioResampler : IAudioResampler
         // Worst-case output sample count: every input sample produces one output
         // sample after rate conversion, plus the resampler's internal buffer
         // delay, plus headroom for filter taps.
-        long delay = FFSwResample.swr_get_delay(swrPtr, TargetSampleRate);
+        long delay = FFSwResample.swr_get_delay(swrPtr, _sourceSampleRate);
         int maxOutputFramesPerChannel =
-            (int)((delay + inputFramesPerChannel) * (double)TargetSampleRate / _sourceSampleRate)
+            (int)Math.Ceiling((delay + inputFramesPerChannel) * (double)TargetSampleRate / _sourceSampleRate)
             + 256;
 
         // A failure throws out of the fill, and the factory returns the storage.
@@ -108,10 +108,8 @@ internal sealed unsafe class FfmpegAudioResampler : IAudioResampler
         if (delay <= 0)
             return null;
 
-        // Convert delay (in input-rate samples) to output-rate samples, with
-        // a small headroom for any final filter contribution.
-        int maxOutputFramesPerChannel =
-            (int)(delay * (double)TargetSampleRate / _sourceSampleRate) + 64;
+        // swr_get_delay(swrPtr, TargetSampleRate) is already in output-rate samples.
+        int maxOutputFramesPerChannel = (int)Math.Min(delay, int.MaxValue - 64) + 64;
         if (maxOutputFramesPerChannel <= 0)
             return null;
 
@@ -186,7 +184,7 @@ internal sealed unsafe class FfmpegAudioResampler : IAudioResampler
                     $"AudioResampler input format changed mid-stream. "
                         + $"Configured for {_sourceChannels}ch/{_sourceSampleRate}Hz; "
                         + $"got {input.Channels}ch/{input.SampleRate}Hz. "
-                        + $"Call Reset() and reconfigure if the source format changes."
+                        + $"Construct a new resampler when the source format changes."
                 );
             }
             return;
@@ -218,13 +216,13 @@ internal sealed unsafe class FfmpegAudioResampler : IAudioResampler
         string inLayout = ChannelLayoutName(sourceChannels);
         string outLayout = ChannelLayoutName(TargetChannels);
 
-        FFAvUtil.av_opt_set(swrPtr, "in_chlayout", inLayout, 0);
-        FFAvUtil.av_opt_set_int(swrPtr, "in_sample_rate", sourceSampleRate, 0);
-        FFAvUtil.av_opt_set_int(swrPtr, "in_sample_fmt", AvSampleFmtS16, 0);
+        RequireOpt(FFAvUtil.av_opt_set(swrPtr, "in_chlayout", inLayout, 0), "in_chlayout");
+        RequireOpt(FFAvUtil.av_opt_set_int(swrPtr, "in_sample_rate", sourceSampleRate, 0), "in_sample_rate");
+        RequireOpt(FFAvUtil.av_opt_set_int(swrPtr, "in_sample_fmt", AvSampleFmtS16, 0), "in_sample_fmt");
 
-        FFAvUtil.av_opt_set(swrPtr, "out_chlayout", outLayout, 0);
-        FFAvUtil.av_opt_set_int(swrPtr, "out_sample_rate", TargetSampleRate, 0);
-        FFAvUtil.av_opt_set_int(swrPtr, "out_sample_fmt", AvSampleFmtS16, 0);
+        RequireOpt(FFAvUtil.av_opt_set(swrPtr, "out_chlayout", outLayout, 0), "out_chlayout");
+        RequireOpt(FFAvUtil.av_opt_set_int(swrPtr, "out_sample_rate", TargetSampleRate, 0), "out_sample_rate");
+        RequireOpt(FFAvUtil.av_opt_set_int(swrPtr, "out_sample_fmt", AvSampleFmtS16, 0), "out_sample_fmt");
 
         int rc = FFSwResample.swr_init(swrPtr);
         if (rc < 0)
@@ -236,6 +234,16 @@ internal sealed unsafe class FfmpegAudioResampler : IAudioResampler
                     + $"Source: {sourceChannels}ch/{sourceSampleRate}Hz/S16; "
                     + $"Target: {TargetChannels}ch/{TargetSampleRate}Hz/S16."
             );
+        }
+    }
+
+    private void RequireOpt(int rc, string option)
+    {
+        if (rc < 0)
+        {
+            _swr?.Dispose();
+            _swr = null;
+            throw new InvalidOperationException($"av_opt_set '{option}' failed ({rc}).");
         }
     }
 

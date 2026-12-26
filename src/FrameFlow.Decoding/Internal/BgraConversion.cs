@@ -1,9 +1,10 @@
 // Copyright 2026 Charles Lee
 // SPDX-License-Identifier: AGPL-3.0-only
 
-using System.Buffers;
 using FrameFlow.Decoding.Core;
+using FrameFlow.Media;
 using FrameFlow.Native.Interop;
+using FrameFlow.Native.Internal;
 
 namespace FrameFlow.Decoding.Internal;
 
@@ -93,7 +94,7 @@ internal static unsafe class BgraConversion
         }
 
         if (!input.SplitChroma)
-            return PackedConversion.Scale(swsContext, planes, strides, height, destination, width, stride);
+            return PackedConversion.Scale(swsContext, planes, strides, height, destination, width, stride, bytesPerPixel: 4);
 
         // NV12: U and V into planes of their own, the luma plane as it is.
         int chromaWidth = (width + 1) / 2;
@@ -101,7 +102,7 @@ internal static unsafe class BgraConversion
         int chromaStride = Align(chromaWidth) + Room;
         int chromaLength = checked(chromaStride * chromaHeight + Room);
 
-        byte[] split = ArrayPool<byte>.Shared.Rent(checked(chromaLength * 2));
+        byte[] split = ExactBucketArrayPool<byte>.SharedMedia.Rent(checked(chromaLength * 2));
         try
         {
             Span<byte> u = split.AsSpan(0, chromaLength);
@@ -128,12 +129,12 @@ internal static unsafe class BgraConversion
                 planarStrides[1] = chromaStride;
                 planarStrides[2] = chromaStride;
                 planarStrides[3] = 0;
-                return PackedConversion.Scale(swsContext, planar, planarStrides, height, destination, width, stride);
+                return PackedConversion.Scale(swsContext, planar, planarStrides, height, destination, width, stride, bytesPerPixel: 4);
             }
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(split);
+            ExactBucketArrayPool<byte>.SharedMedia.Return(split);
         }
     }
 

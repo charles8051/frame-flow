@@ -20,6 +20,13 @@ public static class DecoderFactories
     /// <see cref="HardwareDecodeMode.Disabled"/>; preserved for legacy
     /// call-sites and tests.
     /// </summary>
+    /// <summary>
+    /// Selects the primary video stream, preferring non-attached-picture streams when present
+    /// while falling back to the first stream for cover-art-only files.
+    /// </summary>
+    internal static VideoStreamInfo? SelectPrimaryVideoStream(IReadOnlyList<VideoStreamInfo> streams) =>
+        streams.FirstOrDefault(static v => !v.IsAttachedPicture) ?? streams.FirstOrDefault();
+
     public static Func<IDemuxSession, IVideoDecoder?> Video =>
         session =>
         {
@@ -29,7 +36,7 @@ public static class DecoderFactories
                         + $"Got {session.GetType().Name} instead."
                 );
 
-            var videoStream = demux.MediaInfo.VideoStreams.FirstOrDefault();
+            var videoStream = SelectPrimaryVideoStream(demux.MediaInfo.VideoStreams);
             if (videoStream is null)
                 return null;
 
@@ -75,7 +82,7 @@ public static class DecoderFactories
                         + $"Got {session.GetType().Name} instead."
                 );
 
-            var videoStream = demux.MediaInfo.VideoStreams.FirstOrDefault();
+            var videoStream = SelectPrimaryVideoStream(demux.MediaInfo.VideoStreams);
             if (videoStream is null)
                 return null;
 

@@ -54,7 +54,7 @@ internal sealed partial class DecodePoolGeneration
     private readonly ILogger _logger;
     private readonly string _source;
     private PoolGuardState _guard;
-    private TaskCompletionSource _released = NewSignal();
+    private TaskCompletionSource? _released;
     private int _holders = 1; // the decoder that saw the pool first
 
     /// <param name="framesContext">The <c>AVHWFramesContext*</c>, used only as the pool's identity.</param>
@@ -126,15 +126,15 @@ internal sealed partial class DecodePoolGeneration
     /// <summary>A frame built from the pool had its final release.</summary>
     public void DetachFrame()
     {
-        TaskCompletionSource released;
+        TaskCompletionSource? released;
         lock (_gate)
         {
             _guard = DecodePoolGuard.Released(_guard);
             released = _released;
-            _released = NewSignal();
+            _released = null;
         }
 
-        released.TrySetResult();
+        released?.TrySetResult();
         Release();
     }
 
@@ -179,6 +179,7 @@ internal sealed partial class DecodePoolGeneration
             {
                 if (DecodePoolGuard.MayDecode(_guard))
                     return;
+                _released ??= NewSignal();
                 released = _released.Task;
                 budget = _guard.Budget;
             }

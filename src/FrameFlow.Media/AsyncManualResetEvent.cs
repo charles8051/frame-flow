@@ -73,28 +73,13 @@ internal sealed class AsyncManualResetEvent
             return Task.CompletedTask;
         }
 
-        // Register cancellation so the caller can be interrupted while waiting.
-        return WaitWithCancellationAsync(task, cancellationToken);
-    }
-
-    private static async Task WaitWithCancellationAsync(
-        Task gateTask,
-        CancellationToken cancellationToken
-    )
-    {
-        var cancelTcs = new TaskCompletionSource<bool>(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        using var reg = cancellationToken.Register(
-            static state => ((TaskCompletionSource<bool>)state!).TrySetCanceled(),
-            cancelTcs
-        );
-
-        var completed = await Task.WhenAny(gateTask, cancelTcs.Task).ConfigureAwait(false);
-        if (completed == cancelTcs.Task)
+        if (!cancellationToken.CanBeCanceled)
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            return task;
         }
+
+        // Register cancellation so the caller can be interrupted while waiting.
+        return task.WaitAsync(cancellationToken);
     }
 
     private static TaskCompletionSource<bool> CreateTcs() =>

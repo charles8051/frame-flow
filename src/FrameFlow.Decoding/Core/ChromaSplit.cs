@@ -24,6 +24,21 @@ internal static class ChromaSplit
         v = v[..samples];
 
         int i = 0;
+        if (Vector256.IsHardwareAccelerated && BitConverter.IsLittleEndian)
+        {
+            // Thirty-two pairs a pass. Vector256.Narrow returns elements in linear order.
+            var low = Vector256.Create((ushort)0xFF);
+            for (; i <= samples - 32; i += 32)
+            {
+                var a = Vector256.LoadUnsafe(ref MemoryMarshal.GetReference(pairs), (nuint)i);
+                var b = Vector256.LoadUnsafe(ref MemoryMarshal.GetReference(pairs), (nuint)(i + 16));
+                Vector256.Narrow(a & low, b & low).StoreUnsafe(ref MemoryMarshal.GetReference(u), (nuint)i);
+                Vector256
+                    .Narrow(Vector256.ShiftRightLogical(a, 8), Vector256.ShiftRightLogical(b, 8))
+                    .StoreUnsafe(ref MemoryMarshal.GetReference(v), (nuint)i);
+            }
+        }
+
         if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian)
         {
             // Sixteen pairs a pass. Read little-endian, each pair is a ushort with U low, V high.

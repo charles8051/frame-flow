@@ -67,7 +67,7 @@ public sealed partial class AudioDecoder : IAudioDecoder, IDecodeCodec<PcmAudioB
     private readonly CodecContextHandle _codecCtx;
     private readonly FrameHandle _frame;
     private readonly PacketHandle _packet;
-    private readonly SwrContextHandle _swrCtx;
+    private SwrContextHandle _swrCtx;
 
     private readonly ILogger _logger;
 
@@ -129,6 +129,9 @@ public sealed partial class AudioDecoder : IAudioDecoder, IDecodeCodec<PcmAudioB
     // AVCodecParameters.format until after decoding begins; reading it at open time yields
     // AV_SAMPLE_FMT_U8 (0) which causes swr_init to fail with EINVAL (-22).
     private bool _swrInitialized;
+    private int _swrSourceFormat;
+    private int _swrSourceSampleRate;
+    private int _swrSourceChannels;
 
     // ADR-0055: the in-flight input packet (a clone owned by DecodingPipeline) while it is
     // being fed to the codec. Held across a send-EAGAIN so the shared DecodeDriver can
@@ -197,7 +200,15 @@ public sealed partial class AudioDecoder : IAudioDecoder, IDecodeCodec<PcmAudioB
         // Locate the AVStream → AVCodecParameters for this stream
         // ------------------------------------------------------------------
         ref AVFormatContext fmtCtx = ref Unsafe.AsRef<AVFormatContext>((void*)formatCtxPtr);
+        if ((uint)streamIndex >= fmtCtx.nb_streams)
+            throw new ArgumentOutOfRangeException(
+                nameof(streamIndex),
+                streamIndex,
+                $"Stream index is outside [0, {fmtCtx.nb_streams})."
+            );
         AVStream* streamPtr = fmtCtx.streams[streamIndex];
+        if (streamPtr == null || streamPtr->codecpar == null)
+            throw new InvalidOperationException($"Audio decoder: stream {streamIndex} has null metadata.");
         AVCodecParameters* codecPar = streamPtr->codecpar;
 
         int codecId = (int)codecPar->codec_id;
@@ -291,13 +302,12 @@ public sealed partial class AudioDecoder : IAudioDecoder, IDecodeCodec<PcmAudioB
         [EnumeratorCancellation] CancellationToken cancellationToken = default
     )
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-
         // The enumeration is one use of the codec, the frame, the resampler and the packet it
         // holds for a send-retry, from its first step until it ends or is disposed.
         _uses.Enter();
         try
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             // ADR-0055: the send/receive sequencing now lives in the shared, FFmpeg-free
             // DecodeProtocol Mealy core, cranked by DecodeDriver. This decoder only supplies
             // the effects (queue read, send, receive, resample) through IDecodeCodec. Clearing
@@ -398,23 +408,66 @@ public sealed partial class AudioDecoder : IAudioDecoder, IDecodeCodec<PcmAudioB
         nint framePtr = _frame.DangerousGetHandle();
         nint swrPtr = _swrCtx.DangerousGetHandle();
 
-        // Initialise SWR on the first decoded frame so AVFrame.format is used rather than
-        // the unreliable AVCodecParameters.format.
-        if (!_swrInitialized)
+        short[]? drainedBuffer = null;
+        int drainedSamples = 0;
+
+        // Initialise SWR on the first decoded frame (or re-initialise on mid-stream format change)
+        // so AVFrame.format is used rather than the unreliable AVCodecParameters.format.
+        unsafe
         {
-            unsafe
+            ref AVFrame decodedFrame = ref Unsafe.AsRef<AVFrame>((void*)framePtr);
+            int fmt = decodedFrame.format;
+            int rate = decodedFrame.sample_rate;
+            int ch = decodedFrame.ch_layout.nb_channels;
+            if (!_swrInitialized || fmt != _swrSourceFormat || rate != _swrSourceSampleRate || ch != _swrSourceChannels)
             {
-                InitializeSwrFromFrame(framePtr, swrPtr);
+                if (_swrInitialized)
+                {
+                    DrainSwr(swrPtr, out drainedBuffer, out drainedSamples);
+
+                    nint fresh = FFSwResample.swr_alloc();
+                    if (fresh == nint.Zero)
+                    {
+                        if (drainedBuffer is not null)
+                            ExactBucketArrayPool<short>.SharedMedia.Return(drainedBuffer);
+                        throw new InvalidOperationException("Audio decoder: swr_alloc failed on format change.");
+                    }
+                    _swrCtx.Dispose();
+                    _swrCtx = new SwrContextHandle(fresh);
+                    swrPtr = fresh;
+                }
+
+                try
+                {
+                    InitializeSwrFromFrame(framePtr, swrPtr);
+                }
+                catch
+                {
+                    if (drainedBuffer is not null)
+                        ExactBucketArrayPool<short>.SharedMedia.Return(drainedBuffer);
+                    throw;
+                }
+                _swrSourceFormat = fmt;
+                _swrSourceSampleRate = rate;
+                _swrSourceChannels = ch;
+                _swrInitialized = true;
             }
-            _swrInitialized = true;
         }
 
         PcmAudioBuffer? block;
-        unsafe
+        try
         {
+            unsafe
+            {
 #pragma warning disable CA2000 // Ownership transfers to the caller via the decode enumeration
-            block = ResampleFrame(framePtr, swrPtr);
+                block = ResampleFrame(framePtr, swrPtr, drainedBuffer, drainedSamples);
 #pragma warning restore CA2000
+            }
+        }
+        finally
+        {
+            if (drainedBuffer is not null)
+                ExactBucketArrayPool<short>.SharedMedia.Return(drainedBuffer);
         }
 
         // Recycle the decoder's reusable frame for the next receive.
@@ -598,6 +651,9 @@ public sealed partial class AudioDecoder : IAudioDecoder, IDecodeCodec<PcmAudioB
         // Re-arm lazy SWR initialisation in case the post-seek stream differs
         // in format or channel count (e.g. adaptive streaming).
         _swrInitialized = false;
+        _swrSourceFormat = 0;
+        _swrSourceSampleRate = 0;
+        _swrSourceChannels = 0;
         LogAudioDecoderFlush(_logger);
     }
 
@@ -660,13 +716,13 @@ public sealed partial class AudioDecoder : IAudioDecoder, IDecodeCodec<PcmAudioB
             _ => $"{sourceChannels}c",
         };
 
-        FFAvUtil.av_opt_set(swrPtr, "in_chlayout", inChlayout, 0);
-        FFAvUtil.av_opt_set_int(swrPtr, "in_sample_rate", sourceSampleRate, 0);
-        FFAvUtil.av_opt_set_int(swrPtr, "in_sample_fmt", sourceSampleFmt, 0);
+        RequireOpt(FFAvUtil.av_opt_set(swrPtr, "in_chlayout", inChlayout, 0), "in_chlayout");
+        RequireOpt(FFAvUtil.av_opt_set_int(swrPtr, "in_sample_rate", sourceSampleRate, 0), "in_sample_rate");
+        RequireOpt(FFAvUtil.av_opt_set_int(swrPtr, "in_sample_fmt", sourceSampleFmt, 0), "in_sample_fmt");
 
-        FFAvUtil.av_opt_set(swrPtr, "out_chlayout", "stereo", 0);
-        FFAvUtil.av_opt_set_int(swrPtr, "out_sample_rate", _targetSampleRate, 0);
-        FFAvUtil.av_opt_set_int(swrPtr, "out_sample_fmt", FFAvUtil.AvSampleFmtS16, 0);
+        RequireOpt(FFAvUtil.av_opt_set(swrPtr, "out_chlayout", "stereo", 0), "out_chlayout");
+        RequireOpt(FFAvUtil.av_opt_set_int(swrPtr, "out_sample_rate", _targetSampleRate, 0), "out_sample_rate");
+        RequireOpt(FFAvUtil.av_opt_set_int(swrPtr, "out_sample_fmt", FFAvUtil.AvSampleFmtS16, 0), "out_sample_fmt");
 
         int swrInit = FFSwResample.swr_init(swrPtr);
         if (swrInit < 0)
@@ -688,34 +744,74 @@ public sealed partial class AudioDecoder : IAudioDecoder, IDecodeCodec<PcmAudioB
         );
     }
 
+    private static void RequireOpt(int rc, string option)
+    {
+        if (rc < 0)
+            throw new InvalidOperationException($"Audio decoder: av_opt_set('{option}') failed ({rc}).");
+    }
+
     // -----------------------------------------------------------------------
     // Resampling — produces PcmAudioBuffer from a decoded AVFrame
     // -----------------------------------------------------------------------
 
+    /// <summary>Drains any delayed stereo S16 samples buffered in <paramref name="swrPtr"/> before replacing it.</summary>
+    private unsafe void DrainSwr(nint swrPtr, out short[]? buffer, out int sampleCount)
+    {
+        buffer = null;
+        sampleCount = 0;
+
+        long delayedFrames = FFSwResample.swr_get_delay(swrPtr, _targetSampleRate);
+        if (delayedFrames <= 0)
+            return;
+
+        int maxFrames = checked((int)delayedFrames + 16);
+        int capacity = checked(maxFrames * TargetChannels);
+        short[] rented = ExactBucketArrayPool<short>.SharedMedia.Rent(capacity);
+        try
+        {
+            fixed (short* outPtr = rented)
+            {
+                nint outBuf = (nint)outPtr;
+                int drainedFrames = FFSwResample.swr_convert(swrPtr, ref outBuf, maxFrames, nint.Zero, 0);
+                if (drainedFrames < 0)
+                    throw new InvalidOperationException(
+                        $"Audio decoder: swr_convert failed while draining resampler ({drainedFrames})."
+                    );
+                if (drainedFrames > 0)
+                {
+                    buffer = rented;
+                    sampleCount = checked(drainedFrames * TargetChannels);
+                    rented = null!;
+                }
+            }
+        }
+        finally
+        {
+            if (rented is not null)
+                ExactBucketArrayPool<short>.SharedMedia.Return(rented);
+        }
+    }
+
     /// <summary>
     /// Converts a decoded audio frame to a stereo S16 <see cref="PcmAudioBuffer"/>.
     /// </summary>
-    /// <param name="framePtr">
-    /// Raw <c>AVFrame*</c> pointer. The frame must have been filled by
-    /// <c>avcodec_receive_frame</c> and must not have been unreffed yet.
-    /// Ownership of the frame data remains with the decoder; the frame is unreffed
-    /// by the caller immediately after this method returns.
-    /// </param>
-    /// <param name="swrPtr">Initialised <c>SwrContext*</c>.</param>
-    /// <returns>
-    /// A <see cref="PcmAudioBuffer"/> backed by pooled memory (ADR-0012), or
-    /// <see langword="null"/> when the resampler produces no output for this input.
-    /// Caller owns the returned block and must dispose it.
-    /// </returns>
-    private unsafe PcmAudioBuffer? ResampleFrame(nint framePtr, nint swrPtr)
+    private unsafe PcmAudioBuffer? ResampleFrame(
+        nint framePtr,
+        nint swrPtr,
+        short[]? drainedPrefix,
+        int drainedSamples
+    )
     {
         ref AVFrame frame = ref Unsafe.AsRef<AVFrame>((void*)framePtr);
 
         int nbInputSamples = frame.nb_samples;
 
         // Upper bound on output samples including resampler internal latency.
-        long delayedSamples = FFSwResample.swr_get_delay(swrPtr, _targetSampleRate);
-        int maxOutputSamples = (int)(delayedSamples + nbInputSamples) + 256;
+        long delayedSamples = Math.Max(FFSwResample.swr_get_delay(swrPtr, _targetSampleRate), 0);
+        long scaledInput = _swrSourceSampleRate > 0 && _swrSourceSampleRate != _targetSampleRate
+            ? (long)Math.Ceiling((double)nbInputSamples * _targetSampleRate / _swrSourceSampleRate)
+            : nbInputSamples;
+        int maxOutputSamples = checked((int)(delayedSamples + scaledInput) + 256);
 
         // ------------------------------------------------------------------
         // Normalise PTS → TimeSpan
@@ -734,7 +830,7 @@ public sealed partial class AudioDecoder : IAudioDecoder, IDecodeCodec<PcmAudioB
 
         // The timestamp comes from the samples emitted before this frame, so it is known
         // before the frame is converted; the accumulator advances after (ADR-0055 follow-up).
-        bool hasValidPts = framePts != FFAvUtil.AvNoPtsValue && tbDen != 0;
+        bool hasValidPts = framePts != FFAvUtil.AvNoPtsValue && tbDen > 0;
         TimeSpan pts = AudioPtsSynthesis.PtsFor(
             _ptsSynthesis,
             hasValidPts,
@@ -744,16 +840,32 @@ public sealed partial class AudioDecoder : IAudioDecoder, IDecodeCodec<PcmAudioB
             _targetSampleRate
         );
 
-        // swr_convert writes straight into the buffer's storage. A failure throws out of
-        // the fill, and the factory returns the storage before rethrowing.
+        int totalCapacity = checked(drainedSamples + maxOutputSamples * TargetChannels);
+        if (drainedSamples > 0 && _targetSampleRate > 0)
+        {
+            int prefixFrames = drainedSamples / TargetChannels;
+            Int128 prefixTicks = (Int128)prefixFrames * TimeSpan.TicksPerSecond / _targetSampleRate;
+            Int128 shifted = (Int128)pts.Ticks - prefixTicks;
+            pts = TimeSpan.FromTicks((long)Int128.Clamp(shifted, long.MinValue, long.MaxValue));
+        }
+
+        // swr_convert writes straight into the buffer's storage (after any drained tail from a
+        // mid-stream format change). A failure throws out of the fill, and the factory returns
+        // the storage before rethrowing.
         var buffer = PcmAudioBuffer.Create(
-            maxOutputSamples * TargetChannels,
+            totalCapacity,
             _targetSampleRate,
             TargetChannels,
             pts,
             Timeline,
-            (Swr: swrPtr, Frame: framePtr, MaxOutput: maxOutputSamples, Channels: TargetChannels),
-            static (samples, s) => ConvertInto(samples, s.Swr, s.Frame, s.MaxOutput) * s.Channels
+            (Swr: swrPtr, Frame: framePtr, MaxOutput: maxOutputSamples, Channels: TargetChannels, Prefix: drainedPrefix, PrefixCount: drainedSamples),
+            static (samples, s) =>
+            {
+                if (s.Prefix is not null && s.PrefixCount > 0)
+                    s.Prefix.AsSpan(0, s.PrefixCount).CopyTo(samples);
+                int converted = ConvertInto(samples[s.PrefixCount..], s.Swr, s.Frame, s.MaxOutput);
+                return s.PrefixCount + converted * s.Channels;
+            }
         );
 
         if (buffer.SampleCount == 0)

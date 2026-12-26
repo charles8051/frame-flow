@@ -37,7 +37,8 @@ public enum PixelFormat
     /// <summary>
     /// P010 semi-planar YUV 4:2:0, 10 bits per sample in the high bits of a 16-bit word. What a
     /// hardware decoder's surfaces hold for a 10-bit stream, where an 8-bit one holds
-    /// <see cref="Nv12"/>.
+    /// <see cref="Nv12"/>. GPU-only: CPU frame layouts and <c>swscale</c> conversions do not hold
+    /// <see cref="P010"/> directly; read back to <see cref="Bgra32"/> on the CPU path.
     /// </summary>
     P010,
 }

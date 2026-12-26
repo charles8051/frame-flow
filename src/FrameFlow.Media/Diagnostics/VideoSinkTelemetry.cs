@@ -104,8 +104,8 @@ public sealed class VideoSinkTelemetry
     private long _presented;
     private long _extraDrops;
 
-    // -1 = nothing presented yet. Volatile so cross-thread Snapshot() reads see fresh values.
-    private long _lastPresentedPtsTicks = -1;
+    // long.MinValue = nothing presented yet, so valid negative PTS values are preserved.
+    private long _lastPresentedPtsTicks = long.MinValue;
     private long _lastPresentedAtUtcTicks = -1;
 
     /// <param name="meters">The sink type's shared meter and counters.</param>
@@ -190,7 +190,7 @@ public sealed class VideoSinkTelemetry
         return new VideoSinkDiagnosticsSnapshot(
             FramesPresented: PresentedCount,
             FramesDropped: DroppedCount,
-            LastPresentedPresentationTime: ptsTicks >= 0 ? TimeSpan.FromTicks(ptsTicks) : null,
+            LastPresentedPresentationTime: ptsTicks != long.MinValue ? TimeSpan.FromTicks(ptsTicks) : null,
             LastPresentedAtUtc: wallTicks >= 0 ? new DateTime(wallTicks, DateTimeKind.Utc) : null
         );
     }
