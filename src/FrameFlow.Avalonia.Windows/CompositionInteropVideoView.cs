@@ -1901,13 +1901,17 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
             cachedWidth: _d3d12Converter?.Width ?? 0,
             cachedHeight: _d3d12Converter?.Height ?? 0,
             frameWidth: frame.Width,
-            frameHeight: frame.Height))
+            frameHeight: frame.Height,
+            cachedResizable: true))
         {
             case ConverterAction.RebuildForDeviceLoss:
                 DropGpuConverter(GpuConverterDropReason.DeviceLost);
                 break;
             case ConverterAction.RebuildForResolutionChange:
                 DropGpuConverter(GpuConverterDropReason.ResolutionChange);
+                break;
+            case ConverterAction.ResizeInPlace:
+                ResizeD3D12Converter(frame);
                 break;
             case ConverterAction.RebindDecodeDevice:
                 DropGpuConverter(GpuConverterDropReason.DecodeDeviceChange);
@@ -2949,6 +2953,29 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
         _nextBuffer = 0;
         _activeIsGpu = null;
         RetireProducers(holdsDecoderFrames: false, retired);
+    }
+
+    /// <summary>
+    /// Updates the D3D12 converter in place for a frame of another size (#806), rebuilding it only
+    /// when the resize fails (for example after device loss).
+    /// </summary>
+    private void ResizeD3D12Converter(IVideoFrame frame)
+    {
+        _ringSettle = default;
+        if (!_d3d12Converter!.TryResize(frame.Width, frame.Height, PlanRing(frame).Immediate, out var retired))
+        {
+            DropGpuConverter(ResizeFallbackReason(_d3d12Converter.IsDeviceLost));
+            return;
+        }
+
+        PresenterTeardownMetrics.RecordResolutionChangeResize();
+        if (retired is not null)
+        {
+            _nextBuffer = 0;
+            _activeIsGpu = null;
+            RetireProducers(holdsDecoderFrames: false, retired);
+        }
+        UpdateSurfaceLayout();
     }
 
     /// <summary>
