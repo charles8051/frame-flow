@@ -72,8 +72,20 @@ public static class PresenterTeardownMetrics
     private static readonly Counter<long> ReaperCompleted = Meter.CreateCounter<long>(
         "frameflow.presenter.reaper_completed",
         unit: "{teardown}",
-        description: "Deferred presenter teardowns the background reaper finished reclaiming after the compositor "
-            + "recovered. Tracks teardowns_deferred: equal counts mean every deferral was reclaimed (no leak)."
+        description: "Deferred presenter teardowns the background reaper reclaimed cleanly after the compositor "
+            + "recovered. Tracks teardowns_deferred minus reaper_faulted."
+    );
+
+    private static readonly Counter<long> ReaperFaulted = Meter.CreateCounter<long>(
+        "frameflow.presenter.reaper_faulted",
+        unit: "{teardown}",
+        description: "Deferred presenter teardowns where disposing one or more producers threw an exception."
+    );
+
+    private static readonly Counter<long> SlowConversions = Meter.CreateCounter<long>(
+        "frameflow.presenter.slow_conversions",
+        unit: "{conversion}",
+        description: "In-flight presenter conversions that exceeded the slow-work warning interval during teardown."
     );
 
     private static readonly Counter<long> DeviceLostRebuilds = Meter.CreateCounter<long>(
@@ -192,6 +204,18 @@ public static class PresenterTeardownMetrics
     /// (increments <c>reaper_completed</c>).
     /// </summary>
     public static void RecordReaperCompleted() => ReaperCompleted.Add(1);
+
+    /// <summary>
+    /// Records a deferred reaper disposal where at least one producer threw (increments
+    /// <c>reaper_faulted</c>). Distinct from <see cref="RecordReaperCompleted"/> so faulted
+    /// disposals never read as clean reclaims (#804).
+    /// </summary>
+    internal static void RecordReaperFaulted() => ReaperFaulted.Add(1);
+
+    /// <summary>
+    /// Records a teardown waiting on a slow in-flight conversion past the warning interval (#804).
+    /// </summary>
+    internal static void RecordSlowConversion() => SlowConversions.Add(1);
 
     /// <summary>
     /// Records a D3D11 device-loss drop-and-rebuild of the converter/uploader

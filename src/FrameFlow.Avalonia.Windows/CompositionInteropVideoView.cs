@@ -2590,12 +2590,25 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
 
         // Step 3: drain in-flight presents (a present holding key 1 must finish and release
         // to 0). Both the imported disposal and the drain need the compositor render thread
-        // to make progress, so wait on them together under one bounded timeout, with the rings
-        // this attachment detached earlier.
+        // to make progress, so wait on them together under one deferral deadline, with the rings
+        // this attachment detached earlier. The view's own conversion is awaited separately
+        // without the 250 ms compositor bound (#804).
         var presentDrain = DrainPresentsAsync(presentSnapshot);
-        var gating = Task.WhenAll(importedDisposal, presentDrain, ringsReleased, converting?.Run ?? Task.CompletedTask);
+        var convertingRun = converting?.Run ?? Task.CompletedTask;
+        var gating = Task.WhenAll(importedDisposal, presentDrain, ringsReleased);
         return FinishTeardownAsync(
-            gating, retirements, watchdogStopped, teardownStart, _logger, producersDisposed, converter, d3d12Converter, uploader);
+            gating,
+            convertingRun,
+            retirements,
+            watchdogStopped,
+            teardownStart,
+            RetirementTime,
+            _logger,
+            producersDisposed,
+            converter,
+            d3d12Converter,
+            uploader
+        );
     }
 
     /// <summary>
@@ -2609,18 +2622,19 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
         tookD3D12Converter ? Join(gate, producersDisposed) : gate;
 
     /// <summary>
-    /// Steps 3 and 4 of <see cref="StopPresenting"/>: waits for the compositor to drain, then
-    /// disposes the producers it was handed, or hands them to the reaper; waits, within the same
-    /// bound, for the producers the attachment dropped earlier; and ends once the stall watchdog's
-    /// check in flight has returned. Static, so it can reach nothing of the view's but what one
-    /// teardown took from it. Completes <paramref name="producersDisposed"/> once they are
-    /// disposed, by either path.
+    /// Steps 3 and 4 of <see cref="StopPresenting"/>: waits for the view's own conversion (without
+    /// the 250 ms compositor bound, #804) and for the compositor to drain on <paramref name="timeProvider"/>,
+    /// then disposes the producers off the UI thread (or hands them to the reaper and awaits the
+    /// full reclaim, so <see cref="DisposeAsync"/> completes only once teardown finishes).
+    /// Visual-tree detach observes without awaiting so the UI thread stays free.
     /// </summary>
     private static async Task FinishTeardownAsync(
         Task gating,
+        Task convertingRun,
         Task retirements,
         Task watchdogStopped,
         long teardownStart,
+        TimeProvider timeProvider,
         ILogger logger,
         TaskCompletionSource producersDisposed,
         D3D11Nv12SharedConverter? converter,
@@ -2630,21 +2644,38 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
     {
         try
         {
-            // One bound for the drain and for the producers dropped earlier.
-            var deadline = gating.IsCompleted && retirements.IsCompleted
+            // Await any in-flight conversion without the 250 ms compositor bound (#804), logging
+            // once if it exceeds SlowWorkWarning.DefaultInterval. Capture any fault so producer
+            // disposal, retirements, and producersDisposed always run before surfacing it.
+            Exception? conversionFault = null;
+            try
+            {
+                await SlowWorkWarning.AwaitAsync(
+                    convertingRun,
+                    SlowWorkWarning.DefaultInterval,
+                    timeProvider,
+                    () =>
+                    {
+                        PresenterTeardownMetrics.RecordSlowConversion();
+                        logger.LogWarning("Presenter teardown is still waiting for an in-flight conversion (#804).");
+                    }
+                ).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                conversionFault = ex;
+            }
+
+            // One bound for the compositor drain before deferring to the background reaper, driven
+            // by the injected TimeProvider so tests advance deterministically without sleeping.
+            var deadline = gating.IsCompleted
                 ? Task.CompletedTask
-                : Task.Delay(PresentDrainTimeout);
+                : Task.Delay(PresentDrainTimeout, timeProvider);
             var drained = await CompletesByAsync(gating, deadline).ConfigureAwait(false);
 
-            // What the teardown's own producers threw, raised once the wait below has run too.
             Exception? fault = null;
             if (drained)
             {
-                // Compositor released the keyed mutex; destroying the producer ring is now safe.
-                // Disposed on the thread pool, never the UI thread, which a drain that had already
-                // completed would still be on — so even the borrowed-device Release at the
-                // converter's tail can't hang the UI. Each is disposed even when one before it
-                // throws, and what they threw ends the teardown (ADR-0086, decision 3.4).
                 fault = await PresenterTeardownReaper
                     .DisposeOffThreadAsync([converter, d3d12Converter, uploader])
                     .ConfigureAwait(false);
@@ -2662,41 +2693,30 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
             }
             else
             {
-                // Step 4: compositor wedged (e.g. mid display transition). Do NOT enter the
-                // synchronous producer-destroying path on the UI thread, and do NOT leak: hand
-                // the producers to a background reaper that disposes them once the gating tasks
-                // complete (after the compositor recovers).
                 logger.LogWarning(
                     "Presenter teardown: compositor did not drain in-flight presents within {Timeout}ms; "
                         + "deferring producer disposal to the background reaper to keep the UI thread free.",
                     (int)PresentDrainTimeout.TotalMilliseconds
                 );
                 PresenterTeardownMetrics.RecordDeferred();
-                _ = PresenterTeardownReaper
-                    .Enqueue(gating, logger, converter, d3d12Converter, uploader)
-                    .ContinueWith(
-                        static (_, state) => ((TaskCompletionSource)state!).TrySetResult(),
-                        producersDisposed,
-                        CancellationToken.None,
-                        TaskContinuationOptions.ExecuteSynchronously,
-                        TaskScheduler.Default
-                    );
+                var reaping = PresenterTeardownReaper
+                    .Enqueue(gating, logger, converter, d3d12Converter, uploader);
+                await reaping.ConfigureAwait(false);
+                producersDisposed.TrySetResult();
             }
 
-            // The producers the attachment dropped earlier, waited for within the same bound and
-            // never handed to the reaper again: each is already held by a retirement, which names
-            // a dispose that does not return (ADR-0086, decision 3.3). Before a fault of the
-            // teardown's own is raised, so a failed dispose does not cut the wait short.
-            await CompletesByAsync(retirements, deadline).ConfigureAwait(false);
+            // Full teardown waits for every producer dropped earlier by this attachment (#804).
+            await retirements.ConfigureAwait(false);
+            if (conversionFault is not null && fault is not null)
+                throw new AggregateException(conversionFault, fault);
             if (fault is not null)
                 ExceptionDispatchInfo.Throw(fault);
+            if (conversionFault is not null)
+                ExceptionDispatchInfo.Throw(conversionFault);
         }
         finally
         {
-            // The watchdog's check reads only counters and the published snapshot, so it does not
-            // hold back the producers. The teardown ends once it has returned, with any handler it
-            // raised, so none runs after the teardown has ended (ADR-0086, decision 3). It never
-            // faults.
+            producersDisposed.TrySetResult();
             await watchdogStopped.ConfigureAwait(false);
         }
     }

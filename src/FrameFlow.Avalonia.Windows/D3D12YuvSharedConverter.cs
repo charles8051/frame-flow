@@ -67,7 +67,7 @@ namespace FrameFlow.Avalonia.Windows;
 /// </remarks>
 [System.Diagnostics.CodeAnalysis.SuppressMessage(
     "Reliability", "CA2213", Justification = "Every object is released through _owned, in reverse creation order.")]
-internal sealed unsafe class D3D12YuvSharedConverter : IViewSizedRing, IDisposable
+internal sealed class D3D12YuvSharedConverter : IViewSizedRing, IDisposable, IAsyncDisposable
 {
     /// <summary>Number of shared BGRA textures in the ring, as the D3D11 converter has.</summary>
     public const int BufferCount = D3D11Nv12SharedConverter.BufferCount;
@@ -220,7 +220,8 @@ internal sealed unsafe class D3D12YuvSharedConverter : IViewSizedRing, IDisposab
     private ulong _frames;
     private int _nextSlot;
     private bool _deviceLost;
-    private bool _disposed;
+    private int _disposed;
+    private bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
     /// <summary>One outstanding draw: its command list, its two plane descriptors, and its frame.</summary>
     private sealed class DrawSlot
@@ -285,10 +286,15 @@ internal sealed unsafe class D3D12YuvSharedConverter : IViewSizedRing, IDisposab
     /// device, so it can outlive the converter.
     /// </summary>
     private sealed class Retired(Sized sized, ID3D12Device device, ID3D12Fence fence, ulong copied, ILogger logger)
-        : IDisposable
+        : IDisposable, IAsyncDisposable
     {
+        private int _disposed;
+
         public void Dispose()
         {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+                return;
+
             try
             {
                 using var reached = new ManualResetEvent(false);
@@ -307,6 +313,37 @@ internal sealed unsafe class D3D12YuvSharedConverter : IViewSizedRing, IDisposab
             {
                 fence.Dispose();
                 device.Dispose();
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+                return;
+
+            var release = false;
+            try
+            {
+                if (copied > 0)
+                    await WaitForGpuFinishedAsync(device, fence, copied, logger, timeProvider: null, "A D3D12 presenter ring")
+                        .ConfigureAwait(false);
+                sized.Dispose();
+                release = true;
+            }
+            catch
+            {
+                // Leave fence, device, and sized intact so a later Dispose/DisposeAsync can retry
+                // rather than silently abandoning resources or freeing them under active GPU work.
+                Volatile.Write(ref _disposed, 0);
+                throw;
+            }
+            finally
+            {
+                if (release)
+                {
+                    fence.Dispose();
+                    device.Dispose();
+                }
             }
         }
     }
@@ -479,7 +516,7 @@ internal sealed unsafe class D3D12YuvSharedConverter : IViewSizedRing, IDisposab
     /// <exception cref="NotSupportedException">The frame is neither NV12 nor P010, or sits in a texture array.</exception>
     public bool ConvertInto(int index, GpuVideoFrame frame)
     {
-        if (_deviceLost || _disposed)
+        if (_deviceLost || IsDisposed)
             return false;
         if (!frame.TryGetD3D12Texture(out nint textureHandle, out int subresource, out nint fenceHandle, out ulong fenceValue))
             throw new ArgumentException($"A {frame.Backend} frame has no D3D12 texture.", nameof(frame));
@@ -496,11 +533,11 @@ internal sealed unsafe class D3D12YuvSharedConverter : IViewSizedRing, IDisposab
     /// disposes what it returns once the GPU has read the texture. The frame converts with
     /// <paramref name="matrix"/> (#841). For tests: a texture of their own.
     /// </summary>
-    internal bool ConvertInto(
+    internal unsafe bool ConvertInto(
         int index, nint textureHandle, nint fenceHandle, ulong fenceValue, Func<IDisposable> hold,
         YcbcrMatrix matrix = YcbcrMatrix.Bt709)
     {
-        if (_deviceLost || _disposed)
+        if (_deviceLost || IsDisposed)
             return false;
 
         if (!ReleaseFinished())
@@ -607,7 +644,7 @@ internal sealed unsafe class D3D12YuvSharedConverter : IViewSizedRing, IDisposab
     /// </returns>
     public bool TryResize(int width, int height, RingSize ring, out IDisposable? retired)
     {
-        if (_disposed || _deviceLost)
+        if (IsDisposed || _deviceLost)
         {
             retired = null;
             return false;
@@ -643,7 +680,7 @@ internal sealed unsafe class D3D12YuvSharedConverter : IViewSizedRing, IDisposab
     /// </returns>
     public IDisposable? TryResizeRing(RingSize ring)
     {
-        if (_disposed || _deviceLost)
+        if (IsDisposed || _deviceLost)
             return null;
 
         long started = Stopwatch.GetTimestamp();
@@ -704,9 +741,8 @@ internal sealed unsafe class D3D12YuvSharedConverter : IViewSizedRing, IDisposab
     /// </summary>
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
-        _disposed = true;
 
         if (_frames > 0 && !GpuFinished(_device12, _fence, BridgeFenceValues.For(_frames).Copied, _fenceReached, _logger))
         {
@@ -725,6 +761,144 @@ internal sealed unsafe class D3D12YuvSharedConverter : IViewSizedRing, IDisposab
 
         _sized.Dispose();
         ReleaseOwned();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+
+        try
+        {
+            if (_frames > 0)
+            {
+                await WaitForGpuFinishedAsync(
+                    _device12,
+                    _fence,
+                    BridgeFenceValues.For(_frames).Copied,
+                    _logger,
+                    timeProvider: null,
+                    "D3D12 presenter converter"
+                ).ConfigureAwait(false);
+            }
+        }
+        catch
+        {
+            // Keep ownership intact and allow retry rather than silently hiding a failed wait.
+            Volatile.Write(ref _disposed, 0);
+            throw;
+        }
+
+        foreach (var slot in _slots)
+        {
+            slot.Frame?.Dispose();
+            slot.Frame = null;
+        }
+
+        _sized.Dispose();
+        ReleaseOwned();
+    }
+
+    /// <summary>
+    /// Asynchronously waits for <paramref name="fence"/> to reach <paramref name="value"/> using
+    /// <c>SetEventOnCompletion</c> and <see cref="ThreadPool.RegisterWaitForSingleObject(WaitHandle, WaitOrTimerCallback, object?, int, bool)"/> without
+    /// blocking a thread-pool thread (#804). Warns once after <see cref="SlowWorkWarning.DefaultInterval"/>
+    /// and completes once the fence signals or the device reports removal; throws if the wait fails
+    /// while the device reports no removal so callers surface the fault and keep resources intact.
+    /// </summary>
+    internal static async Task WaitForGpuFinishedAsync(
+        ID3D12Device device,
+        ID3D12Fence fence,
+        ulong value,
+        ILogger logger,
+        TimeProvider? timeProvider,
+        string label
+    )
+    {
+        try
+        {
+            if (fence.CompletedValue >= value)
+                return;
+        }
+        catch (Exception ex)
+        {
+            logger.LogDebug(ex, "Reading the D3D12 fence failed while waiting for {Label}; checking device removal.", label);
+            if (IsDeviceRemoved(device, fence, logger))
+                return;
+        }
+
+        using var reached = new ManualResetEvent(false);
+        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var waitTask = RegisterFenceSignalAsync(device, fence, value, reached, tcs, logger);
+        await SlowWorkWarning.AwaitAsync(
+            waitTask,
+            SlowWorkWarning.DefaultInterval,
+            timeProvider ?? TimeProvider.System,
+            () =>
+            {
+                if (IsDeviceRemoved(device, fence, logger))
+                {
+                    tcs.TrySetResult();
+                    return;
+                }
+                logger.LogWarning(
+                    "{Label} is still waiting for GPU fence {Value} before releasing resources; holding them until the GPU completes or the device is removed (#804).",
+                    label, value
+                );
+            }
+        ).ConfigureAwait(false);
+    }
+
+    private static async Task RegisterFenceSignalAsync(
+        ID3D12Device device,
+        ID3D12Fence fence,
+        ulong value,
+        ManualResetEvent reached,
+        TaskCompletionSource tcs,
+        ILogger logger
+    )
+    {
+        if (IsDeviceRemoved(device, fence, logger))
+            return;
+
+        RegisteredWaitHandle? handle = null;
+        try
+        {
+            handle = ThreadPool.RegisterWaitForSingleObject(
+                reached,
+                static (state, _) => ((TaskCompletionSource)state!).TrySetResult(),
+                tcs,
+                Timeout.Infinite,
+                executeOnlyOnce: true
+            );
+            fence.SetEventOnCompletion(value, reached.SafeWaitHandle.DangerousGetHandle()).CheckError();
+            if (fence.CompletedValue >= value)
+                return;
+            await tcs.Task.ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            logger.LogDebug(ex, "Async D3D12 fence wait failed; checking device removal.");
+            if (!IsDeviceRemoved(device, fence, logger))
+                throw;
+        }
+        finally
+        {
+            handle?.Unregister(waitObject: null);
+        }
+    }
+
+    private static bool IsDeviceRemoved(ID3D12Device device, ID3D12Fence fence, ILogger logger)
+    {
+        try
+        {
+            return device.DeviceRemovedReason.Failure || fence.CompletedValue == ulong.MaxValue;
+        }
+        catch (Exception ex)
+        {
+            logger.LogDebug(ex, "Reading the D3D12 device's removal state failed; treating it as removed.");
+            return true;
+        }
     }
 
     /// <summary>
