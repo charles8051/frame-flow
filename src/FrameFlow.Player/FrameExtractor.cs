@@ -49,7 +49,7 @@ internal static class FrameExtractor
 
         var groups = FrameExtractionPlanner.PlanGroups(
             timestamps,
-            FrameExtractionPlanner.DefaultGroupGap
+            source.IsSeekable ? FrameExtractionPlanner.DefaultGroupGap : TimeSpan.MaxValue
         );
         if (groups.Count == 0)
             return new ExtractedFrames([], []);

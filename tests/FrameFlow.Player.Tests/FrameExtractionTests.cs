@@ -64,6 +64,10 @@ public sealed class FrameExtractionTests
         Assert.Equal(TimeSpan.FromSeconds(10.0), groups[2].RangeStart);
         Assert.Equal([0, 3], groups[2].Targets.Select(t => t.OriginalIndex));
 
+        var singleGroup = FrameExtractionPlanner.PlanGroups(input, TimeSpan.MaxValue);
+        Assert.Single(singleGroup);
+        Assert.Equal(5, singleGroup[0].Targets.Count);
+
         Gen.Int[0, 10000].Array[1, 20].Sample(msValues =>
         {
             var timestamps = msValues.Select(ms => TimeSpan.FromMilliseconds(ms)).ToArray();
