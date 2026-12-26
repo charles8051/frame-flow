@@ -145,6 +145,23 @@ public sealed class VolumeControlDiscoveryTests
     }
 
     [Fact]
+    public async Task VolumeChanged_PublishesReentrantWritesInCommitOrder()
+    {
+        await using var player = NewPlayer(new GainAudioSink());
+        var seen = new List<float>();
+        using var sub = player.VolumeChanged.Subscribe(new DelegateObserver<float>(v =>
+        {
+            seen.Add(v);
+            if (v == 0.5f)
+                player.Volume = 0.2f;
+        }));
+
+        player.Volume = 0.5f;
+
+        Assert.Equal([0.5f, 0.2f], seen);
+    }
+
+    [Fact]
     public async Task VolumeAndMutedChanged_FireOnDetachedWrites_OnlyWhenChanged()
     {
         var volumes = new List<float>();

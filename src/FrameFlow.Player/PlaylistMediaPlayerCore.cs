@@ -81,6 +81,10 @@ internal sealed class PlaylistMediaPlayerCore : IMediaPlayer
     // round-trip for UI that reads the value back.
     private readonly IVolumeControl? _volumeControl;
     private readonly object _volumeGate = new();
+    private readonly Queue<float> _pendingVolumes = new();
+    private readonly Queue<bool> _pendingMutes = new();
+    private bool _drainingVolumes;
+    private bool _drainingMutes;
 #pragma warning disable CA2213 // Disposed in TearDownAsync via FaultCollector.
     private readonly PlaybackSubject<float> _volumeChanged = new();
     private readonly PlaybackSubject<bool> _mutedChanged = new();
@@ -112,11 +116,11 @@ internal sealed class PlaylistMediaPlayerCore : IMediaPlayer
         get => _volumeControl?.Volume ?? Volatile.Read(ref _detachedVolume);
         set
         {
-            float current;
-            bool changed;
+            bool drain = false;
             lock (_volumeGate)
             {
                 float previous = _volumeControl?.Volume ?? _detachedVolume;
+                float current;
                 if (_volumeControl is not null)
                 {
                     _volumeControl.Volume = value;
@@ -128,11 +132,19 @@ internal sealed class PlaylistMediaPlayerCore : IMediaPlayer
                     _detachedVolume = current;
                 }
 
-                changed = current != previous;
+                if (current != previous)
+                {
+                    _pendingVolumes.Enqueue(current);
+                    if (!_drainingVolumes)
+                    {
+                        _drainingVolumes = true;
+                        drain = true;
+                    }
+                }
             }
 
-            if (changed)
-                _volumeChanged.OnNext(current);
+            if (drain)
+                DrainVolumeChanges();
         }
     }
 
@@ -141,11 +153,11 @@ internal sealed class PlaylistMediaPlayerCore : IMediaPlayer
         get => _volumeControl?.Muted ?? Volatile.Read(ref _detachedMuted);
         set
         {
-            bool current;
-            bool changed;
+            bool drain = false;
             lock (_volumeGate)
             {
                 bool previous = _volumeControl?.Muted ?? _detachedMuted;
+                bool current;
                 if (_volumeControl is not null)
                 {
                     _volumeControl.Muted = value;
@@ -157,11 +169,57 @@ internal sealed class PlaylistMediaPlayerCore : IMediaPlayer
                     _detachedMuted = current;
                 }
 
-                changed = current != previous;
+                if (current != previous)
+                {
+                    _pendingMutes.Enqueue(current);
+                    if (!_drainingMutes)
+                    {
+                        _drainingMutes = true;
+                        drain = true;
+                    }
+                }
             }
 
-            if (changed)
-                _mutedChanged.OnNext(current);
+            if (drain)
+                DrainMuteChanges();
+        }
+    }
+
+    // Drain in commit order outside _volumeGate so callbacks never run under the lock and
+    // concurrent writers cannot publish an earlier value after a later one.
+    private void DrainVolumeChanges()
+    {
+        while (true)
+        {
+            float next;
+            lock (_volumeGate)
+            {
+                if (!_pendingVolumes.TryDequeue(out next))
+                {
+                    _drainingVolumes = false;
+                    return;
+                }
+            }
+
+            _volumeChanged.OnNext(next);
+        }
+    }
+
+    private void DrainMuteChanges()
+    {
+        while (true)
+        {
+            bool next;
+            lock (_volumeGate)
+            {
+                if (!_pendingMutes.TryDequeue(out next))
+                {
+                    _drainingMutes = false;
+                    return;
+                }
+            }
+
+            _mutedChanged.OnNext(next);
         }
     }
 
