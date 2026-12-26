@@ -139,6 +139,11 @@ public sealed class StreamCopyRemuxTests
         Assert.Equal(TrimWindowAction.Skip, vEarlyKey);
         Assert.False(state.Started);
 
+        // Untimestamped keyframe cannot establish start bound and must be skipped.
+        (state, var vNoTsKey) = TrimWindowFilter.Decide(state, start, end, true, true, true, TimeSpan.Zero, false);
+        Assert.Equal(TrimWindowAction.Skip, vNoTsKey);
+        Assert.False(state.Started);
+
         // First video keyframe at or after start latches origin.
         (state, var v1) = TrimWindowFilter.Decide(state, start, end, true, true, true, TimeSpan.FromSeconds(2.0), true);
         Assert.Equal(TrimWindowAction.Write, v1);

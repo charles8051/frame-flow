@@ -133,7 +133,7 @@ internal static class TrimWindowFilter
 
         if (!state.Started)
         {
-            if (start is { } startTime && hasPacketTime && packetTime < startTime)
+            if (start is { } startTime && (!hasPacketTime || packetTime < startTime))
                 return (state, TrimWindowAction.Skip);
 
             if (hasVideo && !(isVideoStream && isKeyFrame))
