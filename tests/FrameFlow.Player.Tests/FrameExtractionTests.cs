@@ -124,6 +124,8 @@ public sealed class FrameExtractionTests
         var retained = (CpuVideoFrame)f0.AddRef();
 
         var batch = new ExtractedFrames([f0, null, f1], [TimeSpan.Zero, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2)]);
+        Assert.False(batch.Frames is CpuVideoFrame?[]);
+        Assert.False(batch.RequestedTimestamps is TimeSpan[]);
         batch.Dispose();
         batch.Dispose(); // idempotent
 

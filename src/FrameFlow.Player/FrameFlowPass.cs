@@ -108,6 +108,10 @@ public static class FrameFlowPass
     /// Extracts one frame at or after each requested timestamp from <paramref name="source"/>,
     /// preserving caller order.
     /// </summary>
+    /// <remarks>
+    /// Nearby timestamps are batched into one pass; widely spaced timestamps open additional passes
+    /// over <paramref name="source"/>, so multi-group requests require a reopenable, seekable source.
+    /// </remarks>
     public static Task<ExtractedFrames> ExtractThumbnailsAsync(
         IMediaSource source,
         IReadOnlyList<TimeSpan> timestamps,

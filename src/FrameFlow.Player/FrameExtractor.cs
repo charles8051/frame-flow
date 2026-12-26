@@ -62,8 +62,9 @@ internal static class FrameExtractor
         var results = new CpuVideoFrame?[timestamps.Count];
         try
         {
-            foreach (var group in groups)
+            for (var groupIndex = 0; groupIndex < groups.Count; groupIndex++)
             {
+                var group = groups[groupIndex];
                 cancellationToken.ThrowIfCancellationRequested();
                 using var earlyStop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 #pragma warning disable CA2000 // Disposed by the await using block below.
@@ -84,7 +85,13 @@ internal static class FrameExtractor
 
                 await using var pass = await builder.BuildAsync(cancellationToken).ConfigureAwait(false);
                 if (pass.Info.VideoStreams.Count == 0)
-                    return new ExtractedFrames(results, requestedCopy);
+                {
+                    if (groupIndex == 0)
+                        return new ExtractedFrames(results, requestedCopy);
+                    throw new InvalidOperationException(
+                        $"Source '{source.DisplayName}' reported no video stream when reopening for timestamp group {groupIndex + 1}."
+                    );
+                }
 
                 try
                 {

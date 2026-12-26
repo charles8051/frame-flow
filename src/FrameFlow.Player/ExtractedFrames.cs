@@ -1,6 +1,7 @@
 // Copyright 2026 Charles Lee
 // SPDX-License-Identifier: AGPL-3.0-only
 
+using System.Collections.Immutable;
 using FrameFlow.Media;
 
 namespace FrameFlow.Player;
@@ -16,15 +17,17 @@ namespace FrameFlow.Player;
 /// </remarks>
 public sealed class ExtractedFrames : IDisposable
 {
+    private readonly CpuVideoFrame?[] _ownedFrames;
     private int _disposed;
 
     internal ExtractedFrames(
-        IReadOnlyList<CpuVideoFrame?> frames,
-        IReadOnlyList<TimeSpan> requestedTimestamps
+        CpuVideoFrame?[] frames,
+        TimeSpan[] requestedTimestamps
     )
     {
-        Frames = frames;
-        RequestedTimestamps = requestedTimestamps;
+        _ownedFrames = frames;
+        Frames = ImmutableArray.Create(frames);
+        RequestedTimestamps = ImmutableArray.Create(requestedTimestamps);
     }
 
     /// <summary>Extracted frames in caller request order (<see langword="null"/> where unavailable).</summary>
@@ -34,10 +37,10 @@ public sealed class ExtractedFrames : IDisposable
     public IReadOnlyList<TimeSpan> RequestedTimestamps { get; }
 
     /// <summary>Number of requested entries in this batch.</summary>
-    public int Count => Frames.Count;
+    public int Count => _ownedFrames.Length;
 
     /// <summary>Gets the extracted frame at <paramref name="index"/>, or <see langword="null"/> if unavailable.</summary>
-    public CpuVideoFrame? this[int index] => Frames[index];
+    public CpuVideoFrame? this[int index] => _ownedFrames[index];
 
     /// <inheritdoc />
     public void Dispose()
@@ -45,7 +48,7 @@ public sealed class ExtractedFrames : IDisposable
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
 
-        for (var i = 0; i < Frames.Count; i++)
-            Frames[i]?.Dispose();
+        for (var i = 0; i < _ownedFrames.Length; i++)
+            _ownedFrames[i]?.Dispose();
     }
 }
