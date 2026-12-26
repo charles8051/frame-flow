@@ -8,6 +8,18 @@ namespace FrameFlow.Decoding.Tests;
 public sealed class VideoDecoderOptionsTests
 {
     [Fact]
+    public void HeldHardwareFrames_DefaultsToZero()
+    {
+        Assert.Equal(0, new VideoDecoderOptions().HeldHardwareFrames);
+    }
+
+    [Fact]
+    public void HeldHardwareFrames_RejectsANegativeCount()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new VideoDecoderOptions { HeldHardwareFrames = -1 });
+    }
+
+    [Fact]
     public void With_PreservesUnmodifiedFields_AndOverridesSpecifiedFields()
     {
         using var cache = new HardwareDeviceCache(Microsoft.Extensions.Logging.Abstractions.NullLogger<HardwareDeviceCache>.Instance);
@@ -32,7 +44,5 @@ public sealed class VideoDecoderOptionsTests
         // Original remains unchanged.
         Assert.Equal(3, original.DecoderThreads);
         Assert.Equal(ColorMatrix.Bt601, original.ColorMatrix);
-
-        cache.Dispose();
     }
 }
