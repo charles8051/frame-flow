@@ -136,7 +136,7 @@ public sealed class ArchitectureConventionTests
         ["src/FrameFlow.Decoding/DemuxSession.cs"] = 1032,
         ["src/FrameFlow.Decoding/VideoDecoder.cs"] = 1783,
         ["src/FrameFlow.Decoding/VideoDecoder.HwAccel.cs"] = 1092,
-        ["src/FrameFlow.Graph/NodePumps.cs"] = 887,
+        ["src/FrameFlow.Graph/NodePumps.cs"] = 875,
         ["src/FrameFlow.Graph/SyncJoin.cs"] = 899,
         ["src/FrameFlow.Inference.Ort/OrtInferenceSessionBase.cs"] = 922,
         ["src/FrameFlow.Playback/ClockSelectVideoSink.cs"] = 1959,
