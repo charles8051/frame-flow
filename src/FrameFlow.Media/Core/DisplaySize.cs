@@ -42,15 +42,35 @@ internal static class DisplaySize
             return SampleAspectRatio.Square;
         if (numerator <= int.MaxValue && denominator <= int.MaxValue)
             return new SampleAspectRatio((int)numerator, (int)denominator);
-        return Approximate((double)numerator / (double)denominator);
+        return Approximate(numerator, denominator);
     }
 
-    // A ratio whose exact terms overflow an int, to four decimal places.
-    private static SampleAspectRatio Approximate(double value)
+    // A ratio whose exact terms overflow an int, reduced to bounded positive terms.
+    private static SampleAspectRatio Approximate(Int128 numerator, Int128 denominator)
     {
-        long numerator = (long)Math.Round(value * 10_000);
-        long divisor = (long)GreatestCommonDivisor(numerator, 10_000);
-        return new SampleAspectRatio((int)(numerator / divisor), (int)(10_000 / divisor));
+        const int MaxTerm = int.MaxValue;
+        if (numerator >= denominator)
+        {
+            double ratio = (double)numerator / (double)denominator;
+            if (ratio >= MaxTerm)
+                return new SampleAspectRatio(MaxTerm, 1);
+
+            long den = Math.Min(10_000L, Math.Max(1L, (long)(MaxTerm / ratio)));
+            long num = Math.Clamp((long)Math.Round(ratio * den), 1L, MaxTerm);
+            long g = (long)GreatestCommonDivisor(num, den);
+            return new SampleAspectRatio((int)(num / g), (int)(den / g));
+        }
+        else
+        {
+            double inv = (double)denominator / (double)numerator;
+            if (inv >= MaxTerm)
+                return new SampleAspectRatio(1, MaxTerm);
+
+            long num = Math.Min(10_000L, Math.Max(1L, (long)(MaxTerm / inv)));
+            long den = Math.Clamp((long)Math.Round(inv * num), 1L, MaxTerm);
+            long g = (long)GreatestCommonDivisor(num, den);
+            return new SampleAspectRatio((int)(num / g), (int)(den / g));
+        }
     }
 
     private static Int128 GreatestCommonDivisor(Int128 a, Int128 b)

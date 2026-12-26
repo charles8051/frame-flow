@@ -32,6 +32,28 @@ public sealed class MediaCorePropertyTests
     }
 
     [Fact]
+    public void ExactBucketSizing_IsIdempotentForAllSubThresholdLengths()
+    {
+        // Regression for CsCheck seed "0FCfb3heUcv8": (4107, 4) previously rounded to 4352,
+        // which then rounded again to 4608 and caused ExactBucketArrayPool.Return to drop it.
+        int reg = ExactBucketSizing.BucketLengthFor(4107, 4);
+        Assert.True(reg >= 4107);
+        Assert.Equal(reg, ExactBucketSizing.BucketLengthFor(reg, 4));
+
+        int[] elemSizes = [1, 2, 3, 4];
+        foreach (int elemSize in elemSizes)
+        {
+            int limit = ExactBucketSizing.ExactThresholdBytes / elemSize + 16;
+            for (int len = 0; len <= limit; len++)
+            {
+                int bucket = ExactBucketSizing.BucketLengthFor(len, elemSize);
+                Assert.True(bucket >= len);
+                Assert.Equal(bucket, ExactBucketSizing.BucketLengthFor(bucket, elemSize));
+            }
+        }
+    }
+
+    [Fact]
     public void ExactBucketArrayPool_ReturnsExactVideoSizesAndEnforcesBounds()
     {
         var pool = new ExactBucketArrayPool<byte>(maxArraysPerBucket: 2, maxBuckets: 3, maxRetainedBytes: 128 * 1024 * 1024);
@@ -76,6 +98,30 @@ public sealed class MediaCorePropertyTests
             Assert.True(scaled.IsKnown);
             Assert.True(scaled.Numerator > 0 && scaled.Denominator > 0);
         });
+    }
+
+    [Fact]
+    public void DisplaySize_ScaledSampleAspectRatio_PinnedExtremeCases_RemainPositiveAndKnown()
+    {
+        // Regression for CsCheck seed "0sYdWRkfaQZ1": small ratio used to round numerator to 0.
+        var smallInput = new SampleAspectRatio(212, 1845);
+        var smallScaled = DisplaySize.ScaledSampleAspectRatio(smallInput, 168, 10980, 65535, 1055);
+        double expectedSmall = smallInput.Value * (168.0 / 10980.0) * (1055.0 / 65535.0);
+        Assert.True(smallScaled.IsKnown);
+        Assert.True(smallScaled.Numerator > 0 && smallScaled.Denominator > 0);
+        Assert.True(Math.Abs(smallScaled.Value - expectedSmall) / expectedSmall < 1e-3);
+
+        // Symmetric extreme large ratio clamps cleanly to int.MaxValue:1.
+        var hugeScaled = DisplaySize.ScaledSampleAspectRatio(
+            new SampleAspectRatio(10_000, 1), 65_535, 1, 1, 65_535);
+        Assert.True(hugeScaled.IsKnown);
+        Assert.Equal(new SampleAspectRatio(int.MaxValue, 1), hugeScaled);
+
+        // Symmetric extreme small ratio clamps cleanly to 1:int.MaxValue.
+        var tinyScaled = DisplaySize.ScaledSampleAspectRatio(
+            new SampleAspectRatio(1, 10_000), 1, 65_535, 65_535, 1);
+        Assert.True(tinyScaled.IsKnown);
+        Assert.Equal(new SampleAspectRatio(1, int.MaxValue), tinyScaled);
     }
 
     [Fact]

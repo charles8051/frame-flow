@@ -136,7 +136,7 @@ public sealed class D3D12ConverterViewRingTests
         Assert.Null(retired);
     }
 
-    [Fact]
+    [RequiresWindowsFact]
     public void ShaderBytecode_IsCachedOncePerProcess()
     {
         Assert.Same(
@@ -286,6 +286,12 @@ public sealed class D3D12ConverterViewRingTests
             _device11.Dispose();
         }
     }
+}
+
+internal sealed class RequiresWindowsFactAttribute : FactAttribute
+{
+    public RequiresWindowsFactAttribute() =>
+        Skip = OperatingSystem.IsWindows() ? null : "Requires Windows (d3dcompiler_47.dll).";
 }
 
 /// <summary>

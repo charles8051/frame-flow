@@ -11,7 +11,6 @@ using FrameFlow.Decoding.Diagnostics;
 using FrameFlow.Decoding.Internal;
 using FrameFlow.Graph;
 using FrameFlow.Media;
-using FrameFlow.Media.Core;
 using FrameFlow.Media.Diagnostics;
 using FrameFlow.Native.Core;
 using FrameFlow.Native.Interop;
@@ -1425,7 +1424,7 @@ public sealed partial class VideoDecoder : IVideoDecoder, IDecodeCodec<IVideoFra
                 if (BoundBackend is { } backend)
                 {
                     int reason = DeviceRemovedReason.ProbeAndReport(_hwDeviceCtxRef, backend, _hwDeviceOwner);
-                    if (DeviceLoss.IsDeviceLostCode(reason))
+                    if (FrameFlow.Media.Core.DeviceLoss.IsDeviceLostCode(reason))
                     {
                         throw new DeviceLostException(
                             $"Hardware device ({backend}) was lost during frame transfer (0x{reason:X8}).",
