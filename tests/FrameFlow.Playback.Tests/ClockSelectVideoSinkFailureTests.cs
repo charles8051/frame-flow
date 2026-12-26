@@ -395,6 +395,34 @@ public sealed partial class ClockSelectVideoSinkTests
         Assert.Equal(0, logger.Count(LogLevel.Warning, "callback threw; delivery continues"));
     }
 
+    [Fact]
+    public async Task CreateSession_ResetsConsecutiveSinkFailures_WhileCreateItemCarriesThemAcrossItems()
+    {
+        var factory = new SubstrateSessionFactory(hwMode: HardwareDecodeMode.Disabled);
+        var callbacks = new SessionCallbacks(
+            OnEndOfStream: static () => { },
+            OnWorkerFaulted: static _ => { },
+            OnBufferReady: static () => { },
+            OnBufferUnderrun: static () => { },
+            OnRecoverableError: static _ => { },
+            OnCurrentItemChanged: static _ => { },
+            OnLoopRestarted: static (_, _, _) => { },
+            OnItemFailed: static (_, _, _) => { },
+            OnStillFrameLanded: static (_, _, _) => { }
+        );
+        var clock = new PlaybackClock(new FakeTimeProvider());
+
+        await using var item1 = (SubstrateSession)factory.CreateItem(clock, callbacks);
+        for (int i = 0; i < MaxSinkFailures; i++)
+            Assert.Equal(SinkFailureAction.Continue, item1.SinkFailures!.Failed(TimeSpan.FromSeconds(i)).Action);
+
+        await using var item2 = (SubstrateSession)factory.CreateItem(clock, callbacks);
+        Assert.Equal(SinkFailureAction.Escalate, item2.SinkFailures!.Failed(TimeSpan.FromSeconds(MaxSinkFailures)).Action);
+
+        await using var reloaded = (SubstrateSession)factory.CreateSession(clock, callbacks);
+        Assert.Equal(SinkFailureAction.Continue, reloaded.SinkFailures!.Failed(TimeSpan.FromSeconds(MaxSinkFailures + 1)).Action);
+    }
+
     private static ClockSelectVideoSink NewPacer(
         IVideoSink sink,
         SinkFailureRecorder failures,

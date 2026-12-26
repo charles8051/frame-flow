@@ -130,8 +130,17 @@ internal sealed class SubstrateSessionFactory
             : null;
     }
 
-    public IPlaybackSession CreateSession(IPlaybackClock clock, SessionCallbacks callbacks) =>
-        Create(clock, callbacks);
+    public IPlaybackSession CreateSession(IPlaybackClock clock, SessionCallbacks callbacks)
+    {
+        _sinkFailures.Reset();
+        return Create(clock, callbacks);
+    }
+
+    /// <summary>
+    /// Clears consecutive sink-failure counts on an explicit new session/reload while preserving
+    /// report throttling (#839). Cross-item advances use <see cref="CreateItem"/> instead.
+    /// </summary>
+    internal void ResetSinkFailures() => _sinkFailures.Reset();
 
     public IPlaylistItemRuntime CreateItem(IPlaybackClock clock, SessionCallbacks callbacks) =>
         Create(clock, callbacks);
