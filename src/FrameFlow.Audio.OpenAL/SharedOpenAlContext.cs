@@ -1,6 +1,7 @@
 // Copyright 2026 Charles Lee
 // SPDX-License-Identifier: AGPL-3.0-only
 
+using System.Text;
 using Silk.NET.OpenAL;
 
 namespace FrameFlow.Audio.OpenAL;
@@ -103,6 +104,8 @@ internal sealed class SharedOpenAlContext
     // every OpenAL Soft build ships, but an implementation without them leaves the
     // caller's buffer untouched rather than failing, so each read seeds a safe default.
     private const int AlcAllDevicesSpecifier = 0x1013; // ALC_ENUMERATE_ALL_EXT
+    private const int AlcDefaultAllDevicesSpecifier = 0x1012; // ALC_ENUMERATE_ALL_EXT
+    private const int AlcDefaultDeviceSpecifier = 0x1004; // ALC_DEFAULT_DEVICE_SPECIFIER
     private const int AlcConnected = 0x313; // ALC_EXT_disconnect
 
     private readonly AL _al;
@@ -110,7 +113,7 @@ internal sealed class SharedOpenAlContext
     private readonly ALContext _alc;
     private readonly unsafe Device* _device;
     private readonly unsafe Context* _context;
-    private readonly string _deviceName;
+    private string _deviceName;
 
     private unsafe SharedOpenAlContext(
         AL al,
@@ -146,7 +149,89 @@ internal sealed class SharedOpenAlContext
     /// use. Worth logging because a failure that turns out to be about the endpoint
     /// cannot be diagnosed from a log that never says which endpoint it was (#127).
     /// </remarks>
-    public string DeviceName => _deviceName;
+    public string DeviceName => Volatile.Read(ref _deviceName);
+
+    /// <summary>
+    /// Queries the current OS default playback device name via
+    /// <c>ALC_DEFAULT_ALL_DEVICES_SPECIFIER</c> (falling back to
+    /// <c>ALC_DEFAULT_DEVICE_SPECIFIER</c>), or <see langword="null"/> when unavailable (#942).
+    /// </summary>
+    public unsafe string? QueryDefaultDeviceName()
+    {
+        lock (Gate)
+        {
+            if (_live != this || _device == null)
+                return null;
+
+            try
+            {
+                var name = _alc.GetContextProperty(
+                    null,
+                    (GetContextString)AlcDefaultAllDevicesSpecifier
+                );
+                if (!string.IsNullOrWhiteSpace(name))
+                    return name;
+
+                name = _alc.GetContextProperty(
+                    null,
+                    (GetContextString)AlcDefaultDeviceSpecifier
+                );
+                return string.IsNullOrWhiteSpace(name) ? null : name;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Attempts an in-place reopen via <c>ALC_SOFT_reopen_device</c> onto
+    /// <paramref name="deviceName"/> (or the OS default when <see langword="null"/>). Returns
+    /// <see langword="false"/> when the extension is absent or the reopen fails (#942).
+    /// </summary>
+    public unsafe bool TryReopenDevice(string? deviceName = null)
+    {
+        lock (Gate)
+        {
+            if (_live != this || _device == null)
+                return false;
+
+            try
+            {
+                if (!_alc.IsExtensionPresent(_device, "ALC_SOFT_reopen_device"))
+                    return false;
+
+                void* proc = _alc.GetProcAddress(_device, "alcReopenDeviceSOFT");
+                if (proc == null)
+                    return false;
+
+                var reopen =
+                    (delegate* unmanaged[Cdecl]<Device*, byte*, int*, byte>)proc;
+                byte reopened;
+                if (string.IsNullOrWhiteSpace(deviceName))
+                {
+                    reopened = reopen(_device, null, null);
+                }
+                else
+                {
+                    var utf8 = Encoding.UTF8.GetBytes(deviceName + "\0");
+                    fixed (byte* namePtr = utf8)
+                        reopened = reopen(_device, namePtr, null);
+                }
+
+                if (reopened == 0)
+                    return false;
+
+                Volatile.Write(ref _deviceName, ReadDeviceName(_alc, _device));
+                return true;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+    }
 
     /// <summary>
     /// Whether the device still considers itself connected, read live from
@@ -402,6 +487,14 @@ internal sealed class SharedOpenAlContextLease : IOpenAlContextLease
     /// <inheritdoc cref="SharedOpenAlContext.IsConnected"/>
     public bool IsConnected =>
         (_context ?? throw new ObjectDisposedException(nameof(SharedOpenAlContextLease))).IsConnected;
+
+    /// <inheritdoc cref="SharedOpenAlContext.QueryDefaultDeviceName"/>
+    public string? QueryDefaultDeviceName() =>
+        (_context ?? throw new ObjectDisposedException(nameof(SharedOpenAlContextLease))).QueryDefaultDeviceName();
+
+    /// <inheritdoc cref="SharedOpenAlContext.TryReopenDevice"/>
+    public bool TryReopenDevice(string? deviceName = null) =>
+        (_context ?? throw new ObjectDisposedException(nameof(SharedOpenAlContextLease))).TryReopenDevice(deviceName);
 
     /// <inheritdoc/>
     public void Dispose()

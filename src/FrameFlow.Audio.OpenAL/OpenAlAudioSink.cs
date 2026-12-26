@@ -439,6 +439,7 @@ public sealed partial class OpenAlAudioSink
             bool flushNeeded;
             lock (_stateLock)
             {
+                TryRetryPendingRecoveryUnderLock();
                 var samples = pcm.Samples.Span;
                 var accepted = OpenAlAudioProtocol.AcceptPresent(
                     _state,
@@ -627,6 +628,7 @@ public sealed partial class OpenAlAudioSink
 
             if (firstPass)
                 ObserveEndpointLivenessUnderLock();
+            if (!_state.CanTouchDevice || _al is null) return FlushStep.Abort;
 
             int freeCount = _freeBuffers.Count;
             var decision = OpenAlAudioProtocol.PlanUpload(
@@ -1209,12 +1211,10 @@ public sealed partial class OpenAlAudioSink
         if (_contextLease is null)
             return;
 
-        var decision = OpenAlAudioProtocol.ObserveEndpointLiveness(_state, _contextLease.IsConnected);
-        if (!decision.JustDisconnected)
-            return;
-
-        Volatile.Write(ref _state, decision.Next);
-        LogDeviceDisconnected(_logger, _contextLease.DeviceName);
+        var isConnected = _contextLease.IsConnected;
+        var decision = OpenAlAudioProtocol.ObserveEndpointLiveness(_state, isConnected);
+        if (decision.JustDisconnected) { Volatile.Write(ref _state, decision.Next); LogDeviceDisconnected(_logger, _contextLease.DeviceName); }
+        TryRecoverEndpointUnderLock(isConnected);
     }
 
     private AlSourceState ReadSourceStateUnderLock()
