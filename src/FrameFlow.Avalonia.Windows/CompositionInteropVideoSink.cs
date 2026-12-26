@@ -291,16 +291,7 @@ public sealed class CompositionInteropVideoSink : IVideoSink, IFramePresentedSou
     internal Action? ClaimReleased { get; set; }
 
     /// <inheritdoc />
-    IDisposable? IClaimableSink.TryClaim(string claimant)
-    {
-        // Kept from here until the lease is released, which runs the gate's hook. The two cannot
-        // cross: the hook for the claim before this one has run before this claim could be taken,
-        // and this lease is not out yet.
-        var lease = _claims.TryClaim(claimant);
-        if (lease is not null)
-            _slot.SetKeepOffScreen(true);
-        return lease;
-    }
+    IDisposable? IClaimableSink.TryClaim(string claimant) => _claims.TryClaimAndKeep(claimant, _slot);
 
     /// <inheritdoc />
     string? IClaimableSink.Claimant => _claims.Claimant;

@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 using System.Diagnostics.Metrics;
-using System.Runtime.ExceptionServices;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
@@ -263,37 +262,8 @@ public sealed partial class FrameFlowVideoView : Control, IVideoSurface, IInBoxV
     // How the view's own claim names it, in the error a build gets while the view replaces its sink.
     private const string ReplacingClaimant = "a FrameFlowVideoView replacing its sink";
 
-    /// <summary>
-    /// Claims the sink the <see cref="Sink"/> setter replaces, as a player would: while the view
-    /// holds the claim no build can take the sink, and when a player already holds it, the
-    /// assignment stops here. Returns the lease, or <see langword="null"/> when there is no
-    /// outgoing sink or its owner has disposed it.
-    /// </summary>
-    private IDisposable? ClaimOutgoingSink()
-    {
-        if (_sink is not IClaimableSink outgoing)
-            return null;
-
-        IDisposable? lease;
-        try
-        {
-            lease = outgoing.TryClaim(ReplacingClaimant);
-        }
-        catch (ObjectDisposedException)
-        {
-            // A caller's sink that its owner disposed while the view held it presents nothing,
-            // whoever still feeds it, so there is nothing for a claim to protect.
-            return null;
-        }
-
-        return lease
-            ?? throw new InvalidOperationException(
-                $"The video sink {nameof(AvaloniaVideoSink)} is held by "
-                    + $"{outgoing.Claimant ?? "a player or pass"}. Replacing it would leave that player "
-                    + "feeding a sink no view presents: await DisposeAsync on the player or pass built "
-                    + "against it before assigning Sink."
-            );
-    }
+    private IDisposable? ClaimOutgoingSink() =>
+        SurfaceLifecycleShell.ClaimOutgoingSink(_sink, nameof(AvaloniaVideoSink), ReplacingClaimant);
 
     /// <summary>
     /// Gets or sets the logger factory used by the sink the view owns, and by the view itself
@@ -399,7 +369,7 @@ public sealed partial class FrameFlowVideoView : Control, IVideoSurface, IInBoxV
     {
         // Stops presenting and keeps the sink. A step that throws does not stop the others, and
         // what it threw is logged rather than thrown into the visual tree's detach.
-        if (Fault(Apply(_lifecycle.Detach())) is { } fault)
+        if (Apply(_lifecycle.Detach()).Fault is { } fault)
             LogDetachFailed(_logger, fault);
 
         base.OnDetachedFromVisualTree(e);
@@ -426,95 +396,52 @@ public sealed partial class FrameFlowVideoView : Control, IVideoSurface, IInBoxV
         if (_lifecycle.IsDisposed)
             return ValueTask.CompletedTask;
 
-        var faults = Apply(_lifecycle.Dispose());
-        Run(ReleaseBuffers, ref faults);
+        var appliedFault = Apply(_lifecycle.Dispose()).Fault;
+        List<Exception>? faults = appliedFault switch
+        {
+            null => null,
+            AggregateException aggregate => [.. aggregate.InnerExceptions],
+            _ => [appliedFault],
+        };
+        SurfaceLifecycleShell.Run(ReleaseBuffers, ref faults);
         LogDisposed(_logger);
 
-        return Fault(faults) is { } fault ? ValueTask.FromException(fault) : ValueTask.CompletedTask;
+        return SurfaceLifecycleShell.CollapseFaults(faults) is { } fault
+            ? ValueTask.FromException(fault)
+            : ValueTask.CompletedTask;
     }
 
     /// <summary>
-    /// Moves the view to the state the lifecycle core chose and does the work it named, in the
-    /// core's order (ADR-0085): unbind, stop presenting, dispose or let go of the sink, make or
-    /// take up a sink, bind, start presenting. Stopping, which on this view only takes the sink off
-    /// screen, runs first, before the number moves. UI thread.
+    /// Moves the view to the state the lifecycle core chose and executes the work in
+    /// <see cref="SurfaceLifecycleShell"/>'s shared order (ADR-0085). UI thread.
     /// </summary>
-    /// <param name="transition">What the core decided.</param>
-    /// <param name="assigned">The sink a caller assigned, which the borrow step takes up.</param>
-    /// <returns>
-    /// What the steps threw, or <see langword="null"/>. Every step runs even when one before it
-    /// threw: the core has moved on and will not ask for that work again, so a frame that fails to
-    /// release must not leave the sink undisposed or the next sink unbound.
-    /// </returns>
-    /// <exception cref="ObjectDisposedException">The core refused the event: the view is disposed.</exception>
-    private List<Exception>? Apply(SurfaceTransition transition, AvaloniaVideoSink? assigned = null)
-    {
-        ObjectDisposedException.ThrowIf(transition.Refused, this);
-
-        var work = transition.Work;
-        List<Exception>? faults = null;
-
-        // The view stops presenting the held sink, or lets it go: the sink goes off screen first,
-        // before the number moves, which is all stopping takes on this view. A frame arriving in
-        // between is then kept or discarded by the sink's off-screen rule, or copied under the
-        // binding that is ending and let go of by the unbind, and either way counted as discarded
-        // off screen (ADR-0085, decision 2). After the number had moved, the sink would still be on
-        // screen with no callback left to take from it, so a second frame would replace the first
-        // as a drop.
-        if ((work & (SurfaceWork.StopPresenting | SurfaceWork.DisposeTarget | SurfaceWork.ForgetTarget)) != 0)
-            Run(StopPresenting, ref faults);
-
-        // Before the rest of the work, under the lock a copy on the producer thread compares it
-        // under: a callback raised under a binding this ends copies nothing from here on.
-        lock (_lock)
-            _lifecycle = transition.Next;
-
-        TransitionPublished?.Invoke();
-
-        if (work.HasFlag(SurfaceWork.Unbind))
-            Run(UnbindSink, ref faults);
-        if (work.HasFlag(SurfaceWork.DisposeTarget))
-            Run(DisposeSink, ref faults);
-        if (work.HasFlag(SurfaceWork.ForgetTarget))
-            Run(ForgetSink, ref faults);
-        if (work.HasFlag(SurfaceWork.Create))
-            Run(() => TakeUp(new AvaloniaVideoSink(_sinkLogger)), ref faults);
-        if (work.HasFlag(SurfaceWork.Borrow))
-            Run(() => TakeUp(assigned!), ref faults);
-        if (work.HasFlag(SurfaceWork.Bind))
-            Run(BindSink, ref faults);
-        if (work.HasFlag(SurfaceWork.StartPresenting))
-            Run(StartPresenting, ref faults);
-
-        return faults;
-    }
-
-    private static void Run(Action step, ref List<Exception>? faults)
-    {
-        try
-        {
-            step();
-        }
-        catch (Exception ex)
-        {
-            (faults ??= []).Add(ex);
-        }
-    }
-
-    private static Exception? Fault(List<Exception>? faults) =>
-        faults switch
-        {
-            null => null,
-            [var one] => one,
-            _ => new AggregateException(faults),
-        };
+    private SurfaceTransitionResult Apply(SurfaceTransition transition, AvaloniaVideoSink? assigned = null) =>
+        SurfaceLifecycleShell.Apply(
+            this,
+            transition,
+            new SurfaceWorkHandlers(
+                // Take the sink off screen before the binding number moves so frames arriving in
+                // between follow the off-screen rule instead of being dropped (ADR-0085, decision 2).
+                TakeOffScreen: StopPresenting,
+                PublishState: next =>
+                {
+                    lock (_lock)
+                        _lifecycle = next;
+                    TransitionPublished?.Invoke();
+                },
+                Unbind: UnbindSink,
+                DisposeTarget: DisposeSink,
+                ForgetTarget: ForgetSink,
+                Create: () => TakeUp(new AvaloniaVideoSink(_sinkLogger)),
+                Borrow: () => TakeUp(assigned!),
+                Bind: BindSink,
+                StartPresenting: StartPresenting
+            )
+        );
 
     /// <summary>Throws what a transition a caller asked for threw, once every step has run.</summary>
-    private static void Complete(List<Exception>? faults)
-    {
-        if (Fault(faults) is { } fault)
-            ExceptionDispatchInfo.Throw(fault);
-    }
+    private static void Complete(SurfaceTransitionResult applied) =>
+        SurfaceLifecycleShell.ThrowIfFaulted(applied.Fault);
 
     // ── The sink steps (ADR-0085, decision 2). UI thread, in Apply's order. ──
     // The sink the view holds is presented exactly while the view presents: StartPresenting and
@@ -530,15 +457,7 @@ public sealed partial class FrameFlowVideoView : Control, IVideoSurface, IInBoxV
     {
         var sink = _sink!;
         _sink = null;
-
-        // AvaloniaVideoSink.DisposeAsync returns a completed ValueTask.
-        // Guard with IsCompleted so the analyzer accepts the synchronous
-        // GetResult call.
-        var disposeTask = sink.DisposeAsync();
-        if (disposeTask.IsCompleted)
-            disposeTask.GetAwaiter().GetResult();
-        else
-            disposeTask.AsTask().GetAwaiter().GetResult();
+        SurfaceLifecycleShell.DisposeSinkSync(sink);
     }
 
     // The sink is already off screen (Apply), so it keeps a frame only while a claim on it stands.

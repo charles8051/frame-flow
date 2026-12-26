@@ -51,42 +51,54 @@ internal enum SurfaceWork
     None = 0,
 
     /// <summary>
+    /// Take the held target off screen before the next state is published, so frames arriving while
+    /// the transition runs follow the off-screen rule instead of being dropped (ADR-0085, decision 2).
+    /// </summary>
+    TakeOffScreen = 1 << 0,
+
+    /// <summary>
+    /// Publish the transition's next state and binding number to readers that compare against it,
+    /// before any remaining work runs.
+    /// </summary>
+    PublishState = 1 << 1,
+
+    /// <summary>
     /// End the binding to the held target: nothing it raises reaches the control any more. A
     /// chrome control stops following its transport.
     /// </summary>
-    Unbind = 1 << 0,
+    Unbind = 1 << 2,
 
     /// <summary>
     /// Stop presenting, and tear down what presenting set up. A chrome control stops its refresh
     /// timer.
     /// </summary>
-    StopPresenting = 1 << 1,
+    StopPresenting = 1 << 3,
 
     /// <summary>Dispose the held target, which the control owns, and hold nothing.</summary>
-    DisposeTarget = 1 << 2,
+    DisposeTarget = 1 << 4,
 
     /// <summary>
     /// Let go of the held target, which a caller owns, without disposing it, and hold nothing.
     /// </summary>
-    ForgetTarget = 1 << 3,
+    ForgetTarget = 1 << 5,
 
     /// <summary>Create a target the control owns, such as a view's own sink, and hold it.</summary>
-    Create = 1 << 4,
+    Create = 1 << 6,
 
     /// <summary>Hold the target the caller assigned. The caller still owns it.</summary>
-    Borrow = 1 << 5,
+    Borrow = 1 << 7,
 
     /// <summary>
     /// Bind the held target: what it raises reaches the control, and while the control presents,
     /// a frame the target kept is presented. A chrome control follows its transport from here.
     /// </summary>
-    Bind = 1 << 6,
+    Bind = 1 << 8,
 
     /// <summary>
     /// Start presenting the bound target, beginning with a frame it kept. A chrome control starts
     /// its refresh timer.
     /// </summary>
-    StartPresenting = 1 << 7,
+    StartPresenting = 1 << 9,
 }
 
 /// <summary>The state an event moves the control to, and the work it takes to get there.</summary>
@@ -232,7 +244,8 @@ internal readonly record struct SurfaceLifecycle(SurfacePhase Phase, bool Initia
     }
 
     // Every rule above is a choice of next state. The work is the difference between the two
-    // states, in SurfaceWork's order: let go of what ends, then take up what starts.
+    // states, in SurfaceWork's order: take the held target off screen, publish the next state,
+    // let go of what ends, then take up what starts.
     // replacesTarget: the event puts a different target in place of the held one, even of the
     // same kind, so the held one is let go and its binding ends.
     private SurfaceTransition Move(SurfaceLifecycle next, bool replacesTarget)
@@ -241,8 +254,15 @@ internal readonly record struct SurfaceLifecycle(SurfacePhase Phase, bool Initia
         var takesUp = next.Target != SurfaceTarget.None && (replacesTarget || Target == SurfaceTarget.None);
         var unbinds = IsBound && (letsGo || !next.IsBound);
         var binds = next.IsBound && (takesUp || !IsBound);
+        var takesOffScreen = Target != SurfaceTarget.None && (letsGo || (Presents && !next.Presents));
+        var nextWithBinding = next with { Binding = unbinds || binds ? Binding + 1 : Binding };
+        var publishes = nextWithBinding != this;
 
         var work = SurfaceWork.None;
+        if (takesOffScreen)
+            work |= SurfaceWork.TakeOffScreen;
+        if (publishes)
+            work |= SurfaceWork.PublishState;
         if (unbinds)
             work |= SurfaceWork.Unbind;
         if (Presents && !next.Presents)
@@ -256,7 +276,7 @@ internal readonly record struct SurfaceLifecycle(SurfacePhase Phase, bool Initia
         if (next.Presents && !Presents)
             work |= SurfaceWork.StartPresenting;
 
-        return new(next with { Binding = unbinds || binds ? Binding + 1 : Binding }, work);
+        return new(nextWithBinding, work);
     }
 
     private SurfaceTransition Stay() => new(this, SurfaceWork.None);

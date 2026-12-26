@@ -374,37 +374,8 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
     // How the view's own claim names it, in the error a build gets while the view replaces its sink.
     private const string ReplacingClaimant = "a CompositionInteropVideoView replacing its sink";
 
-    /// <summary>
-    /// Claims the sink the <see cref="Sink"/> setter replaces, as a player would: while the view
-    /// holds the claim no build can take the sink, and when a player already holds it, the
-    /// assignment stops here. Returns the lease, or <see langword="null"/> when there is no
-    /// outgoing sink or its owner has disposed it.
-    /// </summary>
-    private IDisposable? ClaimOutgoingSink()
-    {
-        if (_sink is not IClaimableSink outgoing)
-            return null;
-
-        IDisposable? lease;
-        try
-        {
-            lease = outgoing.TryClaim(ReplacingClaimant);
-        }
-        catch (ObjectDisposedException)
-        {
-            // A caller's sink that its owner disposed while the view held it presents nothing,
-            // whoever still feeds it, so there is nothing for a claim to protect.
-            return null;
-        }
-
-        return lease
-            ?? throw new InvalidOperationException(
-                $"The video sink {nameof(CompositionInteropVideoSink)} is held by "
-                    + $"{outgoing.Claimant ?? "a player or pass"}. Replacing it would leave that player "
-                    + "feeding a sink no view presents: await DisposeAsync on the player or pass built "
-                    + "against it before assigning Sink."
-            );
-    }
+    private IDisposable? ClaimOutgoingSink() =>
+        SurfaceLifecycleShell.ClaimOutgoingSink(_sink, nameof(CompositionInteropVideoSink), ReplacingClaimant);
 
     /// <summary>
     /// Total frames presented to the compositor (zero-copy or upload). Diagnostic
@@ -602,146 +573,54 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
     }
 
     /// <summary>
-    /// Moves the view to the state the lifecycle core chose and does the work it named, in the
-    /// core's order (ADR-0085): unbind, stop presenting, dispose or let go of the sink, make or
-    /// take up a sink, bind, start presenting. A sink the view stops presenting, disposes or lets
-    /// go of goes off screen first, before the number moves. UI thread.
+    /// Moves the view to the state the lifecycle core chose and executes the work in
+    /// <see cref="SurfaceLifecycleShell"/>'s shared order (ADR-0085). UI thread.
     /// </summary>
-    /// <param name="transition">What the core decided.</param>
-    /// <param name="assigned">The sink a caller assigned, which the borrow step takes up.</param>
-    /// <returns>
-    /// The teardown's remaining work, which completes once this attachment's producers are
-    /// disposed or handed to the reaper, and what the other steps threw. Every step runs even when
-    /// one before it threw: the core has moved on and will not ask for that work again, so a frame
-    /// that fails to release must not leave the surface up, the sink undisposed or the next sink
-    /// unbound.
-    /// </returns>
-    /// <exception cref="ObjectDisposedException">The core refused the event: the view is disposed.</exception>
-    private (Task Teardown, Exception? Fault) Apply(
+    private SurfaceTransitionResult Apply(
         SurfaceTransition transition,
         CompositionInteropVideoSink? assigned = null
-    )
-    {
-        ObjectDisposedException.ThrowIf(transition.Refused, this);
-
-        var work = transition.Work;
-        var teardown = Task.CompletedTask;
-        List<Exception>? faults = null;
-
-        // The view stops presenting the held sink, or lets it go: the sink goes off screen first,
-        // before the number moves. A frame arriving in between is then kept or discarded by the
-        // sink's off-screen rule and counted as discarded off screen (ADR-0085, decision 2), and a
-        // present it posts finds the view not presenting and leaves it there. After the number had
-        // moved, the sink would still be on screen with nothing left to take from it, so a second
-        // frame would replace the first as a drop (#700). The sink's StopPresenting below still
-        // hands back the frame presented last, which a frame that arrived in between wins over.
-        if ((work & (SurfaceWork.StopPresenting | SurfaceWork.DisposeTarget | SurfaceWork.ForgetTarget)) != 0)
-            Run(() => _sink!.SetPresented(false), ref faults);
-
-        // Before the rest of the work, under the gate the producer thread and a present's commit
-        // compare it under: a callback raised under a binding this ends posts nothing from here on.
-        lock (_presentGate)
-            _lifecycle = transition.Next;
-
-        TransitionPublished?.Invoke();
-
-        if (work.HasFlag(SurfaceWork.Unbind))
-            Run(UnbindSink, ref faults);
-
-        if (work.HasFlag(SurfaceWork.StopPresenting))
-        {
-            // Before the watchdog goes: a tick already sampling reads that the view has stopped.
-            Volatile.Write(ref _snapshot, new Snapshot(Presents: false, transition.Next.Binding, _sink));
-
-            try
-            {
-                teardown = StopPresenting();
-            }
-            catch (Exception ex)
-            {
-                teardown = Task.FromException(ex);
-            }
-
-            // The sink is off screen already, and keeps a frame only for a player that holds its
-            // claim. A sink the view keeps takes back the frame presented last, so the picture
-            // comes back with the view. One the view lets go of in this same transition takes
-            // nothing: that frame goes with the view's hold.
-            var keepsSink = (work & (SurfaceWork.DisposeTarget | SurfaceWork.ForgetTarget)) == 0;
-            Run(() => _sink!.StopPresenting(keepsSink ? TakeLastPresented() : null), ref faults);
-        }
-
-        if (work.HasFlag(SurfaceWork.DisposeTarget) || work.HasFlag(SurfaceWork.ForgetTarget))
-            Run(ReleaseLastPresented, ref faults);
-        if (work.HasFlag(SurfaceWork.DisposeTarget))
-            Run(DisposeSink, ref faults);
-        if (work.HasFlag(SurfaceWork.ForgetTarget))
-            Run(ForgetSink, ref faults);
-        if (work.HasFlag(SurfaceWork.Create))
-            Run(() => TakeUp(new CompositionInteropVideoSink(_sinkLogger)), ref faults);
-        if (work.HasFlag(SurfaceWork.Borrow))
-            Run(() => TakeUp(assigned!), ref faults);
-        if (work.HasFlag(SurfaceWork.Bind))
-            Run(BindSink, ref faults);
-        if (work.HasFlag(SurfaceWork.StartPresenting))
-            Run(StartPresenting, ref faults);
-
-        Volatile.Write(ref _snapshot, new Snapshot(transition.Next.Presents, transition.Next.Binding, _sink));
-
-        var fault = faults switch
-        {
-            null => null,
-            [var one] => one,
-            _ => new AggregateException(faults),
-        };
-        return (teardown, fault);
-    }
-
-    private static void Run(Action step, ref List<Exception>? faults)
-    {
-        try
-        {
-            step();
-        }
-        catch (Exception ex)
-        {
-            (faults ??= []).Add(ex);
-        }
-    }
+    ) =>
+        SurfaceLifecycleShell.Apply(
+            this,
+            transition,
+            new SurfaceWorkHandlers(
+                // Take the sink off screen before the binding number moves so frames arriving in
+                // between follow the off-screen rule instead of being dropped (#700).
+                TakeOffScreen: () => _sink!.SetPresented(false),
+                PublishState: next =>
+                {
+                    lock (_presentGate)
+                        _lifecycle = next;
+                    TransitionPublished?.Invoke();
+                },
+                Unbind: UnbindSink,
+                StopPresenting: () =>
+                {
+                    // Before the watchdog goes: a tick already sampling reads that the view has stopped.
+                    Volatile.Write(ref _snapshot, new Snapshot(Presents: false, transition.Next.Binding, _sink));
+                    return StopPresenting();
+                },
+                AfterStopPresenting: keepsSink => _sink!.StopPresenting(keepsSink ? TakeLastPresented() : null),
+                BeforeReleaseTarget: ReleaseLastPresented,
+                DisposeTarget: DisposeSink,
+                ForgetTarget: ForgetSink,
+                Create: () => TakeUp(new CompositionInteropVideoSink(_sinkLogger)),
+                Borrow: () => TakeUp(assigned!),
+                Bind: BindSink,
+                StartPresenting: StartPresenting,
+                AfterTransition: next =>
+                    Volatile.Write(ref _snapshot, new Snapshot(next.Presents, next.Binding, _sink))
+            )
+        );
 
     /// <summary>
     /// Finishes a transition a caller asked for: a teardown it started runs on and is observed,
     /// and what a step threw is thrown here, once every step has run.
     /// </summary>
-    private void Complete((Task Teardown, Exception? Fault) applied)
+    private void Complete(SurfaceTransitionResult applied)
     {
         ObserveTeardown(applied.Teardown);
-        if (applied.Fault is { } fault)
-            ExceptionDispatchInfo.Throw(fault);
-    }
-
-    /// <summary>
-    /// The teardown, faulted once it completes with what the other steps threw. A detach and
-    /// <see cref="DisposeAsync"/> report every failure through it.
-    /// </summary>
-    private static Task Combined((Task Teardown, Exception? Fault) applied) =>
-        applied.Fault is null ? applied.Teardown : FaultAfterAsync(applied.Teardown, applied.Fault);
-
-    /// <summary>
-    /// Completes once <paramref name="teardown"/> does, then faults with <paramref name="fault"/>,
-    /// or with both faults when the teardown failed as well.
-    /// </summary>
-    private static async Task FaultAfterAsync(Task teardown, Exception fault)
-    {
-        try
-        {
-            await teardown.ConfigureAwait(false);
-        }
-        catch (Exception teardownFault)
-        {
-            throw new AggregateException(fault, teardownFault);
-        }
-
-        ExceptionDispatchInfo.Throw(fault);
+        SurfaceLifecycleShell.ThrowIfFaulted(applied.Fault);
     }
 
     /// <summary>
@@ -842,12 +721,7 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
     {
         var sink = _sink!;
         _sink = null;
-
-        var t = sink.DisposeAsync();
-        if (t.IsCompleted)
-            t.GetAwaiter().GetResult();
-        else
-            t.AsTask().GetAwaiter().GetResult();
+        SurfaceLifecycleShell.DisposeSinkSync(sink);
     }
 
     // The sink is already off screen (Apply), so it keeps a frame only while a claim on it stands.
@@ -970,7 +844,7 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
     /// <inheritdoc />
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
-        ObserveTeardown(Combined(Apply(_lifecycle.Detach())));
+        ObserveTeardown(SurfaceLifecycleShell.Combined(Apply(_lifecycle.Detach())));
         base.OnDetachedFromVisualTree(e);
     }
 
@@ -2180,7 +2054,7 @@ public sealed class CompositionInteropVideoView : Control, IVideoSurface, IInBox
     /// rather than the call, and the calls that wait for it see it.
     /// </summary>
     private async ValueTask TearDownAsync() =>
-        await Combined(Apply(_lifecycle.Dispose())).ConfigureAwait(false);
+        await SurfaceLifecycleShell.Combined(Apply(_lifecycle.Dispose())).ConfigureAwait(false);
 
     /// <summary>
     /// Observes the teardown a visual-tree detach (or window close), or clearing

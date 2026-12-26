@@ -66,6 +66,8 @@ public sealed class SurfaceLifecycleTests
         RunFrom(SurfaceLifecycle.AwaitingInitialize, events);
 
     private const SurfaceWork Nothing = SurfaceWork.None;
+    private const SurfaceWork OffScreen = SurfaceWork.TakeOffScreen;
+    private const SurfaceWork Publish = SurfaceWork.PublishState;
     private const SurfaceWork Unbind = SurfaceWork.Unbind;
     private const SurfaceWork Stop = SurfaceWork.StopPresenting;
     private const SurfaceWork DisposeTarget = SurfaceWork.DisposeTarget;
@@ -83,11 +85,11 @@ public sealed class SurfaceLifecycleTests
         // #663: the CPU view kept a caller's sink across a detach and never bound it again.
         var steps = Run(Event.Assign, Event.Attach, Event.Detach, Event.Attach);
 
-        Assert.Equal(Borrow | Bind, steps[0].Work);
-        Assert.Equal(Start, steps[1].Work);
-        Assert.Equal(Unbind | Stop, steps[2].Work);
+        Assert.Equal(Publish | Borrow | Bind, steps[0].Work);
+        Assert.Equal(Publish | Start, steps[1].Work);
+        Assert.Equal(OffScreen | Publish | Unbind | Stop, steps[2].Work);
         Assert.Equal(SurfaceTarget.Borrowed, steps[2].Next.Target);
-        Assert.Equal(Bind | Start, steps[3].Work); // the same sink: nothing borrowed or forgotten
+        Assert.Equal(Publish | Bind | Start, steps[3].Work); // the same sink: nothing borrowed or forgotten
         Assert.True(steps[3].Next.Presents);
     }
 
@@ -96,10 +98,10 @@ public sealed class SurfaceLifecycleTests
     {
         var steps = Run(Event.Attach, Event.Assign, Event.Detach, Event.Attach);
 
-        Assert.Equal(Nothing, steps[0].Work);
-        Assert.Equal(Borrow | Bind | Start, steps[1].Work);
-        Assert.Equal(Unbind | Stop, steps[2].Work);
-        Assert.Equal(Bind | Start, steps[3].Work);
+        Assert.Equal(Publish, steps[0].Work);
+        Assert.Equal(Publish | Borrow | Bind | Start, steps[1].Work);
+        Assert.Equal(OffScreen | Publish | Unbind | Stop, steps[2].Work);
+        Assert.Equal(Publish | Bind | Start, steps[3].Work);
     }
 
     [Fact]
@@ -107,11 +109,11 @@ public sealed class SurfaceLifecycleTests
     {
         var steps = Run(Event.EnsureOwned, Event.Attach, Event.Detach, Event.Attach, Event.EnsureOwned);
 
-        Assert.Equal(Create | Bind, steps[0].Work);
-        Assert.Equal(Start, steps[1].Work);
-        Assert.Equal(Unbind | Stop, steps[2].Work); // not disposed
+        Assert.Equal(Publish | Create | Bind, steps[0].Work);
+        Assert.Equal(Publish | Start, steps[1].Work);
+        Assert.Equal(OffScreen | Publish | Unbind | Stop, steps[2].Work); // not disposed
         Assert.Equal(SurfaceTarget.Owned, steps[2].Next.Target);
-        Assert.Equal(Bind | Start, steps[3].Work); // not created again
+        Assert.Equal(Publish | Bind | Start, steps[3].Work); // not created again
         Assert.Equal(Nothing, steps[4].Work); // asked again, the view has the same sink
     }
 
@@ -121,10 +123,10 @@ public sealed class SurfaceLifecycleTests
         // The CPU view creates its own sink when it joins the tree holding none.
         var steps = Run(Event.Attach, Event.EnsureOwned, Event.Detach, Event.Attach, Event.EnsureOwned);
 
-        Assert.Equal(Nothing, steps[0].Work);
-        Assert.Equal(Create | Bind | Start, steps[1].Work);
-        Assert.Equal(Unbind | Stop, steps[2].Work);
-        Assert.Equal(Bind | Start, steps[3].Work);
+        Assert.Equal(Publish, steps[0].Work);
+        Assert.Equal(Publish | Create | Bind | Start, steps[1].Work);
+        Assert.Equal(OffScreen | Publish | Unbind | Stop, steps[2].Work);
+        Assert.Equal(Publish | Bind | Start, steps[3].Work);
         Assert.Equal(Nothing, steps[4].Work);
     }
 
@@ -134,7 +136,7 @@ public sealed class SurfaceLifecycleTests
         var steps = Run(Event.EnsureOwned, Event.Attach, Event.Detach, Event.Dispose);
 
         Assert.DoesNotContain(steps.Take(3), s => s.Work.HasFlag(DisposeTarget));
-        Assert.Equal(DisposeTarget, steps[3].Work); // the detach already unbound and stopped
+        Assert.Equal(OffScreen | Publish | DisposeTarget, steps[3].Work); // the detach already unbound and stopped
     }
 
     // ── Before the first attach ─────────────────────────────────────
@@ -153,8 +155,8 @@ public sealed class SurfaceLifecycleTests
     {
         var steps = Run(Event.EnsureOwned, Event.Attach);
 
-        Assert.Equal(Create | Bind, steps[0].Work);
-        Assert.Equal(Start, steps[1].Work); // already bound: the attach starts no binding
+        Assert.Equal(Publish | Create | Bind, steps[0].Work);
+        Assert.Equal(Publish | Start, steps[1].Work); // already bound: the attach starts no binding
         Assert.Equal(steps[0].Next.Binding, steps[1].Next.Binding);
     }
 
@@ -165,9 +167,9 @@ public sealed class SurfaceLifecycleTests
     {
         var steps = RunUninitialized(Event.EnsureOwned, Event.Attach, Event.Initialize);
 
-        Assert.Equal(Create | Bind, steps[0].Work);
-        Assert.Equal(Nothing, steps[1].Work); // in the tree, not initialised
-        Assert.Equal(Start, steps[2].Work);
+        Assert.Equal(Publish | Create | Bind, steps[0].Work);
+        Assert.Equal(Publish, steps[1].Work); // in the tree, not initialised
+        Assert.Equal(Publish | Start, steps[2].Work);
     }
 
     [Fact]
@@ -175,8 +177,8 @@ public sealed class SurfaceLifecycleTests
     {
         var steps = RunUninitialized(Event.EnsureOwned, Event.Initialize, Event.Attach);
 
-        Assert.Equal(Nothing, steps[1].Work);
-        Assert.Equal(Start, steps[2].Work);
+        Assert.Equal(Publish, steps[1].Work);
+        Assert.Equal(Publish | Start, steps[2].Work);
     }
 
     [Fact]
@@ -184,9 +186,9 @@ public sealed class SurfaceLifecycleTests
     {
         var steps = RunUninitialized(Event.EnsureOwned, Event.Attach, Event.Detach, Event.Initialize, Event.Attach);
 
-        Assert.Equal(Unbind, steps[2].Work); // bound, never presented: nothing to stop
-        Assert.Equal(Nothing, steps[3].Work);
-        Assert.Equal(Bind | Start, steps[4].Work);
+        Assert.Equal(Publish | Unbind, steps[2].Work); // bound, never presented: nothing to stop
+        Assert.Equal(Publish, steps[3].Work);
+        Assert.Equal(Publish | Bind | Start, steps[4].Work);
     }
 
     [Fact]
@@ -206,7 +208,7 @@ public sealed class SurfaceLifecycleTests
         var steps = Run(Event.EnsureOwned, Event.Attach, Event.Assign);
 
         // Presenting goes on with the new sink: nothing stops or starts.
-        Assert.Equal(Unbind | DisposeTarget | Borrow | Bind, steps[2].Work);
+        Assert.Equal(OffScreen | Publish | Unbind | DisposeTarget | Borrow | Bind, steps[2].Work);
         Assert.Equal(SurfaceTarget.Borrowed, steps[2].Next.Target);
         Assert.True(steps[2].Next.Presents);
     }
@@ -216,7 +218,7 @@ public sealed class SurfaceLifecycleTests
     {
         var steps = Run(Event.Assign, Event.Attach, Event.Assign);
 
-        Assert.Equal(Unbind | Forget | Borrow | Bind, steps[2].Work);
+        Assert.Equal(OffScreen | Publish | Unbind | Forget | Borrow | Bind, steps[2].Work);
     }
 
     [Fact]
@@ -224,7 +226,7 @@ public sealed class SurfaceLifecycleTests
     {
         var steps = Run(Event.EnsureOwned, Event.Attach, Event.AssignNone);
 
-        Assert.Equal(Unbind | Stop | DisposeTarget, steps[2].Work);
+        Assert.Equal(OffScreen | Publish | Unbind | Stop | DisposeTarget, steps[2].Work);
         Assert.Equal(SurfaceTarget.None, steps[2].Next.Target);
         Assert.False(steps[2].Next.Presents);
     }
@@ -234,7 +236,7 @@ public sealed class SurfaceLifecycleTests
     {
         var steps = Run(Event.EnsureOwned, Event.Attach, Event.AssignNone, Event.EnsureOwned);
 
-        Assert.Equal(Create | Bind | Start, steps[3].Work);
+        Assert.Equal(Publish | Create | Bind | Start, steps[3].Work);
     }
 
     [Fact]
@@ -251,8 +253,8 @@ public sealed class SurfaceLifecycleTests
     {
         var steps = Run(Event.EnsureOwned, Event.Attach, Event.Detach, Event.Assign, Event.Attach);
 
-        Assert.Equal(DisposeTarget | Borrow, steps[3].Work); // nothing is bound out of the tree
-        Assert.Equal(Bind | Start, steps[4].Work);
+        Assert.Equal(OffScreen | Publish | DisposeTarget | Borrow, steps[3].Work); // nothing is bound out of the tree
+        Assert.Equal(Publish | Bind | Start, steps[4].Work);
     }
 
     // ── Dispose ─────────────────────────────────────────────────────
@@ -262,7 +264,7 @@ public sealed class SurfaceLifecycleTests
     {
         var dispose = Run(Event.EnsureOwned, Event.Attach, Event.Dispose)[^1];
 
-        Assert.Equal(Unbind | Stop | DisposeTarget, dispose.Work);
+        Assert.Equal(OffScreen | Publish | Unbind | Stop | DisposeTarget, dispose.Work);
         Assert.Equal(SurfacePhase.Disposed, dispose.Next.Phase);
         Assert.Equal(SurfaceTarget.None, dispose.Next.Target);
     }
@@ -272,7 +274,7 @@ public sealed class SurfaceLifecycleTests
     {
         var dispose = Run(Event.Assign, Event.Attach, Event.Dispose)[^1];
 
-        Assert.Equal(Unbind | Stop | Forget, dispose.Work);
+        Assert.Equal(OffScreen | Publish | Unbind | Stop | Forget, dispose.Work);
     }
 
     [Fact]
@@ -280,7 +282,7 @@ public sealed class SurfaceLifecycleTests
     {
         var dispose = Run(Event.EnsureOwned, Event.Dispose)[^1];
 
-        Assert.Equal(Unbind | DisposeTarget, dispose.Work);
+        Assert.Equal(OffScreen | Publish | Unbind | DisposeTarget, dispose.Work);
     }
 
     [Theory]
@@ -324,8 +326,8 @@ public sealed class SurfaceLifecycleTests
         // the follow delivers is not dropped as stale.
         var steps = Run(Event.Assign, Event.Attach);
 
-        Assert.Equal(Borrow | Bind, steps[0].Work);
-        Assert.Equal(Start, steps[1].Work);
+        Assert.Equal(Publish | Borrow | Bind, steps[0].Work);
+        Assert.Equal(Publish | Start, steps[1].Work);
         Assert.Equal(steps[0].Next.Binding, steps[1].Next.Binding);
     }
 
@@ -334,9 +336,9 @@ public sealed class SurfaceLifecycleTests
     {
         var steps = Run(Event.Assign, Event.Attach, Event.Detach, Event.Assign, Event.Attach);
 
-        Assert.Equal(Unbind | Stop, steps[2].Work);
-        Assert.Equal(Forget | Borrow, steps[3].Work);
-        Assert.Equal(Bind | Start, steps[4].Work);
+        Assert.Equal(OffScreen | Publish | Unbind | Stop, steps[2].Work);
+        Assert.Equal(OffScreen | Forget | Borrow, steps[3].Work);
+        Assert.Equal(Publish | Bind | Start, steps[4].Work);
     }
 
     [Fact]
@@ -354,7 +356,7 @@ public sealed class SurfaceLifecycleTests
         );
 
         Assert.DoesNotContain(steps, s => s.Work.HasFlag(DisposeTarget) || s.Work.HasFlag(Create));
-        Assert.Equal(Unbind | Stop | Forget, steps[^1].Work);
+        Assert.Equal(OffScreen | Publish | Unbind | Stop | Forget, steps[^1].Work);
     }
 
     // ── The binding number ──────────────────────────────────────────
@@ -447,13 +449,14 @@ public sealed class SurfaceLifecycleTests
         bool HeldOwned,
         int Bound,
         bool Presenting,
+        bool OnScreen,
         int NextTarget,
         bool EverAttached,
         bool DisposeSeen,
         int CreatesSinceAssign
     )
     {
-        public static ShellModel Empty => new(0, false, 0, false, 1, false, false, 0);
+        public static ShellModel Empty => new(0, false, 0, false, false, 1, false, false, 0);
     }
 
     // Does the transition's work on the model, step by step in SurfaceWork's order, checking each
@@ -495,10 +498,35 @@ public sealed class SurfaceLifecycleTests
         }
 
         // The work, in order.
+        var expectsOffScreen =
+            before.Target != SurfaceTarget.None
+            && (work.HasFlag(SurfaceWork.StopPresenting)
+                || work.HasFlag(SurfaceWork.DisposeTarget)
+                || work.HasFlag(SurfaceWork.ForgetTarget));
+        Ensure(
+            work.HasFlag(SurfaceWork.TakeOffScreen) == expectsOffScreen,
+            "Takes the target off screen exactly when stopping or letting go of a held target"
+        );
+        Ensure(
+            work.HasFlag(SurfaceWork.PublishState) == (next != before),
+            "Publishes state exactly when the state or binding number changes"
+        );
         Ensure(
             !(work.HasFlag(SurfaceWork.StopPresenting) && work.HasFlag(SurfaceWork.StartPresenting)),
             "Never stops and starts presenting at once"
         );
+        if (work.HasFlag(SurfaceWork.TakeOffScreen))
+        {
+            Ensure(shell.Held != 0, "Takes off screen only when it holds a target");
+            shell = shell with { OnScreen = false };
+        }
+        if (work.HasFlag(SurfaceWork.PublishState))
+        {
+            if (before.Presents && !next.Presents)
+                Ensure(!shell.OnScreen, "Takes the target off screen before publishing a stop");
+            if (work.HasFlag(SurfaceWork.DisposeTarget) || work.HasFlag(SurfaceWork.ForgetTarget))
+                Ensure(!shell.OnScreen, "Takes the target off screen before publishing a target release");
+        }
         if (work.HasFlag(SurfaceWork.Unbind))
         {
             Ensure(shell.Bound != 0, "Unbinds only what is bound");
@@ -537,6 +565,7 @@ public sealed class SurfaceLifecycleTests
             {
                 Held = shell.NextTarget,
                 HeldOwned = true,
+                OnScreen = next.Presents,
                 NextTarget = shell.NextTarget + 1,
                 CreatesSinceAssign = shell.CreatesSinceAssign + 1,
             };
@@ -545,19 +574,25 @@ public sealed class SurfaceLifecycleTests
         {
             Ensure(shell.Held == 0, "Borrows only when it holds nothing");
             Ensure(e == Event.Assign, "Borrows only what a caller assigned");
-            shell = shell with { Held = shell.NextTarget, HeldOwned = false, NextTarget = shell.NextTarget + 1 };
+            shell = shell with
+            {
+                Held = shell.NextTarget,
+                HeldOwned = false,
+                OnScreen = next.Presents,
+                NextTarget = shell.NextTarget + 1,
+            };
         }
         if (work.HasFlag(SurfaceWork.Bind))
         {
             Ensure(shell.Held != 0, "Binds only a target it holds");
             Ensure(shell.Bound == 0, "Binds a target at most once without an unbind between");
-            shell = shell with { Bound = shell.Held };
+            shell = shell with { Bound = shell.Held, OnScreen = next.Presents || shell.OnScreen };
         }
         if (work.HasFlag(SurfaceWork.StartPresenting))
         {
             Ensure(!shell.Presenting, "Never starts over a start");
             Ensure(shell.Bound != 0, "Starts presenting only a bound target");
-            shell = shell with { Presenting = true };
+            shell = shell with { Presenting = true, OnScreen = true };
         }
 
         if (!before.IsDisposed && e is (Event.Assign or Event.AssignNone))
@@ -589,6 +624,7 @@ public sealed class SurfaceLifecycleTests
         Ensure(next.IsBound == (shell.Bound != 0), "The state says bound exactly while the shell has a target bound");
         Ensure(shell.Bound == 0 || shell.Bound == shell.Held, "Only the held target is bound");
         Ensure(shell.Presenting == next.Presents, "The state says presenting exactly while the shell presents");
+        Ensure(shell.OnScreen == next.Presents, "The target is on screen exactly while the control presents");
 
         // The next two state the rules rather than derive them: they are the spec for two choices
         // ADR-0085 leaves to this core. A target is bound from the bind, before the first attach
