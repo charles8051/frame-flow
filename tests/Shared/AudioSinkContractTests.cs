@@ -37,6 +37,12 @@ public abstract class AudioSinkContractTests
     /// </summary>
     protected virtual void AdvanceAfterPresent(IAudioSink sink) { }
 
+    /// <summary>
+    /// Optional hook for test doubles with a fake clock: advances simulated time while the sink is
+    /// paused so the contract test can prove <see cref="IClockSource.Latest"/> does not drift.
+    /// </summary>
+    protected virtual void AdvanceClockWhilePaused(IAudioSink sink, TimeSpan elapsed) { }
+
     [Fact]
     public async Task DisposeAsync_IsIdempotent()
     {
@@ -59,8 +65,7 @@ public abstract class AudioSinkContractTests
         await sink.DeactivateAsync(CancellationToken.None);
         await sink.DisposeAsync();
 
-        Assert.Equal(1, pool.RentedCount);
-        Assert.Equal(pool.RentedCount, pool.ReturnedCount);
+        pool.AssertAllReturnedExactlyOnce(expectedRented: 1);
     }
 
     [Fact]
@@ -82,8 +87,7 @@ public abstract class AudioSinkContractTests
         await sink.DeactivateAsync(CancellationToken.None);
         await sink.DisposeAsync();
 
-        Assert.Equal(2, pool.RentedCount);
-        Assert.Equal(pool.RentedCount, pool.ReturnedCount);
+        pool.AssertAllReturnedExactlyOnce(expectedRented: 2);
     }
 
     [Fact]
@@ -98,6 +102,7 @@ public abstract class AudioSinkContractTests
         }
 
         var clock = Assert.IsAssignableFrom<IClockSource>(sink);
+        var bufferDuration = TimeSpan.FromSeconds((double)FramesPerBuffer / SampleRate);
 
         await sink.ActivateAsync(CancellationToken.None);
         await sink.PresentAsync(CreateBuffer(pool, TimeSpan.Zero), CancellationToken.None);
@@ -105,15 +110,17 @@ public abstract class AudioSinkContractTests
 
         await sink.PauseAsync(CancellationToken.None);
         var first = clock.Latest;
+        AdvanceClockWhilePaused(sink, TimeSpan.FromMilliseconds(250));
         var second = clock.Latest;
 
         await sink.DeactivateAsync(CancellationToken.None);
         await sink.DisposeAsync();
 
         Assert.True(first >= TimeSpan.Zero, $"Expected non-negative clock, got {first}.");
+        Assert.True(first <= bufferDuration, $"Clock exceeded presented audio duration: {first} > {bufferDuration}.");
         Assert.True(second >= first, $"Clock moved backward while paused: {first} -> {second}.");
         Assert.Equal(first, second);
-        Assert.Equal(pool.RentedCount, pool.ReturnedCount);
+        pool.AssertAllReturnedExactlyOnce(expectedRented: 1);
     }
 
     [Fact]
@@ -134,8 +141,7 @@ public abstract class AudioSinkContractTests
 
         await sink.DisposeAsync();
 
-        Assert.Equal(2, pool.RentedCount);
-        Assert.Equal(pool.RentedCount, pool.ReturnedCount);
+        pool.AssertAllReturnedExactlyOnce(expectedRented: 2);
     }
 
     [Fact]
@@ -155,8 +161,7 @@ public abstract class AudioSinkContractTests
             // Allowed after dispose; the sink still owns and must dispose the buffer.
         }
 
-        Assert.Equal(1, pool.RentedCount);
-        Assert.Equal(pool.RentedCount, pool.ReturnedCount);
+        pool.AssertAllReturnedExactlyOnce(expectedRented: 1);
     }
 
     [Fact]
@@ -210,21 +215,37 @@ public abstract class AudioSinkContractTests
 
     private sealed class ContractTrackingArrayPool : ArrayPool<short>
     {
-        private int _rented;
-        private int _returned;
-
-        public int RentedCount => Volatile.Read(ref _rented);
-        public int ReturnedCount => Volatile.Read(ref _returned);
+        private readonly object _lock = new();
+        private readonly Dictionary<short[], int> _returnCounts = new(ReferenceEqualityComparer.Instance);
+        private int _unknownReturns;
 
         public override short[] Rent(int minimumLength)
         {
-            Interlocked.Increment(ref _rented);
-            return new short[minimumLength];
+            var array = new short[minimumLength];
+            lock (_lock)
+                _returnCounts[array] = 0;
+            return array;
         }
 
         public override void Return(short[] array, bool clearArray = false)
         {
-            Interlocked.Increment(ref _returned);
+            lock (_lock)
+            {
+                if (_returnCounts.TryGetValue(array, out var count))
+                    _returnCounts[array] = count + 1;
+                else
+                    _unknownReturns++;
+            }
+        }
+
+        public void AssertAllReturnedExactlyOnce(int expectedRented)
+        {
+            lock (_lock)
+            {
+                Assert.Equal(expectedRented, _returnCounts.Count);
+                Assert.Equal(0, _unknownReturns);
+                Assert.All(_returnCounts.Values, static count => Assert.Equal(1, count));
+            }
         }
     }
 }
