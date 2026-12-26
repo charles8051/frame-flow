@@ -2015,16 +2015,31 @@ internal sealed partial class PlaybackControllerCore : IPlaybackController, IAsy
                                 break;
                         }
 
+                        var expectedBeforeAdvance = Volatile.Read(ref _coordination);
                         if (seekDecision.FirstTransition is { } firstSeekTransition)
                         {
                             // Expose the intermediate SeekPending state to observers before advancing to SeekInProgress.
-                            Volatile.Write(
-                                ref _coordination,
-                                seekDecision.Next with { SeekState = firstSeekTransition.Destination }
-                            );
+                            expectedBeforeAdvance = seekDecision.Next with { SeekState = firstSeekTransition.Destination };
+                            Volatile.Write(ref _coordination, expectedBeforeAdvance);
                             EmitSeekTransition(firstSeekTransition);
                         }
-                        Volatile.Write(ref _coordination, seekDecision.Next);
+                        if (
+                            _dispose.HasBegun
+                            || !ReferenceEquals(
+                                Interlocked.CompareExchange(
+                                    ref _coordination,
+                                    seekDecision.Next,
+                                    expectedBeforeAdvance
+                                ),
+                                expectedBeforeAdvance
+                            )
+                        )
+                        {
+                            cmd.Completion.TrySetResult(
+                                Result.Fail(ErrorCategory.System, DisposeFailureMessage)
+                            );
+                            continue;
+                        }
                         if (seekDecision.SecondTransition is { } secondSeekTransition)
                             EmitSeekTransition(secondSeekTransition);
                         StartSeekRunner(

@@ -281,7 +281,7 @@ internal static class PlaybackCoordinationProtocol
         var drained = state.PendingDrain;
         var next = state with
         {
-            SeekState = seekTransition is not null ? SeekState.NotSeeking : state.SeekState,
+            SeekState = SeekState.NotSeeking,
             ActiveSeekOperationId = 0,
             PendingDrain = [],
         };
@@ -332,7 +332,7 @@ internal static class PlaybackCoordinationProtocol
         var cancelledOperationId = state.ActiveSeekOperationId;
         var next = state with
         {
-            SeekState = seekTransition is not null ? SeekState.NotSeeking : state.SeekState,
+            SeekState = SeekState.NotSeeking,
             ActiveSeekOperationId = 0,
             PendingDrain = [],
         };

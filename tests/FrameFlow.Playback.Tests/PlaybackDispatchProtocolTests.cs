@@ -1738,6 +1738,34 @@ public sealed class PlaybackDispatchProtocolTests
         Assert.Equal((SeekState.SeekPending, SeekState.SeekInProgress, SeekState.SeekInProgress), observed[1]);
     }
 
+    [Fact]
+    public async Task Seek_WhenDisposedDuringSeekPendingTransition_DoesNotAdvanceOrStartSeek()
+    {
+        var session = new FakeSession();
+        var (controller, _, _) = NewControllerWithFactory(session);
+        await controller.LoadAsync(new FakeSource());
+
+        var observed = new List<SeekState>();
+        Task? disposeTask = null;
+        using var sub = controller.SeekStateChanged.Subscribe(
+            new Relay<StateTransition<SeekState>>(t =>
+            {
+                observed.Add(t.Current);
+                if (t.Current == SeekState.SeekPending)
+                    disposeTask = controller.DisposeAsync().AsTask();
+            })
+        );
+
+        var result = await controller.SeekAsync(TimeSpan.FromSeconds(1));
+        Assert.NotNull(disposeTask);
+        await disposeTask;
+
+        Assert.False(result.IsSuccess);
+        Assert.DoesNotContain(SeekState.SeekInProgress, observed);
+        Assert.Equal(SeekState.NotSeeking, controller.SeekingState);
+        Assert.Equal(0, Volatile.Read(ref session.SeekCalls));
+    }
+
     private sealed class Relay<T>(Action<T> onNext) : IObserver<T>
     {
         private readonly Action<T> _onNext = onNext;
