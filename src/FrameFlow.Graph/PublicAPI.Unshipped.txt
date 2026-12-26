@@ -190,7 +190,7 @@ FrameFlow.Graph.MultiOperatorNode<TIn, TOut>.Body.get -> FrameFlow.Graph.MultiOp
 FrameFlow.Graph.MultiOperatorNode<TIn, TOut>.Holding.get -> FrameFlow.Graph.FrameHolding!
 FrameFlow.Graph.MultiOperatorNode<TIn, TOut>.Id.get -> string!
 FrameFlow.Graph.MultiOperatorNode<TIn, TOut>.Input.get -> FrameFlow.Graph.InputPort<TIn!>!
-FrameFlow.Graph.MultiOperatorNode<TIn, TOut>.MultiOperatorNode(string! id, FrameFlow.Graph.MultiOperator<TIn!, TOut!>! body, FrameFlow.Graph.FailureResponse onError = FrameFlow.Graph.FailureResponse.Propagate, FrameFlow.Graph.FrameHolding? holding = null, FrameFlow.Graph.FrameDomainRule? domains = null, System.Func<System.Threading.Tasks.ValueTask>? cleanup = null) -> void
+FrameFlow.Graph.MultiOperatorNode<TIn, TOut>.MultiOperatorNode(string! id, FrameFlow.Graph.MultiOperator<TIn!, TOut!>! body, FrameFlow.Graph.FailureResponse onError = FrameFlow.Graph.FailureResponse.Propagate, FrameFlow.Graph.FrameHolding? holding = null, FrameFlow.Graph.FrameDomainRule? domains = null, System.Func<System.Threading.Tasks.ValueTask>? cleanup = null, System.Func<System.Threading.CancellationToken, System.Collections.Generic.IAsyncEnumerable<TOut!>!>? onInputCompleted = null) -> void
 FrameFlow.Graph.MultiOperatorNode<TIn, TOut>.OnError.get -> FrameFlow.Graph.FailureResponse
 FrameFlow.Graph.MultiOperatorNode<TIn, TOut>.Output.get -> FrameFlow.Graph.OutputPort<TOut!>!
 FrameFlow.Graph.NodeDiscards
@@ -209,7 +209,7 @@ FrameFlow.Graph.OperatorNode<TIn, TOut>.Holding.get -> FrameFlow.Graph.FrameHold
 FrameFlow.Graph.OperatorNode<TIn, TOut>.Id.get -> string!
 FrameFlow.Graph.OperatorNode<TIn, TOut>.Input.get -> FrameFlow.Graph.InputPort<TIn!>!
 FrameFlow.Graph.OperatorNode<TIn, TOut>.OnError.get -> FrameFlow.Graph.FailureResponse
-FrameFlow.Graph.OperatorNode<TIn, TOut>.OperatorNode(string! id, FrameFlow.Graph.Operator<TIn!, TOut!>! body, FrameFlow.Graph.FailureResponse onError = FrameFlow.Graph.FailureResponse.Propagate, FrameFlow.Graph.FrameHolding? holding = null, FrameFlow.Graph.FrameDomainRule? domains = null, System.Func<System.Threading.Tasks.ValueTask>? cleanup = null) -> void
+FrameFlow.Graph.OperatorNode<TIn, TOut>.OperatorNode(string! id, FrameFlow.Graph.Operator<TIn!, TOut!>! body, FrameFlow.Graph.FailureResponse onError = FrameFlow.Graph.FailureResponse.Propagate, FrameFlow.Graph.FrameHolding? holding = null, FrameFlow.Graph.FrameDomainRule? domains = null, System.Func<System.Threading.Tasks.ValueTask>? cleanup = null, System.Func<System.Threading.CancellationToken, System.Collections.Generic.IAsyncEnumerable<TOut!>!>? onInputCompleted = null) -> void
 FrameFlow.Graph.OperatorNode<TIn, TOut>.Output.get -> FrameFlow.Graph.OutputPort<TOut!>!
 FrameFlow.Graph.OutputPort<T>
 FrameFlow.Graph.OutputPort<T>.Name.get -> string!
@@ -331,6 +331,8 @@ FrameFlow.Graph.MultiOperatorNode<TIn, TOut>.Domains.get -> FrameFlow.Graph.Fram
 FrameFlow.Graph.OperatorNode<TIn, TOut>.Domains.get -> FrameFlow.Graph.FrameDomainRule!
 FrameFlow.Graph.MultiOperatorNode<TIn, TOut>.Cleanup.get -> System.Func<System.Threading.Tasks.ValueTask>?
 FrameFlow.Graph.OperatorNode<TIn, TOut>.Cleanup.get -> System.Func<System.Threading.Tasks.ValueTask>?
+FrameFlow.Graph.MultiOperatorNode<TIn, TOut>.OnInputCompleted.get -> System.Func<System.Threading.CancellationToken, System.Collections.Generic.IAsyncEnumerable<TOut!>!>?
+FrameFlow.Graph.OperatorNode<TIn, TOut>.OnInputCompleted.get -> System.Func<System.Threading.CancellationToken, System.Collections.Generic.IAsyncEnumerable<TOut!>!>?
 FrameFlow.Graph.SinkNode<TIn>.Domains.get -> FrameFlow.Graph.FrameDomainRule!
 FrameFlow.Graph.SourceNode<TOut>.Emits.get -> System.Func<FrameFlow.Graph.FrameMemoryDomains>?
 static FrameFlow.Graph.FrameDomainRule.Accepting(FrameFlow.Graph.FrameMemoryDomains accepts, FrameFlow.Graph.FrameMemoryDomains? emits = null) -> FrameFlow.Graph.FrameDomainRule!

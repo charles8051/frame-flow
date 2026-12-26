@@ -150,12 +150,20 @@ public sealed class OperatorNode<TIn, TOut> : IPumpableNode, IDeclaresHolding, I
     internal FrameDomainRule? DeclaredDomains { get; }
 
     /// <summary>
+    /// Optional end-of-input flush invoked once when the input completes cleanly (not on a fault or
+    /// cancellation), after the last call to <see cref="Body"/> and before outputs complete. Items
+    /// yielded are forwarded downstream like any other output. <see cref="Cleanup"/> still runs
+    /// afterward in every case.
+    /// </summary>
+    public Func<CancellationToken, IAsyncEnumerable<TOut>>? OnInputCompleted { get; }
+
+    /// <summary>
     /// Optional cleanup invoked each time the node's pump exits, whatever the reason (end of
-    /// input, cancellation, a fault), after the last call to <see cref="Body"/> and once its
-    /// outputs are complete. Once per run, so state that must survive a re-run of the graph is
-    /// created again on the next run's first item rather than once at construction. For an
-    /// operator that owns a native resource and releases it deterministically, as
-    /// <see cref="SourceNode{TOut}.Cleanup"/> does for a source.
+    /// input, cancellation, a fault), after the last call to <see cref="Body"/> and
+    /// <see cref="OnInputCompleted"/>, and once its outputs are complete. Once per run, so state
+    /// that must survive a re-run of the graph is created again on the next run's first item rather
+    /// than once at construction. For an operator that owns a native resource and releases it
+    /// deterministically, as <see cref="SourceNode{TOut}.Cleanup"/> does for a source.
     /// </summary>
     public Func<ValueTask>? Cleanup { get; }
 
@@ -165,7 +173,8 @@ public sealed class OperatorNode<TIn, TOut> : IPumpableNode, IDeclaresHolding, I
         FailureResponse onError = FailureResponse.Propagate,
         FrameHolding? holding = null,
         FrameDomainRule? domains = null,
-        Func<ValueTask>? cleanup = null
+        Func<ValueTask>? cleanup = null,
+        Func<CancellationToken, IAsyncEnumerable<TOut>>? onInputCompleted = null
     )
     {
         ArgumentNullException.ThrowIfNull(id);
@@ -177,6 +186,7 @@ public sealed class OperatorNode<TIn, TOut> : IPumpableNode, IDeclaresHolding, I
         DeclaredDomains = domains;
         Domains = domains ?? FrameDomainRule.Any;
         Cleanup = cleanup;
+        OnInputCompleted = onInputCompleted;
         Input = new InputPort<TIn>(this, "input");
         Output = new OutputPort<TOut>(this, "output");
     }
@@ -225,12 +235,20 @@ public sealed class MultiOperatorNode<TIn, TOut> : IPumpableNode, IDeclaresHoldi
     internal FrameDomainRule? DeclaredDomains { get; }
 
     /// <summary>
+    /// Optional end-of-input flush invoked once when the input completes cleanly (not on a fault or
+    /// cancellation), after the last call to <see cref="Body"/> and before outputs complete. Items
+    /// yielded are forwarded downstream like any other output. <see cref="Cleanup"/> still runs
+    /// afterward in every case.
+    /// </summary>
+    public Func<CancellationToken, IAsyncEnumerable<TOut>>? OnInputCompleted { get; }
+
+    /// <summary>
     /// Optional cleanup invoked each time the node's pump exits, whatever the reason (end of
-    /// input, cancellation, a fault), after the last call to <see cref="Body"/> and once its
-    /// outputs are complete. Once per run, so state that must survive a re-run of the graph is
-    /// created again on the next run's first item rather than once at construction. For an
-    /// operator that owns a native resource and releases it deterministically, as
-    /// <see cref="SourceNode{TOut}.Cleanup"/> does for a source.
+    /// input, cancellation, a fault), after the last call to <see cref="Body"/> and
+    /// <see cref="OnInputCompleted"/>, and once its outputs are complete. Once per run, so state
+    /// that must survive a re-run of the graph is created again on the next run's first item rather
+    /// than once at construction. For an operator that owns a native resource and releases it
+    /// deterministically, as <see cref="SourceNode{TOut}.Cleanup"/> does for a source.
     /// </summary>
     public Func<ValueTask>? Cleanup { get; }
 
@@ -240,7 +258,8 @@ public sealed class MultiOperatorNode<TIn, TOut> : IPumpableNode, IDeclaresHoldi
         FailureResponse onError = FailureResponse.Propagate,
         FrameHolding? holding = null,
         FrameDomainRule? domains = null,
-        Func<ValueTask>? cleanup = null
+        Func<ValueTask>? cleanup = null,
+        Func<CancellationToken, IAsyncEnumerable<TOut>>? onInputCompleted = null
     )
     {
         ArgumentNullException.ThrowIfNull(id);
@@ -252,6 +271,7 @@ public sealed class MultiOperatorNode<TIn, TOut> : IPumpableNode, IDeclaresHoldi
         DeclaredDomains = domains;
         Domains = domains ?? FrameDomainRule.Any;
         Cleanup = cleanup;
+        OnInputCompleted = onInputCompleted;
         Input = new InputPort<TIn>(this, "input");
         Output = new OutputPort<TOut>(this, "output");
     }

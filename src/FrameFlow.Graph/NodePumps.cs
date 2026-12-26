@@ -25,7 +25,7 @@ namespace FrameFlow.Graph;
 /// <see cref="OperationCanceledException"/> included, takes the node's
 /// <see cref="FailureResponse"/> (#489).
 /// </remarks>
-internal static class NodePumps
+internal static partial class NodePumps
 {
     // ─────────────────────────────────────────────────────────────
     // Source
@@ -81,22 +81,6 @@ internal static class NodePumps
             foreach (var edge in outputs)
                 edge.Writer.TryComplete();
             await RunCleanupAsync(node.Cleanup).ConfigureAwait(false);
-        }
-    }
-
-    // A node's cleanup is best-effort: a throw from it must not mask the fault that ended the
-    // pump, or turn a clean end into a failed run.
-    private static async ValueTask RunCleanupAsync(Func<ValueTask>? cleanup)
-    {
-        if (cleanup is null)
-            return;
-        try
-        {
-            await cleanup().ConfigureAwait(false);
-        }
-        catch
-        {
-            // Swallowed; see above.
         }
     }
 
@@ -157,6 +141,8 @@ internal static class NodePumps
                         await fwd.ConfigureAwait(false);
                 }
             }
+            await FlushOnInputCompletedAsync(node, node.OnInputCompleted, node.OnError, outputs, run, ct)
+                .ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -227,6 +213,8 @@ internal static class NodePumps
                     item.Dispose();
                 }
             }
+            await FlushOnInputCompletedAsync(node, node.OnInputCompleted, node.OnError, outputs, run, ct)
+                .ConfigureAwait(false);
         }
         catch (Exception ex)
         {
