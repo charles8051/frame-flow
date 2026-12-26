@@ -35,6 +35,7 @@ internal static class PlayerFactory
         Func<GraphChain<PcmAudioBuffer>, GraphChain<PcmAudioBuffer>>? configureAudio,
         IPlaybackClock? clock,
         LatenessRecoveryOptions? latenessRecovery,
+        ReconnectOptions? reconnectOptions,
         TimeProvider? timeProvider,
         HardwareDevice? hardwareDevice,
         IReadOnlyList<HardwareDecodeBackendKind> preferredBackends,
@@ -123,7 +124,13 @@ internal static class PlayerFactory
                     );
             }
 
-            return new PlaylistMediaPlayerCore(controller, coordinator, audioSink);
+            return new PlaylistMediaPlayerCore(
+                controller,
+                coordinator,
+                audioSink,
+                reconnectOptions,
+                timeProvider
+            );
         }
         catch
         {

@@ -70,6 +70,10 @@ namespace FrameFlow.Playback.Diagnostics;
 /// than a delta.
 /// </para>
 /// </param>
+/// <param name="BufferedRange">
+/// Contiguous buffered range derived from demux packet progress relative to
+/// <paramref name="Position"/>, or <see langword="null"/> when unknown (#940).
+/// </param>
 public sealed record PlaybackDiagnosticsSnapshot(
     PlaybackState State,
     SeekState SeekingState,
@@ -81,9 +85,16 @@ public sealed record PlaybackDiagnosticsSnapshot(
     TimeSpan? AvSyncDrift,
     bool LoopStalled = false,
     TimeSpan? LoopOverrun = null,
-    int SessionGeneration = 0
+    int SessionGeneration = 0,
+    BufferedRange? BufferedRange = null
 )
 {
+    /// <summary>
+    /// Duration buffered ahead of <see cref="Position"/>, or <see langword="null"/> when
+    /// <see cref="BufferedRange"/> is unknown (#940).
+    /// </summary>
+    public TimeSpan? BufferedAhead => BufferedRange?.AheadOf(Position);
+
     /// <summary>
     /// Empty snapshot used when the controller is unloaded.
     /// </summary>

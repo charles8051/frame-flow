@@ -69,9 +69,11 @@ FrameFlow.Decoding.Diagnostics.DecodePoolMetrics
 FrameFlow.Decoding.Diagnostics.DemuxSessionDiagnosticsSnapshot
 FrameFlow.Decoding.Diagnostics.DemuxSessionDiagnosticsSnapshot.BytesRead.get -> long
 FrameFlow.Decoding.Diagnostics.DemuxSessionDiagnosticsSnapshot.BytesRead.init -> void
-FrameFlow.Decoding.Diagnostics.DemuxSessionDiagnosticsSnapshot.DemuxSessionDiagnosticsSnapshot(long PacketsRead, long BytesRead, long SeeksPerformed, bool EndOfStreamReached) -> void
+FrameFlow.Decoding.Diagnostics.DemuxSessionDiagnosticsSnapshot.DemuxSessionDiagnosticsSnapshot(long PacketsRead, long BytesRead, long SeeksPerformed, bool EndOfStreamReached, System.TimeSpan? LatestPacketPts = null) -> void
 FrameFlow.Decoding.Diagnostics.DemuxSessionDiagnosticsSnapshot.EndOfStreamReached.get -> bool
 FrameFlow.Decoding.Diagnostics.DemuxSessionDiagnosticsSnapshot.EndOfStreamReached.init -> void
+FrameFlow.Decoding.Diagnostics.DemuxSessionDiagnosticsSnapshot.LatestPacketPts.get -> System.TimeSpan?
+FrameFlow.Decoding.Diagnostics.DemuxSessionDiagnosticsSnapshot.LatestPacketPts.init -> void
 FrameFlow.Decoding.Diagnostics.DemuxSessionDiagnosticsSnapshot.PacketsRead.get -> long
 FrameFlow.Decoding.Diagnostics.DemuxSessionDiagnosticsSnapshot.PacketsRead.init -> void
 FrameFlow.Decoding.Diagnostics.DemuxSessionDiagnosticsSnapshot.SeeksPerformed.get -> long

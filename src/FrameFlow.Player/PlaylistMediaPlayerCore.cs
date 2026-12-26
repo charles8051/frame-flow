@@ -4,6 +4,7 @@
 using System.Runtime.ExceptionServices;
 using FrameFlow.Media;
 using FrameFlow.Playback;
+using FrameFlow.Playback.Core;
 using FrameFlow.Playback.Diagnostics;
 
 namespace FrameFlow.Player;
@@ -36,11 +37,20 @@ internal sealed class PlaylistMediaPlayerCore : IMediaPlayer
         StateTransition<PlaybackState>,
         PlaybackState
     > _stateChanged;
+    private readonly ReconnectSupervisor? _reconnectSupervisor;
+#pragma warning disable CA2213 // Disposed in TearDownAsync via FaultCollector.
+    private readonly IDisposable? _reconnectErrorSub;
+    private readonly IDisposable? _reconnectTransitionSub;
+    private readonly CancellationTokenSource? _reconnectCts;
+#pragma warning restore CA2213
+    private int _reconnectInFlight;
 
     internal PlaylistMediaPlayerCore(
         IPlaybackController controller,
         PlaylistCoordinator coordinator,
-        IAudioSink? audioSink
+        IAudioSink? audioSink,
+        ReconnectOptions? reconnectOptions = null,
+        TimeProvider? timeProvider = null
     )
     {
         _controller = controller;
@@ -53,6 +63,16 @@ internal sealed class PlaylistMediaPlayerCore : IMediaPlayer
             controller.PlaybackStateChanged,
             t => t.Current
         );
+
+        if (reconnectOptions is not null)
+        {
+            _reconnectSupervisor = new ReconnectSupervisor(reconnectOptions, timeProvider);
+            _reconnectCts = new CancellationTokenSource();
+            _reconnectErrorSub = controller.ErrorOccurred.Subscribe(OnErrorForReconnect);
+            _reconnectTransitionSub = coordinator.SourceTransitioned.Subscribe(
+                _ => _reconnectSupervisor.Reset()
+            );
+        }
     }
 
     // ── IMediaTransport: state ─────────────────────────────────────────────────
@@ -60,6 +80,7 @@ internal sealed class PlaylistMediaPlayerCore : IMediaPlayer
     public PlaybackState State => _controller.State;
     public TimeSpan Position => _controller.Position;
     public TimeSpan Duration => _coordinator.CurrentDuration;
+    public BufferedRange? BufferedRange => GetDiagnostics().BufferedRange;
 
     // Null while nothing is loaded, matching IPlaybackController.MediaInfo. It used to throw,
     // which made a reachable state look like a caller error and cost FrameFlowStreamSummary a
@@ -78,7 +99,73 @@ internal sealed class PlaylistMediaPlayerCore : IMediaPlayer
     public IObservable<StateTransition<RepeatMode>> RepeatModeChanged =>
         _controller.RepeatModeChanged;
 
-    public PlaybackDiagnosticsSnapshot GetDiagnostics() => _controller.GetDiagnostics();
+    public PlaybackDiagnosticsSnapshot GetDiagnostics()
+    {
+        var snapshot = _controller.GetDiagnostics();
+        var buffered = BufferedRangeCalculator.Compute(
+            snapshot.Position,
+            snapshot.Duration,
+            snapshot.Pipeline.Stream.Demux.LatestPacketPts,
+            snapshot.Pipeline.Stream.Demux.EndOfStreamReached
+        );
+        return buffered is null ? snapshot : snapshot with { BufferedRange = buffered };
+    }
+
+    private void OnErrorForReconnect(PlaybackError error)
+    {
+        var supervisor = _reconnectSupervisor;
+        var cts = _reconnectCts;
+        if (supervisor is null || cts is null || _dispose.HasBegun)
+            return;
+
+        if (!ReconnectPolicy.IsTransient(error.Category))
+            return;
+
+        var source = _coordinator.CurrentSource;
+        if (source?.Uri is null)
+            return;
+
+        if (Interlocked.CompareExchange(ref _reconnectInFlight, 1, 0) != 0)
+            return;
+
+        _ = RunReconnectAsync(supervisor, source, error, cts.Token);
+    }
+
+    private async Task RunReconnectAsync(
+        ReconnectSupervisor supervisor,
+        IMediaSource source,
+        PlaybackError error,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            await supervisor
+                .RunRecoveryLoopAsync(
+                    error,
+                    async ct =>
+                    {
+                        if (_dispose.HasBegun || !ReferenceEquals(_coordinator.CurrentSource, source))
+                            return Result.Fail(ErrorCategory.InvalidOperation, "Source changed or player disposed.");
+
+                        var load = await _controller.LoadAsync(source, ct).ConfigureAwait(false);
+                        if (!load.IsSuccess)
+                            return load;
+                        return await _controller.PlayAsync(ct).ConfigureAwait(false);
+                    },
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // Player disposed during backoff delay.
+        }
+        finally
+        {
+            Volatile.Write(ref _reconnectInFlight, 0);
+        }
+    }
 
     // Same shape as MediaPlayerCore: forward to the sink when it implements
     // IVolumeControl, otherwise keep the write locally so the getters
@@ -531,11 +618,15 @@ internal sealed class PlaylistMediaPlayerCore : IMediaPlayer
     private async ValueTask TearDownAsync()
     {
         var failures = new FaultCollector();
+        failures.Run(() => _reconnectCts?.Cancel());
+        failures.Run(() => _reconnectErrorSub?.Dispose());
+        failures.Run(() => _reconnectTransitionSub?.Dispose());
         await failures.RunAsync(() => _controller.DisposeAsync()).ConfigureAwait(false);
         failures.Run(_coordinator.Dispose);
         failures.Run(_loopRange.Dispose);
         failures.Run(_volumeChanged.Dispose);
         failures.Run(_mutedChanged.Dispose);
+        failures.Run(() => _reconnectCts?.Dispose());
         failures.ThrowIfAny();
     }
 }

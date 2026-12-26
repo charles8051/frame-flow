@@ -202,6 +202,12 @@ public interface IMediaTransport : IAsyncDisposable
     TimeSpan Duration { get; }
 
     /// <summary>
+    /// Contiguous buffered range derived from demux packet progress relative to
+    /// <see cref="Position"/>, or <see langword="null"/> when unknown (#940).
+    /// </summary>
+    BufferedRange? BufferedRange { get; }
+
+    /// <summary>
     /// Metadata for the loaded media, or <see langword="null"/> when nothing is loaded.
     /// </summary>
     /// <remarks>

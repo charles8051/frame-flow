@@ -210,6 +210,15 @@ public interface IPlayerBuilder
     IPlayerBuilder WithLatenessRecovery(LatenessRecoveryOptions options);
 
     /// <summary>
+    /// Configures automatic reconnect and exponential-backoff retries when a network stream drops
+    /// mid-session (#940). When unset, automatic reconnection stays off.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="options"/> fails <see cref="ReconnectOptions.Validate"/>.
+    /// </exception>
+    IPlayerBuilder WithReconnectPolicy(ReconnectOptions options);
+
+    /// <summary>
     /// Whether hardware-decoded frames reach the video sink still on the GPU, overriding what the
     /// player derives. <see langword="true"/> keeps them there, and a path with a node or sink
     /// that does not take them is refused at load, naming it (#435). <see langword="false"/>

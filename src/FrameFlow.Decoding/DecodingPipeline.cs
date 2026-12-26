@@ -47,6 +47,10 @@ public sealed partial class DecodingPipeline : IAsyncDisposable, ISeekResettable
     // Per-stream container-to-media-time offsets, in each stream's own time base (#358).
     private readonly long _videoPacketOffset;
     private readonly long _audioPacketOffset;
+    private readonly int _videoTimeBaseNum;
+    private readonly int _videoTimeBaseDen;
+    private readonly int _audioTimeBaseNum;
+    private readonly int _audioTimeBaseDen;
     private int _pendingPacketStreamIndex = -1;
     private bool _disposed;
 
@@ -96,6 +100,18 @@ public sealed partial class DecodingPipeline : IAsyncDisposable, ISeekResettable
         // timestamps from the packets they are sent, so nothing below this needs to know.
         _videoPacketOffset = StreamOffset(demuxSession, _videoStreamIndex);
         _audioPacketOffset = StreamOffset(demuxSession, _audioStreamIndex);
+        (_videoTimeBaseNum, _videoTimeBaseDen) = StreamTimeBase(demuxSession, _videoStreamIndex);
+        (_audioTimeBaseNum, _audioTimeBaseDen) = StreamTimeBase(demuxSession, _audioStreamIndex);
+    }
+
+    private static unsafe (int Num, int Den) StreamTimeBase(DemuxSession demuxSession, int streamIndex)
+    {
+        nint ctx = demuxSession.FormatContextPtr;
+        if (streamIndex < 0 || ctx == nint.Zero)
+            return (0, 0);
+
+        var stream = new AvStreamAccessor(new AvFormatContextAccessor(ctx).GetStream(streamIndex));
+        return (stream.TimeBaseNum, stream.TimeBaseDen);
     }
 
     /// <summary>
@@ -284,7 +300,16 @@ public sealed partial class DecodingPipeline : IAsyncDisposable, ISeekResettable
                     // so the session's GetDiagnostics counters wouldn't otherwise see
                     // this traffic. Bump before routing so a packet that is about to be
                     // discarded (no consumer) is still counted, matching prior behaviour.
-                    _demuxSession.RecordPacketRead(pkt.Size);
+                    TimeSpan? packetPts = null;
+                    long rawMediaTs = pkt.Pts != FFAvUtil.AvNoPtsValue ? pkt.Pts : pkt.Dts;
+                    if (rawMediaTs != FFAvUtil.AvNoPtsValue)
+                    {
+                        if (streamIndex == _videoStreamIndex && _videoTimeBaseDen > 0)
+                            packetPts = global::FrameFlow.Decoding.DemuxSession.RescaleToTimeSpan(rawMediaTs, _videoTimeBaseNum, _videoTimeBaseDen);
+                        else if (streamIndex == _audioStreamIndex && _audioTimeBaseDen > 0)
+                            packetPts = global::FrameFlow.Decoding.DemuxSession.RescaleToTimeSpan(rawMediaTs, _audioTimeBaseNum, _audioTimeBaseDen);
+                    }
+                    _demuxSession.RecordPacketRead(pkt.Size, packetPts);
                 }
 
                 var outcome = DemuxPump.Route(

@@ -63,6 +63,9 @@ FrameFlow.Playback.Diagnostics.PipelineDiagnosticsSnapshot.VideoSink.init -> voi
 FrameFlow.Playback.Diagnostics.PlaybackDiagnosticsSnapshot
 FrameFlow.Playback.Diagnostics.PlaybackDiagnosticsSnapshot.AvSyncDrift.get -> System.TimeSpan?
 FrameFlow.Playback.Diagnostics.PlaybackDiagnosticsSnapshot.AvSyncDrift.init -> void
+FrameFlow.Playback.Diagnostics.PlaybackDiagnosticsSnapshot.BufferedAhead.get -> System.TimeSpan?
+FrameFlow.Playback.Diagnostics.PlaybackDiagnosticsSnapshot.BufferedRange.get -> FrameFlow.Media.BufferedRange?
+FrameFlow.Playback.Diagnostics.PlaybackDiagnosticsSnapshot.BufferedRange.init -> void
 FrameFlow.Playback.Diagnostics.PlaybackDiagnosticsSnapshot.Duration.get -> System.TimeSpan
 FrameFlow.Playback.Diagnostics.PlaybackDiagnosticsSnapshot.Duration.init -> void
 FrameFlow.Playback.Diagnostics.PlaybackDiagnosticsSnapshot.LoopOverrun.get -> System.TimeSpan?
@@ -73,7 +76,7 @@ FrameFlow.Playback.Diagnostics.PlaybackDiagnosticsSnapshot.MediaInfo.get -> Fram
 FrameFlow.Playback.Diagnostics.PlaybackDiagnosticsSnapshot.MediaInfo.init -> void
 FrameFlow.Playback.Diagnostics.PlaybackDiagnosticsSnapshot.Pipeline.get -> FrameFlow.Playback.Diagnostics.PipelineDiagnosticsSnapshot!
 FrameFlow.Playback.Diagnostics.PlaybackDiagnosticsSnapshot.Pipeline.init -> void
-FrameFlow.Playback.Diagnostics.PlaybackDiagnosticsSnapshot.PlaybackDiagnosticsSnapshot(FrameFlow.Media.PlaybackState State, FrameFlow.Media.SeekState SeekingState, FrameFlow.Media.RepeatMode RepeatMode, System.TimeSpan Position, System.TimeSpan Duration, FrameFlow.Media.MediaInfo? MediaInfo, FrameFlow.Playback.Diagnostics.PipelineDiagnosticsSnapshot! Pipeline, System.TimeSpan? AvSyncDrift, bool LoopStalled = false, System.TimeSpan? LoopOverrun = null, int SessionGeneration = 0) -> void
+FrameFlow.Playback.Diagnostics.PlaybackDiagnosticsSnapshot.PlaybackDiagnosticsSnapshot(FrameFlow.Media.PlaybackState State, FrameFlow.Media.SeekState SeekingState, FrameFlow.Media.RepeatMode RepeatMode, System.TimeSpan Position, System.TimeSpan Duration, FrameFlow.Media.MediaInfo? MediaInfo, FrameFlow.Playback.Diagnostics.PipelineDiagnosticsSnapshot! Pipeline, System.TimeSpan? AvSyncDrift, bool LoopStalled = false, System.TimeSpan? LoopOverrun = null, int SessionGeneration = 0, FrameFlow.Media.BufferedRange? BufferedRange = null) -> void
 FrameFlow.Playback.Diagnostics.PlaybackDiagnosticsSnapshot.Position.get -> System.TimeSpan
 FrameFlow.Playback.Diagnostics.PlaybackDiagnosticsSnapshot.Position.init -> void
 FrameFlow.Playback.Diagnostics.PlaybackDiagnosticsSnapshot.RepeatMode.get -> FrameFlow.Media.RepeatMode
@@ -224,6 +227,21 @@ FrameFlow.Playback.PlaylistTransition.Timeline.get -> FrameFlow.Graph.TimelineId
 FrameFlow.Playback.PlaylistTransition.Timeline.init -> void
 FrameFlow.Playback.PlaylistTransition.Wrapped.get -> bool
 FrameFlow.Playback.PlaylistTransition.Wrapped.init -> void
+FrameFlow.Playback.ReconnectOptions
+FrameFlow.Playback.ReconnectOptions.BackoffMultiplier.get -> double
+FrameFlow.Playback.ReconnectOptions.BackoffMultiplier.init -> void
+FrameFlow.Playback.ReconnectOptions.Enabled.get -> bool
+FrameFlow.Playback.ReconnectOptions.Enabled.init -> void
+FrameFlow.Playback.ReconnectOptions.InitialDelay.get -> System.TimeSpan
+FrameFlow.Playback.ReconnectOptions.InitialDelay.init -> void
+FrameFlow.Playback.ReconnectOptions.JitterRatio.get -> double
+FrameFlow.Playback.ReconnectOptions.JitterRatio.init -> void
+FrameFlow.Playback.ReconnectOptions.MaxAttempts.get -> int
+FrameFlow.Playback.ReconnectOptions.MaxAttempts.init -> void
+FrameFlow.Playback.ReconnectOptions.MaxDelay.get -> System.TimeSpan
+FrameFlow.Playback.ReconnectOptions.MaxDelay.init -> void
+FrameFlow.Playback.ReconnectOptions.Validate() -> void
+static FrameFlow.Playback.ReconnectOptions.Default.get -> FrameFlow.Playback.ReconnectOptions!
 FrameFlow.Playback.PlaylistTransitionReason
 FrameFlow.Playback.PlaylistTransitionReason.EndOfItem = 1 -> FrameFlow.Playback.PlaylistTransitionReason
 FrameFlow.Playback.PlaylistTransitionReason.FirstItem = 0 -> FrameFlow.Playback.PlaylistTransitionReason
