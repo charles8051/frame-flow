@@ -101,7 +101,33 @@ public sealed class Mp4MuxerContractTests : MuxerContractTests, IClassFixture<Ff
 {
     public Mp4MuxerContractTests(FfmpegBootstrapFixture _) { }
 
-    protected override bool IsAvailable => TestEnvironment.HasFfmpegSharedLibraries;
+    [RequiresFfmpegFact]
+    public override Task DisposeAsync_BeforeStart_IsIdempotent() =>
+        base.DisposeAsync_BeforeStart_IsIdempotent();
+
+    [RequiresFfmpegFact]
+    public override Task DisposeAsync_AfterStartWithoutComplete_IsIdempotent() =>
+        base.DisposeAsync_AfterStartWithoutComplete_IsIdempotent();
+
+    [RequiresFfmpegFact]
+    public override Task DisposeAsync_AndCompleteAsync_AfterValidLifecycle_AreIdempotent() =>
+        base.DisposeAsync_AndCompleteAsync_AfterValidLifecycle_AreIdempotent();
+
+    [RequiresFfmpegFact]
+    public override Task AddVideoStream_ValidatesEncoderAndLifecycleState() =>
+        base.AddVideoStream_ValidatesEncoderAndLifecycleState();
+
+    [RequiresFfmpegFact]
+    public override Task StartAsync_BeforeAddingStream_ThrowsInvalidOperationException() =>
+        base.StartAsync_BeforeAddingStream_ThrowsInvalidOperationException();
+
+    [RequiresFfmpegFact]
+    public override Task WriteAsync_ValidatesArgumentsAndLifecycle_AndPreservesPacketOwnership() =>
+        base.WriteAsync_ValidatesArgumentsAndLifecycle_AndPreservesPacketOwnership();
+
+    [RequiresFfmpegFact]
+    public override Task PostDispose_OperationsThrowObjectDisposedException() =>
+        base.PostDispose_OperationsThrowObjectDisposedException();
 
     protected override ValueTask<MuxerFixture> CreateFixtureAsync()
     {

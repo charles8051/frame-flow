@@ -46,29 +46,20 @@ public abstract class MuxerContractTests
         }
     }
 
-    /// <summary>Whether the underlying muxer/codec backend is available in this environment.</summary>
-    protected virtual bool IsAvailable => true;
-
     /// <summary>Creates a fresh fixture for one contract test.</summary>
     protected abstract ValueTask<MuxerFixture> CreateFixtureAsync();
 
     [Fact]
-    public async Task DisposeAsync_BeforeStart_IsIdempotent()
+    public virtual async Task DisposeAsync_BeforeStart_IsIdempotent()
     {
-        if (!IsAvailable)
-            return;
-
         await using var fixture = await CreateFixtureAsync();
         await fixture.Muxer.DisposeAsync();
         await fixture.Muxer.DisposeAsync();
     }
 
     [Fact]
-    public async Task DisposeAsync_AfterStartWithoutComplete_IsIdempotent()
+    public virtual async Task DisposeAsync_AfterStartWithoutComplete_IsIdempotent()
     {
-        if (!IsAvailable)
-            return;
-
         await using var fixture = await CreateFixtureAsync();
         fixture.Muxer.AddVideoStream(fixture.OpenEncoder);
         await fixture.Muxer.StartAsync();
@@ -78,11 +69,8 @@ public abstract class MuxerContractTests
     }
 
     [Fact]
-    public async Task DisposeAsync_AndCompleteAsync_AfterValidLifecycle_AreIdempotent()
+    public virtual async Task DisposeAsync_AndCompleteAsync_AfterValidLifecycle_AreIdempotent()
     {
-        if (!IsAvailable)
-            return;
-
         await using var fixture = await CreateFixtureAsync();
         int streamIndex = fixture.Muxer.AddVideoStream(fixture.OpenEncoder);
         Assert.True(streamIndex >= 0);
@@ -98,11 +86,8 @@ public abstract class MuxerContractTests
     }
 
     [Fact]
-    public async Task AddVideoStream_ValidatesEncoderAndLifecycleState()
+    public virtual async Task AddVideoStream_ValidatesEncoderAndLifecycleState()
     {
-        if (!IsAvailable)
-            return;
-
         await using var fixture = await CreateFixtureAsync();
 
         Assert.Throws<ArgumentNullException>(() => fixture.Muxer.AddVideoStream(null!));
@@ -115,21 +100,15 @@ public abstract class MuxerContractTests
     }
 
     [Fact]
-    public async Task StartAsync_BeforeAddingStream_ThrowsInvalidOperationException()
+    public virtual async Task StartAsync_BeforeAddingStream_ThrowsInvalidOperationException()
     {
-        if (!IsAvailable)
-            return;
-
         await using var fixture = await CreateFixtureAsync();
         await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Muxer.StartAsync().AsTask());
     }
 
     [Fact]
-    public async Task WriteAsync_ValidatesArgumentsAndLifecycle_AndPreservesPacketOwnership()
+    public virtual async Task WriteAsync_ValidatesArgumentsAndLifecycle_AndPreservesPacketOwnership()
     {
-        if (!IsAvailable)
-            return;
-
         await using var fixture = await CreateFixtureAsync();
         using var packet = fixture.CreatePacket(0);
 
@@ -150,11 +129,8 @@ public abstract class MuxerContractTests
     }
 
     [Fact]
-    public async Task PostDispose_OperationsThrowObjectDisposedException()
+    public virtual async Task PostDispose_OperationsThrowObjectDisposedException()
     {
-        if (!IsAvailable)
-            return;
-
         await using var fixture = await CreateFixtureAsync();
         using var packet = fixture.CreatePacket(0);
         await fixture.Muxer.DisposeAsync();
