@@ -471,6 +471,8 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
     // "re-evaluate", not an error.
     private CancellationTokenSource _recheck = new();
     private bool _recheckDisposed;
+    private int _activeFlushes;
+    private TaskCompletionSource? _flushesDrained;
 
     // Cancelled first thing in the dispose: it wakes a producer waiting for room in the ring, and
     // is the token the delivery loop was started with, so the loop's cancellation is as prompt.
@@ -850,6 +852,8 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
             }
         }
 
+        // Read Pts before admitting transfers frame ownership to the buffer (#820).
+        var pts = frame.Pts;
         bool admitted;
         bool floorSpent;
         bool disposed;
@@ -891,8 +895,8 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
         if (floorSpent)
         {
             if (droppedThisSeek > 0)
-                LogDroppedBeforeTarget(_logger, droppedThisSeek, frame.Pts.TotalSeconds);
-            reachedAt?.TrySetResult(frame.Pts);
+                LogDroppedBeforeTarget(_logger, droppedThisSeek, pts.TotalSeconds);
+            reachedAt?.TrySetResult(pts);
         }
 
         _arrival.Set();
@@ -923,6 +927,7 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
             {
                 toDispose = new List<IVideoFrame>(_buffer.Count);
                 _buffer.DrainInto(toDispose);
+                _activeFlushes++;
             }
             _arrival.Reset();
             TriggerRecheckLocked();
@@ -930,10 +935,21 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
 
         if (toDispose is not null)
         {
-            foreach (var f in toDispose)
-                f.Dispose();
-            if (!_dispose.HasBegun)
-                _space.Release(toDispose.Count);
+            try
+            {
+                foreach (var f in toDispose)
+                    f.Dispose();
+                if (!_dispose.HasBegun)
+                    _space.Release(toDispose.Count);
+            }
+            finally
+            {
+                lock (_gate)
+                {
+                    if (--_activeFlushes == 0)
+                        _flushesDrained?.TrySetResult();
+                }
+            }
         }
     }
 
@@ -2023,11 +2039,16 @@ internal sealed partial class ClockSelectVideoSink : IVideoSink
             .ConfigureAwait(false);
         var faults = await stopping.ConfigureAwait(false);
 
+        Task? flushWait = null;
         lock (_gate)
         {
             _recheckDisposed = true;
             _recheck.Dispose();
+            if (_activeFlushes > 0)
+                flushWait = (_flushesDrained ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
         }
+        if (flushWait is not null)
+            await flushWait.ConfigureAwait(false);
 
         WorkScope.ThrowIfAny(faults);
     }
