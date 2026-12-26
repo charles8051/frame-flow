@@ -17,13 +17,13 @@ namespace FrameFlow.Media;
 /// ends. Only its end lets it go. Once the scope is stopped, it starts nothing.
 /// </para>
 /// <para>
-/// <b>Stop.</b> <see cref="StopAsync"/> cancels the work, waits for every piece of it to end, and
+/// <b>Stop.</b> <see cref="StopAsync(CancellationToken)"/> cancels the work, waits for every piece of it to end, and
 /// returns the faults it ended with that no stop has returned yet: every fault but a cancellation
 /// the work was asked for, each once. The caller's token abandons only the caller's wait. The work
 /// stays held and cancelled, and the next stop waits for it and returns its faults.
 /// </para>
 /// <para>
-/// Work must not await its own scope's <see cref="StopAsync"/>: the stop waits for the work, which
+/// Work must not await its own scope's <see cref="StopAsync(CancellationToken)"/>: the stop waits for the work, which
 /// would be waiting for the stop, and neither would end until that wait is abandoned.
 /// </para>
 /// <para>
@@ -162,6 +162,35 @@ internal sealed class WorkScope
             (_ledger, var faults) = _ledger.TakeFaults();
             return faults;
         }
+    }
+
+    /// <summary>
+    /// Cancels the work, waits for every piece of it to end, logs once through
+    /// <paramref name="warn"/> if the wait exceeds <paramref name="warnAfter"/>, and returns the
+    /// faults it ended with (#822).
+    /// </summary>
+    public Task<IReadOnlyList<WorkFault>> StopAsync(
+        TimeSpan warnAfter,
+        TimeProvider timeProvider,
+        Action warn,
+        CancellationToken cancellationToken = default
+    ) => AwaitStopAsync(StopAsync(cancellationToken), warnAfter, timeProvider, warn);
+
+    /// <summary>
+    /// Waits for an already-started stop task, calling <paramref name="warn"/> once if it exceeds
+    /// <paramref name="warnAfter"/>, and returns the faults the stop collected (#822).
+    /// </summary>
+    public static async Task<IReadOnlyList<WorkFault>> AwaitStopAsync(
+        Task<IReadOnlyList<WorkFault>> stopping,
+        TimeSpan warnAfter,
+        TimeProvider timeProvider,
+        Action warn
+    )
+    {
+        await SlowWorkWarning
+            .AwaitAsync(stopping, warnAfter, timeProvider, warn)
+            .ConfigureAwait(false);
+        return await stopping.ConfigureAwait(false);
     }
 
     /// <summary>

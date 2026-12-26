@@ -547,6 +547,7 @@ What is left:
   stall raised again.
 - #720: MotionClip's encoder sink and recorder still return at once on a second dispose.
 - #737: no Release leg generates the test corpus.
+- `FanOutVideoSink.DisposeAsync` and `WallClockSource.DisposeAsync` intentionally keep an `Interlocked` single-dispose fast path rather than `DisposeOnce` (#822).
 
 ## Consequences
 
@@ -558,8 +559,7 @@ What is left:
 - The run number, ADR-0084's timeline guarantee and ADR-0085's claim release become true by
   construction instead of by convention.
 - A scrub costs one unwind and one seek, however many seeks it superseded.
-- One disposal contract replaces ten mechanisms. A second dispose waits and sees the same outcome
-  everywhere.
+- One disposal contract (`DisposeOnce`, with `FanOutVideoSink` and `WallClockSource` retaining their `Interlocked` fast path) replaces ten mechanisms. A second dispose waits and sees the same outcome everywhere.
 - No loop ends silently.
 - Ordering defects become rig tests instead of native crashes found by reading code.
 

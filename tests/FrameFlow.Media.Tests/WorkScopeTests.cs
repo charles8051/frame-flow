@@ -3,6 +3,7 @@
 
 using System.Collections.Concurrent;
 using FrameFlow.Media.Core;
+using Microsoft.Extensions.Time.Testing;
 
 namespace FrameFlow.Media.Tests;
 
@@ -396,6 +397,127 @@ public sealed class WorkScopeTests
 
         await cancelling.WaitAsync(Bound);
         Assert.Empty(await scope.StopAsync().WaitAsync(Bound));
+    }
+
+    // ─── Stop-with-warning & FaultCollector (#822) ──────────────────
+
+    [Fact]
+    public async Task StopAsync_WithWarning_WarnsOnceWhenSlow_AndReturnsFaults()
+    {
+        var scope = new WorkScope();
+        var started = Signal();
+        var release = Signal();
+        var expected = new InvalidOperationException("work failed");
+
+        Assert.True(scope.TryStart("slow-job", async _ =>
+        {
+            started.TrySetResult();
+            await release.Task;
+            throw expected;
+        }));
+        await started.Task.WaitAsync(Bound);
+
+        var time = new FakeTimeProvider();
+        var warned = Signal();
+        var warnings = 0;
+        var stopping = scope.StopAsync(
+            TimeSpan.FromSeconds(5),
+            time,
+            () =>
+            {
+                Interlocked.Increment(ref warnings);
+                warned.TrySetResult();
+            }
+        );
+
+        time.Advance(TimeSpan.FromSeconds(5));
+        await warned.Task.WaitAsync(Bound);
+        Assert.Equal(1, Volatile.Read(ref warnings));
+
+        time.Advance(TimeSpan.FromSeconds(10));
+        release.TrySetResult();
+        var faults = await stopping.WaitAsync(Bound);
+
+        Assert.Equal(1, Volatile.Read(ref warnings));
+        Assert.Equal([new WorkFault("slow-job", expected)], faults);
+    }
+
+    [Fact]
+    public async Task StopAsync_WithWarning_DoesNotWarnWhenFast()
+    {
+        var scope = new WorkScope();
+        var time = new FakeTimeProvider();
+        var warnings = 0;
+
+        var faults = await scope
+            .StopAsync(TimeSpan.FromSeconds(5), time, () => Interlocked.Increment(ref warnings))
+            .WaitAsync(Bound);
+
+        Assert.Empty(faults);
+        Assert.Equal(0, Volatile.Read(ref warnings));
+    }
+
+    [Fact]
+    public void FaultCollector_Empty_DoesNotThrowOrAllocateException()
+    {
+        var collector = new FaultCollector();
+
+        Assert.False(collector.HasFaults);
+        Assert.Null(collector.ToException());
+        collector.ThrowIfAny("unused");
+    }
+
+    [Fact]
+    public void FaultCollector_SingleFault_ReturnsAndRethrowsSameInstance()
+    {
+        var collector = new FaultCollector();
+        var err = new InvalidOperationException("boom");
+
+        collector.Add(err);
+
+        Assert.True(collector.HasFaults);
+        Assert.Same(err, collector.ToException("ignored for single"));
+        var thrown = Assert.Throws<InvalidOperationException>(() => collector.ThrowIfAny("ignored for single"));
+        Assert.Same(err, thrown);
+    }
+
+    [Fact]
+    public async Task FaultCollector_RunAndRunAsync_CaptureAllAndAggregateWithMessage()
+    {
+        var collector = new FaultCollector();
+        var e1 = new InvalidOperationException("sync");
+        var e2 = new InvalidOperationException("task");
+        var e3 = new InvalidOperationException("valuetask");
+        var e4 = new InvalidOperationException("workfault");
+        var steps = new List<string>();
+
+        collector.Run(() =>
+        {
+            steps.Add("sync");
+            throw e1;
+        });
+        await collector.RunAsync(async Task () =>
+        {
+            await Task.Yield();
+            steps.Add("task");
+            throw e2;
+        });
+        await collector.RunAsync(async ValueTask () =>
+        {
+            await Task.Yield();
+            steps.Add("valuetask");
+            throw e3;
+        });
+        collector.AddRange([new WorkFault("job", e4)]);
+
+        Assert.Equal(["sync", "task", "valuetask"], steps);
+
+        var defaultAggregate = Assert.IsType<AggregateException>(collector.ToException());
+        Assert.Equal([e1, e2, e3, e4], defaultAggregate.InnerExceptions);
+
+        var customAggregate = Assert.Throws<AggregateException>(() => collector.ThrowIfAny("Teardown failed."));
+        Assert.StartsWith("Teardown failed.", customAggregate.Message, StringComparison.Ordinal);
+        Assert.Equal([e1, e2, e3, e4], customAggregate.InnerExceptions);
     }
 
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);

@@ -646,7 +646,7 @@ public sealed class MediaPass : IAsyncDisposable
         lock (_lifecycleLock)
             (_lifecycle, teardown) = _lifecycle.Dispose();
 
-        List<Exception> failures = [];
+        var failures = new FaultCollector();
         try
         {
             await EndRunAsync(inFlight: teardown == PassTeardown.AfterTheRun, failures).ConfigureAwait(false);
@@ -667,7 +667,7 @@ public sealed class MediaPass : IAsyncDisposable
             }
         }
 
-        WorkScope.ThrowIfAny(failures);
+        failures.ThrowIfAny();
     }
 
     /// <summary>
@@ -675,7 +675,7 @@ public sealed class MediaPass : IAsyncDisposable
     /// a fault the run ends with when it was in flight as the dispose began. Adds to
     /// <paramref name="failures"/> what the scope's stop returns.
     /// </summary>
-    private async Task EndRunAsync(bool inFlight, List<Exception> failures)
+    private async Task EndRunAsync(bool inFlight, FaultCollector failures)
     {
         if (inFlight)
             _logger.LogDebug("A pass disposed during its run cancels the run and waits for it to end.");
@@ -685,12 +685,10 @@ public sealed class MediaPass : IAsyncDisposable
         // such as a cancellation callback that threw, is the dispose's to throw (decision 3.4).
         // The cancellation's callbacks, the run's own unwinding among them, run on the thread pool
         // rather than on the caller's thread.
-        var stopping = _work.StopAsync();
-        await SlowWorkWarning
-            .AwaitAsync(stopping, DisposeWarningInterval, TimeProvider, WarnRunNotEnded)
+        var faults = await _work
+            .StopAsync(DisposeWarningInterval, TimeProvider, WarnRunNotEnded)
             .ConfigureAwait(false);
-        foreach (var fault in await stopping.ConfigureAwait(false))
-            failures.Add(fault.Error);
+        failures.AddRange(faults);
 
         // The scope has let the run go, so it has reported how it ended.
         if (inFlight && await _runEnded.Task.ConfigureAwait(false) is { } failure and not OperationCanceledException)
@@ -714,7 +712,7 @@ public sealed class MediaPass : IAsyncDisposable
     /// packet it holds, then the decoders, then the demux session. Each runs whatever the one
     /// before it threw, and what they threw is added to <paramref name="failures"/>.
     /// </summary>
-    private async ValueTask FreeAsync(List<Exception> failures)
+    private async ValueTask FreeAsync(FaultCollector failures)
     {
         await FreeAsync(Step.DisposingPipeline, _pipeline, failures).ConfigureAwait(false);
         if (_videoDecoder is not null)
@@ -729,24 +727,9 @@ public sealed class MediaPass : IAsyncDisposable
     /// throws to <paramref name="failures"/>. A step's callback that throws does not keep the
     /// resource from being freed.
     /// </summary>
-    private async ValueTask FreeAsync(Step step, IAsyncDisposable resource, List<Exception> failures)
+    private async ValueTask FreeAsync(Step step, IAsyncDisposable resource, FaultCollector failures)
     {
-        try
-        {
-            Take(step);
-        }
-        catch (Exception ex)
-        {
-            failures.Add(ex);
-        }
-
-        try
-        {
-            await resource.DisposeAsync().ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            failures.Add(ex);
-        }
+        failures.Run(() => Take(step));
+        await failures.RunAsync(() => resource.DisposeAsync()).ConfigureAwait(false);
     }
 }
