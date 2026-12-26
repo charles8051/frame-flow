@@ -1,10 +1,10 @@
 // Copyright 2026 Charles Lee
 // SPDX-License-Identifier: AGPL-3.0-only
 
-using FrameFlow.Decoding.Internal;
 using FrameFlow.Media;
 using FrameFlow.Media.Core;
 using FrameFlow.Media.Diagnostics;
+using FrameFlow.Native.Internal;
 using FrameFlow.Native.Interop;
 
 namespace FrameFlow.Video;
@@ -65,9 +65,27 @@ internal sealed unsafe class SwScaleVideoConverter : IVideoConverter
             );
         }
 
-        EnsureSwsContext(srcWidth, srcHeight, srcFormat, dstWidth, dstHeight, dstFormat);
-
         var cpuData = source.ToCpu();
+
+        // Identity fast path: avoid creating or running SwsContext when format and dimensions match,
+        // while still allocating a distinct CpuVideoFrame and recording OperatorConvert (ADR-0081).
+        if (srcFormat == dstFormat && srcWidth == dstWidth && srcHeight == dstHeight)
+        {
+            return CpuVideoFrame.Create(
+                dstFormat,
+                dstWidth,
+                dstHeight,
+                source.Pts,
+                source.Duration,
+                source.Timeline,
+                cpuData,
+                static (planes, src) => CopyPackedIdentity(planes, src),
+                sampleAspectRatio: source.SampleAspectRatio,
+                rotation: source.Rotation
+            );
+        }
+
+        EnsureSwsContext(srcWidth, srcHeight, srcFormat, dstWidth, dstHeight, dstFormat);
 
         // The output is a single packed plane, 4 bpp for both Bgra32 and
         // Rgba32, tightly packed: the factory's layout, which avoids
@@ -88,6 +106,24 @@ internal sealed unsafe class SwScaleVideoConverter : IVideoConverter
                 source.SampleAspectRatio, srcWidth, srcHeight, dstWidth, dstHeight),
             rotation: source.Rotation
         );
+    }
+
+    private static void CopyPackedIdentity(CpuVideoFramePlanes planes, CpuFrameData source)
+    {
+        var srcSpan = source.PlaneY.Span;
+        var dstSpan = planes.Y;
+        if (source.StrideY == planes.StrideY && srcSpan.Length >= dstSpan.Length)
+        {
+            srcSpan[..dstSpan.Length].CopyTo(dstSpan);
+        }
+        else
+        {
+            int rowBytes = Math.Min(source.StrideY, planes.StrideY);
+            for (int row = 0; row < planes.Height; row++)
+                srcSpan.Slice(row * source.StrideY, rowBytes).CopyTo(dstSpan.Slice(row * planes.StrideY, rowBytes));
+        }
+
+        FrameCopyMetrics.Record(FrameCopySite.OperatorConvert);
     }
 
     private static unsafe void ScaleInto(
@@ -127,7 +163,8 @@ internal sealed unsafe class SwScaleVideoConverter : IVideoConverter
             srcHeight,
             planes.Y,
             planes.Width,
-            planes.StrideY
+            planes.StrideY,
+            bytesPerPixel: 4
         );
 
         if (rowsWritten <= 0)
@@ -211,9 +248,36 @@ internal sealed unsafe class SwScaleVideoConverter : IVideoConverter
             );
         }
 
+        if (IsYuvFormat(srcFormat) && (dstFormat is PixelFormat.Bgra32 or PixelFormat.Rgba32))
+        {
+            var ycbcr = YcbcrMatrices.Unsignalled(srcHeight);
+            int swsCs = ycbcr == YcbcrMatrix.Bt709 ? 1 /* SWS_CS_ITU709 */ : 5 /* SWS_CS_ITU601 */;
+            nint coefficients = FFSwScale.sws_getCoefficients(swsCs);
+            int rc = FFSwScale.sws_setColorspaceDetails(
+                ctx,
+                coefficients,
+                0,
+                FFSwScale.sws_getCoefficients(FFSwScale.SwsCsDefault),
+                0,
+                0,
+                1 << 16,
+                1 << 16
+            );
+            if (rc < 0)
+            {
+                FFSwScale.sws_freeContext(ctx);
+                throw new InvalidOperationException(
+                    $"sws_setColorspaceDetails failed ({rc}) for {srcWidth}x{srcHeight} {srcFormat} -> {dstFormat}."
+                );
+            }
+        }
+
         _sws = new SwsContextHandle(ctx);
         _configKey = requested;
     }
+
+    private static bool IsYuvFormat(PixelFormat format) =>
+        format is PixelFormat.Yuv420P or PixelFormat.Nv12 or PixelFormat.Yuyv422 or PixelFormat.Uyvy422;
 
     private static int MapToAvPixelFormat(PixelFormat format) =>
         format switch
@@ -224,6 +288,9 @@ internal sealed unsafe class SwScaleVideoConverter : IVideoConverter
             PixelFormat.Nv12 => FFSwScale.AvPixFmtNv12,
             PixelFormat.Yuyv422 => FFSwScale.AvPixFmtYuyv422,
             PixelFormat.Uyvy422 => FFSwScale.AvPixFmtUyvy422,
+            PixelFormat.P010 => throw new NotSupportedException(
+                "PixelFormat.P010 is GPU-only and cannot be converted with SwScaleVideoConverter; read back to Bgra32 instead."
+            ),
             _ => throw new ArgumentException(
                 $"Pixel format {format} is not mapped to an AVPixelFormat.",
                 nameof(format)

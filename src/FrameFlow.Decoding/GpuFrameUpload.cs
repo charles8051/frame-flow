@@ -42,6 +42,9 @@ internal sealed unsafe class GpuFrameUpload
     private int _poolHeight;
     private SwsContextHandle? _sws;
     private (int Width, int Height, int Format) _swsKey;
+    private FrameHandle? _stagingFrame;
+    private int _stagingWidth;
+    private int _stagingHeight;
 
     public GpuFrameUpload(HardwareDevice device)
     {
@@ -70,16 +73,7 @@ internal sealed unsafe class GpuFrameUpload
         int width = frame.Width, height = frame.Height;
         EnsurePool(width, height);
 
-        nint software = FFAvUtil.av_frame_alloc();
-        if (software == nint.Zero)
-            throw new InvalidOperationException("av_frame_alloc returned null.");
-        using var softwareHandle = new FrameHandle(software);
-
-        ref AVFrame target = ref Unsafe.AsRef<AVFrame>((void*)software);
-        target.format = FFSwScale.AvPixFmtNv12;
-        target.width = _poolWidth;
-        target.height = _poolHeight;
-        Check(FFAvUtil.av_frame_get_buffer(software, 0), "av_frame_get_buffer");
+        nint software = EnsureStagingFrame(_poolWidth, _poolHeight);
         ConvertToNv12(cpu, frame.Format, width, height, software);
 
         nint hardware = FFAvUtil.av_frame_alloc();
@@ -87,8 +81,8 @@ internal sealed unsafe class GpuFrameUpload
             throw new InvalidOperationException("av_frame_alloc returned null.");
         try
         {
-            Check(FFAvUtil.av_hwframe_get_buffer(_pool!.DangerousGetHandle(), hardware, 0), "av_hwframe_get_buffer");
-            Check(FFAvUtil.av_hwframe_transfer_data(hardware, software, 0), "av_hwframe_transfer_data");
+            CheckDevice(FFAvUtil.av_hwframe_get_buffer(_pool!.DangerousGetHandle(), hardware, 0), "av_hwframe_get_buffer");
+            CheckDevice(FFAvUtil.av_hwframe_transfer_data(hardware, software, 0), "av_hwframe_transfer_data");
             FrameCopyMetrics.Record(FrameCopySite.Upload);
 
             // Tag the surface with what ConvertToNv12 wrote. An untagged frame converts by its size
@@ -142,7 +136,7 @@ internal sealed unsafe class GpuFrameUpload
             context->height = poolHeight;
             // Zero surfaces up front: the pool allocates one when every surface it has is held.
             context->initial_pool_size = 0;
-            Check(FFAvUtil.av_hwframe_ctx_init(pool), "av_hwframe_ctx_init");
+            CheckDevice(FFAvUtil.av_hwframe_ctx_init(pool), "av_hwframe_ctx_init");
         }
         catch
         {
@@ -240,6 +234,66 @@ internal sealed unsafe class GpuFrameUpload
             PixelFormat.Uyvy422 => FFSwScale.AvPixFmtUyvy422,
             _ => throw new NotSupportedException($"A {format} frame has no conversion to NV12 here."),
         };
+
+    private nint EnsureStagingFrame(int poolWidth, int poolHeight)
+    {
+        if (_stagingFrame is not null && _stagingWidth == poolWidth && _stagingHeight == poolHeight)
+        {
+            nint existing = _stagingFrame.DangerousGetHandle();
+            Check(FFAvUtil.av_frame_make_writable(existing), "av_frame_make_writable");
+            return existing;
+        }
+
+        nint software = FFAvUtil.av_frame_alloc();
+        if (software == nint.Zero)
+            throw new InvalidOperationException("av_frame_alloc returned null.");
+
+        var handle = new FrameHandle(software);
+        try
+        {
+            ref AVFrame target = ref Unsafe.AsRef<AVFrame>((void*)software);
+            target.format = FFSwScale.AvPixFmtNv12;
+            target.width = poolWidth;
+            target.height = poolHeight;
+            Check(FFAvUtil.av_frame_get_buffer(software, 0), "av_frame_get_buffer");
+        }
+        catch
+        {
+            handle.Dispose();
+            throw;
+        }
+
+        _stagingFrame?.Dispose();
+        _stagingFrame = handle;
+        _stagingWidth = poolWidth;
+        _stagingHeight = poolHeight;
+        return software;
+    }
+
+    private void CheckDevice(int result, string call)
+    {
+        if (result >= 0)
+            return;
+
+        nint device = _device.Borrow();
+        int reason;
+        try
+        {
+            reason = DeviceRemovedReason.ProbeAndReport(device, _device.Backend, _device);
+        }
+        finally
+        {
+            FFAvUtil.av_buffer_unref(ref device);
+        }
+
+        if (DeviceLostException.IsDeviceLostCode(reason))
+            throw new DeviceLostException(
+                $"Hardware device ({_device.Backend}) was lost during {call} (0x{reason:X8}).",
+                reason
+            );
+
+        throw new InvalidOperationException($"{call} failed with code {result}.");
+    }
 
     private static void Check(int result, string call)
     {

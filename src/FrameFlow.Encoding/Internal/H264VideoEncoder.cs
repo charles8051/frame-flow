@@ -125,9 +125,18 @@ internal sealed class H264VideoEncoder : IVideoEncoder, INativeVideoEncoder, IEn
         if (_flushed)
             throw new InvalidOperationException("Cannot encode after Flush().");
 
+        if (frame.Format != PixelFormat.Bgra32)
+        {
+            throw new NotSupportedException(
+                $"H264VideoEncoder requires PixelFormat.Bgra32 frames, received {frame.Format}."
+            );
+        }
+
         CpuFrameData cpu =
             frame.AsCpu()
-            ?? frame.ToCpu();
+            ?? throw new NotSupportedException(
+                $"H264VideoEncoder requires CPU-resident Bgra32 frames, received {frame.MemoryDomain}."
+            );
 
         if (!_opened)
             Open(cpu.Width, cpu.Height);

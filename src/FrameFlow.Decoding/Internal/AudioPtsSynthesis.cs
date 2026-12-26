@@ -70,8 +70,11 @@ internal static class AudioPtsSynthesis
     )
     {
         TimeSpan pts = PtsFor(state, hasValidPts, framePts, timeBaseNum, timeBaseDen, targetSampleRate);
-        var next = new PtsSynthesisState(state.AccumulatedSamples + outputSamplesPerChannel);
-        return new PtsSynthesisResult(pts, next, UsedSynthetic: !hasValidPts);
+        int advance = Math.Max(outputSamplesPerChannel, 0);
+        long nextSamples = state.AccumulatedSamples > long.MaxValue - advance
+            ? long.MaxValue
+            : state.AccumulatedSamples + advance;
+        return new PtsSynthesisResult(pts, new PtsSynthesisState(nextSamples), UsedSynthetic: !hasValidPts);
     }
 
     /// <summary>
@@ -86,10 +89,20 @@ internal static class AudioPtsSynthesis
         int timeBaseNum,
         int timeBaseDen,
         int targetSampleRate
-    ) =>
-        hasValidPts
-            ? TimeSpan.FromSeconds((double)framePts * timeBaseNum / timeBaseDen)
-            // Synthesise from the count accumulated BEFORE this frame's samples are added,
-            // so the first PTS-less frame lands at t=0.
-            : TimeSpan.FromSeconds((double)state.AccumulatedSamples / targetSampleRate);
+    )
+    {
+        if (hasValidPts && timeBaseDen > 0)
+        {
+            Int128 ticks = (Int128)framePts * timeBaseNum * TimeSpan.TicksPerSecond / timeBaseDen;
+            return TimeSpan.FromTicks((long)Int128.Clamp(ticks, long.MinValue, long.MaxValue));
+        }
+
+        if (targetSampleRate <= 0)
+            return TimeSpan.Zero;
+
+        // Synthesise from the count accumulated BEFORE this frame's samples are added,
+        // so the first PTS-less frame lands at t=0.
+        Int128 synthTicks = (Int128)state.AccumulatedSamples * TimeSpan.TicksPerSecond / targetSampleRate;
+        return TimeSpan.FromTicks((long)Int128.Clamp(synthTicks, long.MinValue, long.MaxValue));
+    }
 }

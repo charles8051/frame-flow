@@ -169,24 +169,70 @@ public sealed partial class FanOutVideoSink : IVideoSink, IClaimForwardingSink, 
     /// frame and calls no target (ADR-0085, decision 4).
     /// </remarks>
     /// <exception cref="AggregateException">More than one target threw, not all of them cancelled.</exception>
-    public async ValueTask PresentAsync(IVideoFrame frame, CancellationToken ct)
+    public ValueTask PresentAsync(IVideoFrame frame, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(frame);
         if (Volatile.Read(ref _disposed) != 0)
         {
             frame.Dispose();
-            return;
+            return ValueTask.CompletedTask;
         }
 
         var pts = frame.Pts;
         List<Exception>? thrown = null;
+        var targets = _targets;
+        for (int i = 0; i < targets.Length; i++)
+        {
+            ValueTask vt;
+            try
+            {
+                vt = targets[i].PresentAsync(frame, ct);
+            }
+            catch (Exception ex)
+            {
+                (thrown ??= []).Add(ex);
+                continue;
+            }
+
+            if (!vt.IsCompletedSuccessfully)
+                return PresentAsyncSlow(frame, pts, i, vt, thrown, ct);
+        }
+
+        // All targets completed synchronously — avoid allocating an async state machine.
+        frame.Dispose();
+        if (thrown is null)
+            _telemetry.RecordPresented(pts);
+        else
+            Throw(thrown);
+        return ValueTask.CompletedTask;
+    }
+
+    private async ValueTask PresentAsyncSlow(
+        IVideoFrame frame,
+        TimeSpan pts,
+        int index,
+        ValueTask pending,
+        List<Exception>? thrown,
+        CancellationToken ct
+    )
+    {
         try
         {
-            foreach (var target in _targets)
+            try
+            {
+                await pending.ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                (thrown ??= []).Add(ex);
+            }
+
+            var targets = _targets;
+            for (int i = index + 1; i < targets.Length; i++)
             {
                 try
                 {
-                    await target.PresentAsync(frame, ct).ConfigureAwait(false);
+                    await targets[i].PresentAsync(frame, ct).ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {
@@ -239,6 +285,8 @@ public sealed partial class FanOutVideoSink : IVideoSink, IClaimForwardingSink, 
     /// <remarks>Passed on to every target that wants it, as each one's frames are.</remarks>
     void IPlaybackClockObserver.OnPlaybackClock(bool running)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
         foreach (var target in _targets)
             (target.Sink as IPlaybackClockObserver)?.OnPlaybackClock(running);
     }
