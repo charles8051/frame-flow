@@ -111,8 +111,7 @@ public sealed class D3D12ImageToTensorTests
 
             // The CPU stage reads swscale's BGRA, quantised to 8 bits, and its chroma upsampling
             // differs from the shader's nearest block on colour edges: about 2% of values here,
-            // which is why the tail is not checked. With the wrong matrix (BT.709 on untagged SD),
-            // differences exceed the mean/p95 bounds below.
+            // which is why the tail is not checked.
             differences.Sort();
             float mean = differences.Average();
             float p95 = differences[(int)(0.95 * (differences.Count - 1))];
