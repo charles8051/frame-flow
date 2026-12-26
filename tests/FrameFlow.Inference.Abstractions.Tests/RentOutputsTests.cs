@@ -137,16 +137,29 @@ public sealed class RentOutputsTests
     [Fact]
     public void ATensorThatThrowsOnDispose_DoesNotStopTheRest()
     {
+        // CpuTensor<T> follows ADR-0080 (over-release is recorded rather than throwing), so use a
+        // stub tensor whose Dispose throws to exercise SessionOutputs.Dispose aggregation.
         using var pool = new CpuTensorPool();
-        var first = pool.Rent<float>(new TensorShape(1));
         var second = pool.Rent<float>(new TensorShape(1));
-        var outputs = new SessionOutputs<CpuTensor<float>>([new("a", first), new("b", second)]);
-        first.Dispose();
+        var outputs = new SessionOutputs<ICpuTensor>([new("a", new ThrowingCpuTensor()), new("b", second)]);
 
         var error = Assert.Throws<AggregateException>(outputs.Dispose);
 
-        Assert.IsType<ObjectDisposedException>(Assert.Single(error.InnerExceptions));
+        Assert.IsType<InvalidOperationException>(Assert.Single(error.InnerExceptions));
         Assert.Equal(0, pool.Outstanding);
+    }
+
+    private sealed class ThrowingCpuTensor : ICpuTensor
+    {
+        public DType Dtype => DType.Float32;
+        public TensorShape Shape => new(1);
+        public FrameMemoryDomain MemoryDomain => FrameMemoryDomain.Cpu;
+        public long ByteCount => sizeof(float);
+        public ReadOnlyMemory<byte> Bytes => ReadOnlyMemory<byte>.Empty;
+
+        public ITensor AddRef() => this;
+
+        public void Dispose() => throw new InvalidOperationException("dispose failed");
     }
 
     [Fact]

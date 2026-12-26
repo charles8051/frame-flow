@@ -1,3 +1,6 @@
+// Exempt from the wall-clock ratchet (ADR-0072, rule 6). Polls real-time audio clock progression during live playback reseat capture.
+#pragma warning disable RS0030
+
 using FrameFlow.Graph;
 using FrameFlow.Media;
 

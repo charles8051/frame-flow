@@ -1,3 +1,6 @@
+// Exempt from the wall-clock ratchet (ADR-0072, rule 6). Waits for real playback progress before seeking and polls seek state completion.
+#pragma warning disable RS0030
+
 using FrameFlow.Integration.Tests.Harness;
 using FrameFlow.Media;
 using FrameFlow.Playback;

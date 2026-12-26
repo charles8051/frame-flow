@@ -264,9 +264,9 @@ public sealed class PlaybackDispatchProtocolTests
         var (controller, session) = NewController();
         await using var _ = controller;
 
-        var states = new List<PlaybackState>();
+        var states = new ConcurrentQueue<PlaybackState>();
         using var sub = controller.PlaybackStateChanged.Subscribe(
-            new Relay<StateTransition<PlaybackState>>(t => states.Add(t.Current))
+            new Relay<StateTransition<PlaybackState>>(t => states.Enqueue(t.Current))
         );
 
         var result = await controller.LoadAsync(new FakeSource());
@@ -309,12 +309,12 @@ public sealed class PlaybackDispatchProtocolTests
         await controller.LoadAsync(new FakeSource());
         await controller.PlayAsync();
 
-        var states = new List<PlaybackState>();
+        var states = new ConcurrentQueue<PlaybackState>();
         var playingAgain = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var watch = controller.PlaybackStateChanged.Subscribe(
             new Relay<StateTransition<PlaybackState>>(t =>
             {
-                states.Add(t.Current);
+                states.Enqueue(t.Current);
                 if (t.Current == PlaybackState.Playing)
                     playingAgain.TrySetResult();
             })
@@ -324,11 +324,13 @@ public sealed class PlaybackDispatchProtocolTests
         session.RaiseRecoverableError(ItemFailure);
         session.RaiseEndOfStream();
         await playingAgain.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        // Projection fires before destination entry actions (#901): drain the dispatch loop.
+        Assert.True((await controller.SetRepeatModeAsync(RepeatMode.Off)).IsSuccess);
 
         Assert.DoesNotContain(PlaybackState.Ended, states);
         Assert.DoesNotContain(PlaybackState.Error, states);
         Assert.Equal(PlaybackState.Playing, controller.State);
-        Assert.Equal(2, session.PlayCalls);
+        Assert.Equal(2, Volatile.Read(ref session.PlayCalls));
     }
 
     [Fact]
@@ -341,12 +343,12 @@ public sealed class PlaybackDispatchProtocolTests
         await controller.PauseAsync();
         var initialized = session.InitializeCalls;
 
-        var states = new List<PlaybackState>();
+        var states = new ConcurrentQueue<PlaybackState>();
         var pausedAgain = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var watch = controller.PlaybackStateChanged.Subscribe(
             new Relay<StateTransition<PlaybackState>>(t =>
             {
-                states.Add(t.Current);
+                states.Enqueue(t.Current);
                 if (t.Current == PlaybackState.Paused)
                     pausedAgain.TrySetResult();
             })
@@ -356,11 +358,13 @@ public sealed class PlaybackDispatchProtocolTests
         session.RaiseRecoverableError(ItemFailure);
         session.RaiseEndOfStream();
         await pausedAgain.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        // Projection fires before destination entry actions (#901): drain the dispatch loop.
+        Assert.True((await controller.SetRepeatModeAsync(RepeatMode.Off)).IsSuccess);
 
         Assert.DoesNotContain(PlaybackState.Ended, states);
         Assert.Equal(PlaybackState.Paused, controller.State);
-        Assert.Equal(initialized + 1, session.InitializeCalls);
-        Assert.Equal(1, session.PlayCalls);
+        Assert.Equal(initialized + 1, Volatile.Read(ref session.InitializeCalls));
+        Assert.Equal(1, Volatile.Read(ref session.PlayCalls));
     }
 
     [Fact]
@@ -995,12 +999,12 @@ public sealed class PlaybackDispatchProtocolTests
         var (controller, session, _) = NewControllerWithFactory(new FakeSession());
         await using var _d = controller;
         await PlayToEndedAsync(controller, session);
-        var states = new List<PlaybackState>();
-        var errors = new List<PlaybackError>();
+        var states = new ConcurrentQueue<PlaybackState>();
+        var errors = new ConcurrentQueue<PlaybackError>();
         using var watch = controller.PlaybackStateChanged.Subscribe(
-            new Relay<StateTransition<PlaybackState>>(t => states.Add(t.Current))
+            new Relay<StateTransition<PlaybackState>>(t => states.Enqueue(t.Current))
         );
-        using var errorWatch = controller.ErrorOccurred.Subscribe(new Relay<PlaybackError>(errors.Add));
+        using var errorWatch = controller.ErrorOccurred.Subscribe(new Relay<PlaybackError>(errors.Enqueue));
         session.InitializeThrows = NoItemOpens();
 
         var play = await controller.PlayAsync();
@@ -1049,12 +1053,12 @@ public sealed class PlaybackDispatchProtocolTests
         await controller.LoadAsync(new FakeSource());
         await controller.PlayAsync();
 
-        var states = new List<PlaybackState>();
+        var states = new ConcurrentQueue<PlaybackState>();
         var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var watch = controller.PlaybackStateChanged.Subscribe(
             new Relay<StateTransition<PlaybackState>>(t =>
             {
-                states.Add(t.Current);
+                states.Enqueue(t.Current);
                 if (t.Current is PlaybackState.Ended or PlaybackState.Error)
                     ended.TrySetResult();
             })
@@ -1065,10 +1069,12 @@ public sealed class PlaybackDispatchProtocolTests
         session.RaiseRecoverableError(ItemFailure);
         session.RaiseEndOfStream();
         await ended.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        // Projection fires before destination entry actions (#901): drain the dispatch loop.
+        Assert.True((await controller.SetRepeatModeAsync(RepeatMode.Off)).IsSuccess);
 
         Assert.DoesNotContain(PlaybackState.Error, states);
         Assert.Equal(PlaybackState.Ended, controller.State);
-        Assert.Equal(2, session.InitializeCalls);
+        Assert.Equal(2, Volatile.Read(ref session.InitializeCalls));
     }
 
     [Fact]

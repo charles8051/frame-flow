@@ -1,4 +1,5 @@
 using FrameFlow.Decoding.Internal;
+using FrameFlow.Tests.Shared;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 
@@ -91,7 +92,7 @@ public sealed class DecodePoolGenerationTests
     [Fact]
     public async Task AWaitWithNoRelease_IsReportedOnceAsAProbableDeadlock_AndKeepsWaiting()
     {
-        var clock = new ArmingClock();
+        var clock = new ArmSignallingTimeProvider();
         var logger = new RecordingLogger();
         var pool = new DecodePoolGeneration(1, size: 20, budget: 1, logger, "D3D11Va");
         pool.AttachFrame();
@@ -127,7 +128,7 @@ public sealed class DecodePoolGenerationTests
     public async Task AWaitWhileTheWatchdogIsSuspended_IsNotReported_UntilAWholeIntervalAfterItResumes()
     {
         // Paused playback: holders keep their frames on purpose, so a long wait is expected.
-        var clock = new ArmingClock();
+        var clock = new ArmSignallingTimeProvider();
         var logger = new RecordingLogger();
         var pool = new DecodePoolGeneration(1, size: 20, budget: 1, logger, "D3D11Va");
         pool.AttachFrame();
@@ -158,7 +159,7 @@ public sealed class DecodePoolGenerationTests
     {
         // Waited 9 s, paused, resumed: the interval that held the pause is discarded, so the
         // report needs another whole interval after the resume.
-        var clock = new ArmingClock();
+        var clock = new ArmSignallingTimeProvider();
         var logger = new RecordingLogger();
         var pool = new DecodePoolGeneration(1, size: 20, budget: 1, logger, "D3D11Va");
         pool.AttachFrame();
@@ -188,7 +189,7 @@ public sealed class DecodePoolGenerationTests
     {
         // A pause and resume that both land as the guard arms its first interval.
         var waiter = new TestWaiter();
-        var clock = new ArmingClock
+        var clock = new ArmSignallingTimeProvider
         {
             OnArmed = armed =>
             {
@@ -263,67 +264,6 @@ public sealed class DecodePoolGenerationTests
         public int PoolWatchdogEpoch => Volatile.Read(ref _epoch);
 
         public void OnPoolWait() => OnWait?.Invoke();
-    }
-
-    /// <summary>
-    /// A fake clock that tells a test when the guard has armed a watchdog interval. Each interval
-    /// is one <c>WaitAsync</c>, which creates one timer, and the timer is armed when
-    /// <see cref="CreateTimer"/> returns.
-    /// </summary>
-    private sealed class ArmingClock : TimeProvider
-    {
-        private readonly FakeTimeProvider _fake = new();
-        private readonly object _gate = new();
-        private readonly List<(int Count, TaskCompletionSource Done)> _waits = [];
-        private int _armed;
-
-        /// <summary>Runs as each interval is armed, with the count so far.</summary>
-        public Action<int>? OnArmed { get; init; }
-
-        public void Advance(TimeSpan delta) => _fake.Advance(delta);
-
-        public override DateTimeOffset GetUtcNow() => _fake.GetUtcNow();
-
-        public override long GetTimestamp() => _fake.GetTimestamp();
-
-        public override long TimestampFrequency => _fake.TimestampFrequency;
-
-        public override TimeZoneInfo LocalTimeZone => _fake.LocalTimeZone;
-
-        public override ITimer CreateTimer(
-            TimerCallback callback,
-            object? state,
-            TimeSpan dueTime,
-            TimeSpan period
-        )
-        {
-            var timer = _fake.CreateTimer(callback, state, dueTime, period);
-            int armed = Interlocked.Increment(ref _armed);
-            OnArmed?.Invoke(armed);
-            lock (_gate)
-            {
-                foreach (var (count, done) in _waits)
-                {
-                    if (armed >= count)
-                        done.TrySetResult();
-                }
-            }
-            return timer;
-        }
-
-        /// <summary>Completes once <paramref name="count"/> intervals have been armed.</summary>
-        public Task Armed(int count)
-        {
-            var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            lock (_gate)
-            {
-                if (Volatile.Read(ref _armed) >= count)
-                    done.TrySetResult();
-                else
-                    _waits.Add((count, done));
-            }
-            return done.Task;
-        }
     }
 
     /// <summary>Records warnings, and raises each one to a waiting test.</summary>

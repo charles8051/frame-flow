@@ -196,17 +196,4 @@ public sealed class MediaGatesTests
 
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
-
-    /// <summary>A clock that stands at zero, where the frames offered here are due.</summary>
-    private sealed class StoppedClock : IClockSource
-    {
-        private readonly TaskCompletionSource _never = new();
-
-        public TimeSpan Latest => TimeSpan.Zero;
-
-        public ValueTask WaitUntilAsync(TimeSpan target, CancellationToken cancellationToken = default) =>
-            target <= TimeSpan.Zero
-                ? ValueTask.CompletedTask
-                : new(_never.Task.WaitAsync(cancellationToken));
-    }
 }

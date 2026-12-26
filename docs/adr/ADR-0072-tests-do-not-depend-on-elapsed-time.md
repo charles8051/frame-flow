@@ -149,9 +149,12 @@ reach it.
 
 ### 6. Two places may read the wall clock, and nothing else may
 
-- **`FrameFlow.Integration.Tests`.** It drives real FFmpeg decode through the playback stack and
-  asserts real durations: that a 3 s clip plays in about 3 s, that a loop restarts on time. Elapsed
-  time is what it measures. It is exempt permanently.
+- **`FrameFlow.Integration.Tests` (per-file exemptions, updated 2026-12-25).** It drives real FFmpeg
+  decode through the playback stack and asserts real durations: that a 3 s clip plays in about 3 s,
+  that a loop restarts on time. Rather than leaving the whole project opted out via
+  `FrameFlowBanWallClockInTests=false`, the project now enforces RS0030 so new tests cannot introduce
+  accidental sleeps, and the files whose subject is real elapsed time, real device pacing, or SDL
+  window loops carry a file-level `#pragma warning disable RS0030` with their reason.
 - **A type whose defining property is timing.** `HighResolutionTimeProviderTests` measures that a
   16.67 ms delay costs roughly 16.67 ms, because that is what the type is for and no wiring
   assertion can stand in for it.

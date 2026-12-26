@@ -1,3 +1,6 @@
+// Exempt from the wall-clock ratchet (ADR-0072, rule 6). Asserts real 3 s clip pacing duration and observes paused presentation quiescence.
+#pragma warning disable RS0030
+
 using FrameFlow.Decoding;
 using FrameFlow.Graph;
 using FrameFlow.Integration.Tests.Harness;
@@ -70,10 +73,16 @@ public sealed class PlaybackControllerIntegrationTests : IClassFixture<FfmpegBoo
         var play = await controller.PlayAsync();
         Assert.True(play.IsSuccess, $"Play failed: {play.Error?.Message}");
 
-        // Wait for the natural Ended transition (3s media → ~3-4s wallclock with pacing).
-        var ended = await Task.WhenAny(endedTcs.Task, Task.Delay(TimeSpan.FromSeconds(30)));
+        // Wait for the natural Ended transition (3s media -> ~3-4s wallclock with pacing).
+        try
+        {
+            await endedTcs.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        }
+        catch (TimeoutException)
+        {
+            Assert.Fail("Timed out waiting for Ended state.");
+        }
         sw.Stop();
-        Assert.True(ended == endedTcs.Task, "Timed out waiting for Ended state.");
 
         Assert.Equal(PlaybackState.Ended, controller.State);
         // Every frame of the file was presented or counted as dropped late. How many of each
@@ -133,11 +142,14 @@ public sealed class PlaybackControllerIntegrationTests : IClassFixture<FfmpegBoo
         var play = await controller.PlayAsync();
         Assert.True(play.IsSuccess, $"Play failed: {play.Error?.Message}");
 
-        var ended = await Task.WhenAny(endedTcs.Task, Task.Delay(TimeSpan.FromSeconds(30)));
-        Assert.True(
-            ended == endedTcs.Task,
-            $"Timed out before reaching Ended — video starved (frames presented: {presented})."
-        );
+        try
+        {
+            await endedTcs.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        }
+        catch (TimeoutException)
+        {
+            Assert.Fail($"Timed out before reaching Ended - video starved (frames presented: {presented}).");
+        }
         Assert.Equal(PlaybackState.Ended, controller.State);
 
         // Video played to completion (3s @ 30fps = 90 frames, each presented or counted as

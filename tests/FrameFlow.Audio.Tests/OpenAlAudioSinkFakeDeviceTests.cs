@@ -788,7 +788,7 @@ public sealed class OpenAlAudioSinkFakeDeviceTests
     }
 
     private static OpenAlAudioSink NewSink(FakeOpenAlDevice device) =>
-        FakeOpenAlSink.Create(device, timeProvider: TimeProvider.System);
+        FakeOpenAlSink.Create(device, timeProvider: new FakeTimeProvider());
 
     private static async Task PushBlocksAsync(
         OpenAlAudioSink sink,

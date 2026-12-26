@@ -1,3 +1,6 @@
+// Exempt from the wall-clock ratchet (ADR-0072, rule 6). Exercises real OpenAL device playback rate and multi-instance pacing.
+#pragma warning disable RS0030
+
 using System.Diagnostics;
 using FrameFlow.Audio.OpenAL;
 using FrameFlow.Media;

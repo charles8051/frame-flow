@@ -55,11 +55,11 @@ public sealed class HardwareDeviceSharingTests : IClassFixture<FfmpegBootstrapFi
     }
 
     [RequiresHardwareDecodeFact(H264)]
-    public async Task AnItemThatFaults_DropsTheSharedDevice_AndTheNextItemDecodesOnANewOne()
+    public async Task AnItemWithAnUnrelatedFault_KeepsTheSharedDevice_AndTheNextItemDecodesOnIt()
     {
-        // The sink holds the first item's first frame until it is disposed, which keeps that
-        // item's device context allocated, so the next item's cannot land at its address.
-        await using var sink = new DeviceRecordingSink(holdFirst: true);
+        // ADR-0089 Amendment 2026-10-17: only a lost device is evicted on a fault; a healthy
+        // shared device stays in the cache across an unrelated fault.
+        await using var sink = new DeviceRecordingSink(holdFirst: false);
 
         // Every chain built before the first frame is presented is the first item's: its probe
         // and its graph. They throw on their 21st frame. The second item's are built after.
@@ -77,7 +77,7 @@ public sealed class HardwareDeviceSharingTests : IClassFixture<FfmpegBootstrapFi
         Assert.True(BothItemsPresented(frames), "the second item presented nothing");
         var devices = frames.Select(f => f.Device).Distinct().ToList();
         Assert.True(
-            devices.Count == 2 && !devices.Contains(nint.Zero),
+            devices.Count == 1 && devices[0] != nint.Zero,
             $"the items decoded on {devices.Count} device context(s): {string.Join(", ", devices)}"
         );
     }

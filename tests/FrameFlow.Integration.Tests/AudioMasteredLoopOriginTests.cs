@@ -99,7 +99,7 @@ public sealed class AudioMasteredLoopOriginTests : IClassFixture<FfmpegBootstrap
 
             // First play must already seat the master-clock origin to the item start
             // (the loop epoch, 0) rather than leaving it to first-buffer discovery.
-            await WaitForConditionAsync(
+            await IntegrationTestHelper.WaitForConditionAsync(
                 () => audioSink.SeekBaselineCount >= 1,
                 TimeSpan.FromSeconds(15),
                 () =>
@@ -121,7 +121,7 @@ public sealed class AudioMasteredLoopOriginTests : IClassFixture<FfmpegBootstrap
 
             // One reseat per loop boundary must have fired (the loop-seek's
             // SeekBaseline(0)) on top of the first-play seat: at least 1 + loops.
-            await WaitForConditionAsync(
+            await IntegrationTestHelper.WaitForConditionAsync(
                 () => audioSink.SeekBaselineCount >= 1 + loopEvents.Count,
                 TimeSpan.FromSeconds(15),
                 () =>
@@ -155,26 +155,6 @@ public sealed class AudioMasteredLoopOriginTests : IClassFixture<FfmpegBootstrap
                 audioSink: null,
                 videoSink: videoSink
             );
-        }
-    }
-
-    private static async Task WaitForConditionAsync(
-        Func<bool> predicate,
-        TimeSpan timeout,
-        Func<string> failureMessage
-    )
-    {
-        using var cts = new CancellationTokenSource(timeout);
-        while (!predicate())
-        {
-            try
-            {
-                await Task.Delay(25, cts.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (cts.IsCancellationRequested)
-            {
-                Assert.Fail(failureMessage());
-            }
         }
     }
 }

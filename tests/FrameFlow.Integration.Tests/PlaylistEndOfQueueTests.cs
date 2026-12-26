@@ -1,3 +1,6 @@
+// Exempt from the wall-clock ratchet (ADR-0072, rule 6). Observes sink quiescence for a fixed window after skipping to Ended (no quiescence signal exists yet).
+#pragma warning disable RS0030
+
 using FrameFlow.Integration.Tests.Harness;
 using FrameFlow.Media;
 using FrameFlow.Playback;
